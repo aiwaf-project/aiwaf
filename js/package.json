@@ -46,6 +46,8 @@
         "sqlite3": "^6.0.1"
     },
     "devDependencies": {
+        "@adonisjs/core": "^7.7.1",
+        "@adonisjs/http-server": "^9.4.0",
         "@babel/plugin-transform-modules-commonjs": "^7.0.0",
         "@hapi/hapi": "^21.3.12",
         "@nestjs/common": "^11.1.18",
@@ -61,6 +63,7 @@
         "nestjs-zod": "^5.6.0",
         "reflect-metadata": "^0.2.2",
         "rxjs": "^7.8.1",
+        "sails": "^1.5.18",
         "socket.io": "4.8.4",
         "socket.io-client": "4.8.4",
         "supertest": "^7.1.0",

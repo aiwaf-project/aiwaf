@@ -43,6 +43,37 @@
   Nest DTOs (`@ApiProperty({ type: [LineDto] })` or class-transformer's `@Type`), DRF nested and
   `many=True` serializers, marshmallow `Nested` and `List(Nested)` fields, and Spring DTOs with
   `List<LineDto>`, array or deeper DTO fields (Java read only one level before).
+- **A handler that branches on the request's method gives each method its own reads:** a
+  Next.js Pages API route, an Express `app.all`, or a Django or Flask function view that tests
+  `req.method` / `request.method` (`if`/`else`, `switch`, `includes()`, `in (...)`, and guards that
+  return early, through whole `else if` chains) now gives each listed method only the reads its
+  branch can reach, with their types and locations. Reads before any branch are every method's.
+- **AdonisJS:** controllers that destructure `{ request }` from the context are read, with
+  `request.qs()` and `request.body()` as the query and body, `request.input()` and
+  `request.only([...])` as named reads, and `all()`, `except()` and `raw()` leaving the route
+  incomplete. Routes come from a router exported as the app (`router.toJSON()`), or from
+  `node ace list:routes --json` given to `--routes`; each controller handler links to its own
+  `Controller.method`, so two controllers' `index` methods each keep their own inputs. Class
+  methods are now named `Class.method` in the audit's inputs, and a path served by several
+  handlers records every view.
+- **Sails:** `init` still never binds a port, but now runs a `listen()` callback and emits
+  `listening` (with `address()` giving the port asked for), so an app or factory waiting on
+  `sails.lift()` loads. Routes come from `sails.config.routes`: classic `UserController.find`
+  and `{ controller, action }` targets link to the controller methods, actions2 actions give
+  their declared, typed `inputs` (and what their `fn` reads from `this.req`), and inline handlers
+  (`'GET /ping': fn`, `'/echo': { fn }`, routes given to `lift()`) are linked by their route.
+  `req.allParams()` reads every parameter, so it leaves the route incomplete.
+- **Jakarta Servlet raw JSON:** a raw body stays incomplete, and `@AiwafInputs` or
+  `.aiwaf/inputs.json` still declares its contract. A body parsed with Jackson is now followed:
+  `readValue(req.getReader(), Order.class)` gives the class's fields and nested keys, and
+  `readTree(...)` into a local gives the keys every use of it reads (`node.get("qty").asInt()`).
+  Any other use of the parsed tree stays a raw body read.
+- **A declared type holds for its method and location:** Node.js `init` merged a path's declared
+  locations after the later route had already replaced the earlier one, so Fastify's automatic
+  HEAD route (and any second method) dropped GET's; a GET query boolean the handler read as text
+  then came out as text at the query. Each method's declared locations now stay, and in both
+  Node.js and Python a name the framework declares for a method is never overridden there by a
+  code-read location type.
 - **Allowlist and blocklist everywhere:** the CSV list files are now `allowlist.csv` and
   `blocklist.csv`. A data directory that still has `whitelist.csv` or `blacklist.csv` has them
   renamed the first time Python or the engine opens it; when both names exist, the current file

@@ -84,7 +84,7 @@ describe('loadApp', () => {
   });
 
   test('explains what went wrong', async () => {
-    await expect(loadApp({ app: fixture('express', 'notapp.js'), waitMs: 0 })).rejects.toThrow(/exports no Express, Fastify, Hapi or Nest app/);
+    await expect(loadApp({ app: fixture('express', 'notapp.js'), waitMs: 0 })).rejects.toThrow(/exports no Express, Fastify, Hapi, Koa, Nest or Sails app/);
     await expect(loadApp({ app: fixture('express', 'notapp.js'), exportName: 'app', waitMs: 0 })).rejects.toThrow(/its export app isn't/);
     await expect(loadApp({ app: fixture('express', 'broken.js') })).rejects.toThrow(/Couldn't load .*database unreachable/);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-ts-'));

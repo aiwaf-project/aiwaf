@@ -395,11 +395,15 @@ function finalize(routes, sources = {}) {
     // doesn't type: only for names only code reads, and never one the method also reads where
     // the location isn't known (req.param), since that read takes any location's value.
     const locations = JSON.parse(JSON.stringify(declared));
+    // A name the framework declares for a method (with a type, at a location, or in its list) is
+    // the framework's for that method: the code's reading never overrides it there.
+    const declaresFor = (method, name) => Boolean((declaredTypes[method] && name in declaredTypes[method])
+      || Object.values(declared[method] || {}).some(types => name in types) || (declaredFor[name] && declaredFor[name].has(method)));
     for (const [method, byWhere] of Object.entries(codeLocations)) {
       const unlocated = new Set(codeUnlocated[method] || []);
       for (const [where, types] of Object.entries(byWhere)) {
         for (const [name, kind] of Object.entries(types)) {
-          if (!codeOnly(name) || unlocated.has(name)) continue;
+          if (!codeOnly(name) || unlocated.has(name) || declaresFor(method, name)) continue;
           const own = ((locations[method] = locations[method] || {})[where] = locations[method][where] || {});
           if (!(name in own)) own[name] = kind;
         }

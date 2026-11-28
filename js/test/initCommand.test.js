@@ -401,6 +401,40 @@ describe('scoped schemas, route hooks and factory handlers', () => {
     expect(routes['/health'].methods).toEqual(['DELETE', 'GET', 'PATCH', 'POST', 'PUT']);
   });
 
+  test('a real Sails app lifted by an async factory gives its actions, actions2 inputs and inline handlers', async () => {
+    const routes = await runAt('sails-real');
+    expect(routes['/users']).toMatchObject({
+      inputs: { q: 'text', page: 'int', name: 'text', age: 'float' }, inputs_complete: true,
+      inputs_by_method: { GET: ['page', 'q'], POST: ['age', 'name'] }
+    });
+    expect(routes['/signup']).toMatchObject({ inputs: { email: 'text', age: 'int' }, inputs_complete: true });
+    // Inline handlers: 'GET /ping': fn, 'POST /notes': fn, '/echo': { fn }, and one given to lift().
+    expect(routes['/ping']).toMatchObject({ inputs: { q: 'text', page: 'int' }, inputs_complete: true });
+    expect(routes['/notes']).toMatchObject({ inputs: { title: 'text' }, inputs_complete: true });
+    expect(routes['/echo']).toMatchObject({ inputs: { word: 'text' }, inputs_complete: true });
+    expect(routes['/health']).toMatchObject({ inputs: { verbose: 'text' }, inputs_complete: true });
+  }, 60000);
+
+  test('a real AdonisJS router exported as the app links each controller method and inline closure', async () => {
+    const output = path.join(dir, 'adonis-router.json');
+    execFileSync(process.execPath, [CLI, 'init', '--app', fixture('adonis-router', 'routes.mjs'), '--output', output,
+      '--source', fixture('adonis-router')], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+    const routes = readRoutes(output);
+    expect(routes['/users'].inputs_by_method).toEqual({ GET: ['page', 'q', 'sort'], POST: ['age', 'email', 'name'] });
+    // A second controller's index is its own, not UsersController's.
+    expect(routes['/posts']).toMatchObject({ inputs: { tag: 'text', page: 'float', title: 'text' }, inputs_complete: true,
+      inputs_by_method: { GET: ['page', 'tag'], POST: ['title'] } });
+    expect(routes['/inline']).toMatchObject({ inputs: { tag: 'text' }, inputs_complete: true });
+  });
+
+  test("a declared boolean holds for its method and location when the code reads it as text", async () => {
+    const routes = await runAt('fastify-declared-bool');
+    expect(routes['/items']).toMatchObject({ inputs: { archived: 'text' }, inputs_types_by_method: { GET: { archived: 'bool' } } });
+    // Nothing at the query says text for GET: the method's declared boolean is what's checked there.
+    expect(routes['/items'].inputs_types_by_location).toBeUndefined();
+    expect(routes['/only'].inputs).toEqual({ archived: 'bool' });
+  });
+
   test('handlers a factory makes are linked to their source', async () => {
     const routes = await runAt('fastify-export');
     for (const route of ['/exports/csv', '/exports/pdf']) {

@@ -461,6 +461,8 @@ function addRoute(routes, routeInfo) {
     }
     // Every view serving the path, when several do, so each one's code links to it.
     const views = [...new Set([...(routes[normalized].views || [routes[normalized].view]), entry.view].filter(Boolean))].sort();
+    // Taken before the entry replaces the route, so an earlier method's locations stay.
+    const earlierLocations = routes[normalized].declared_locations;
     routes[normalized] = {
       ...routes[normalized],
       ...entry,
@@ -471,7 +473,7 @@ function addRoute(routes, routeInfo) {
     if (Object.keys(declaredMethods).length) routes[normalized].declared_methods = declaredMethods;
     if (Object.keys(declaredTypes).length) routes[normalized].declared_types = declaredTypes;
     const declaredLocations = {};
-    for (const side of [routes[normalized].declared_locations, entry.declared_locations]) {
+    for (const side of [earlierLocations, entry.declared_locations]) {
       for (const [method, byWhere] of Object.entries(side || {})) {
         const intoMethod = (declaredLocations[method] = declaredLocations[method] || {});
         for (const [where, types] of Object.entries(byWhere)) {
@@ -658,8 +660,11 @@ function adonisView(handler) {
     reference = typeof handler[0] === 'function' ? handler[0].name : String(handler[0] || '');
     method = String(handler[1] || 'handle');
   } else if (handler && typeof handler === 'object') {
-    reference = String(handler.reference || handler.moduleNameOrPath || handler.name || '');
+    // The router's own: { method: 'index', reference: '#controllers/users_controller.index',
+    // importExpression: '#controllers/users_controller' }; list:routes' { moduleNameOrPath, method }.
     method = handler.method ? String(handler.method) : '';
+    reference = String(handler.importExpression || handler.moduleNameOrPath || handler.reference || handler.name || '');
+    if (method && reference.endsWith(`.${method}`)) reference = reference.slice(0, -(method.length + 1));
   }
   if (!reference || reference === 'closure') return '';
   if (!method) {

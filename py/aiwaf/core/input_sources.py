@@ -1153,10 +1153,16 @@ def finalize(
         locations_by_method: Dict[str, Dict[str, Dict[str, str]]] = {
             str(method).upper(): {where: dict(types) for where, types in locations.items()}
             for method, locations in (declared_locations or {}).items()}
+        # A name the framework declares for a method (with a type, at a location, or in its list)
+        # is the framework's for that method: the code's reading never overrides it there.
+        def declares_for(method: str, name: str) -> bool:
+            return name in (declared_types.get(method) or {}) or name in declared_methods.get(method, set()) \
+                or any(name in types for types in ((declared_locations or {}).get(method) or {}).values())
+
         for method, located in code_locations.items():
             for where, types in located.items():
                 for name, kind in types.items():
-                    if not code_only(name) or name in code_unlocated.get(method, ()):
+                    if not code_only(name) or name in code_unlocated.get(method, ()) or declares_for(method, name):
                         continue
                     locations_by_method.setdefault(method, {}).setdefault(where, {}).setdefault(name, kind)
         by_location: Dict[str, Dict[str, Dict[str, str]]] = {}

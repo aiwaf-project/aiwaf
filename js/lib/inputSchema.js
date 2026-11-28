@@ -998,6 +998,17 @@ function fileInputs(ast, filename, source, label, scope = null) {
     if (base === '<anonymous>' && parent && parent.type === 'ObjectProperty' && parent.value === node && !parent.computed) {
       base = parent.key.name || parent.key.value || base;
     }
+    // A route table's inline handler (Sails' config/routes.js): 'GET /ping': fn, '/echo': fn, or
+    // '/echo': { fn }, is named by its route, as GET /ping or route /echo, so it links to it.
+    const property = node.type === 'ObjectMethod' ? node : parent && parent.type === 'ObjectProperty' && parent.value === node ? parent : null;
+    const owner = property && (node.type === 'ObjectMethod' ? parent : parents.get(property));
+    const outer = owner && owner.type === 'ObjectExpression' ? parents.get(owner) : null;
+    const address = key => (/^\s*(?:(get|post|put|patch|delete|head|options|all)\s+)?(\/\S*)\s*$/i.exec(String(key || '')) || null);
+    const own = property && !property.computed ? address(property.key.name || property.key.value) : null;
+    const routed = !own && property && ['fn', 'handler', 'action'].includes(property.key.name || property.key.value)
+      && outer && outer.type === 'ObjectProperty' && !outer.computed ? address(outer.key.name || outer.key.value) : null;
+    const route = own || routed;
+    if (route) return `${route[1] && route[1].toLowerCase() !== 'all' ? route[1].toUpperCase() : 'route'} ${route[2]}`;
     if (!base || base.includes('.') || base.includes(' ')) return base;
     if ((node.type === 'ClassMethod' || node.type === 'ClassPrivateMethod') && classes.length && classes[classes.length - 1]) {
       return `${classes[classes.length - 1]}.${base}`;
