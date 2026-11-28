@@ -486,7 +486,7 @@ public final class AiwafEngine {
         if (looksLikeSerializedValue(req.path())) {
             return true;
         }
-        for (String value : req.query().values()) {
+        for (String value : req.parameterValues().values().stream().flatMap(java.util.Collection::stream).toList()) {
             if (looksLikeSerializedValue(value)) {
                 return true;
             }
@@ -495,19 +495,22 @@ public final class AiwafEngine {
     }
 
     private AiwafDecision validateRequestShape(AiwafRequest req) {
-        Map<String, String> parameters = req.query() == null ? Map.of() : req.query();
+        Map<String, java.util.List<String>> parameters = req.parameterValues();
         if (parameters.size() > Math.max(1, config.maxParameterCount)) {
             return AiwafDecision.deny(400, "Too many request parameters");
         }
         long bytes = 0;
-        for (Map.Entry<String, String> entry : parameters.entrySet()) {
-            bytes += utf8Length(entry.getKey()) + utf8Length(entry.getValue());
+        for (var entry : parameters.entrySet()) {
+            for (String value : entry.getValue()) bytes += utf8Length(entry.getKey()) + utf8Length(value);
             if (bytes > Math.max(1, config.maxParameterBytes)) {
                 return AiwafDecision.deny(400, "Request parameters too large");
             }
         }
+        AiwafDecision listDecision = ParameterListsCore.validate(req, config);
+        if (listDecision != null) return listDecision;
         if (!config.allowDuplicateParameters
-                && "true".equalsIgnoreCase(header(req.headers(), "aiwaf-internal-duplicate-parameters"))) {
+                && "true".equalsIgnoreCase(header(req.headers(), "aiwaf-internal-duplicate-parameters"))
+                && parameters.values().stream().noneMatch(values -> values.size() > 1)) {
             return AiwafDecision.deny(400, "Duplicate request parameters are not accepted");
         }
 

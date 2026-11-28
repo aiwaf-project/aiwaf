@@ -34,9 +34,11 @@ public final class ServletRequestMapper {
         headers.entrySet().removeIf(e -> "aiwaf-internal-duplicate-parameters".equalsIgnoreCase(e.getKey()));
 
         Map<String, String> query = new HashMap<>();
+        Map<String, java.util.List<String>> parameterValues = new HashMap<>();
         boolean[] duplicateParameters = {false};
         req.getParameterMap().forEach((k, v) -> {
             if (v != null && v.length > 1) duplicateParameters[0] = true;
+            parameterValues.put(k, v == null ? java.util.List.of() : java.util.List.copyOf(java.util.Arrays.asList(v)));
             query.put(k, (v != null && v.length > 0) ? v[0] : "");
         });
         Object pathVariables = req.getAttribute("org.springframework.web.servlet.HandlerMapping.uriTemplateVariables");
@@ -72,7 +74,8 @@ public final class ServletRequestMapper {
                 Collections.unmodifiableMap(query),
                 System.currentTimeMillis(),
                 disabledMiddlewares == null ? Set.of() : Set.copyOf(disabledMiddlewares),
-                bodyPreview == null ? "" : bodyPreview
+                bodyPreview == null ? "" : bodyPreview,
+                parameterValues
         );
     }
 

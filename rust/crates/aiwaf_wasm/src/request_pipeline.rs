@@ -956,7 +956,11 @@ impl Engine {
         // Only response facts are retained; streaming responses must not pin request payloads.
         r.body = Value::Null;
         r.parsed_query = Value::Null;
-        r.query.clear();
+        // Deferred schema inspection still needs the query, including on bodyless GETs.
+        // Release it in inspect_body rather than pinning it for the response lifetime.
+        if !r.defer_body || status != 0 {
+            r.query.clear();
+        }
         r.headers.retain(|key, _| key == "HTTP_USER_AGENT");
         let context = NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed).to_string();
         self.pending.insert(
@@ -1039,6 +1043,7 @@ impl Engine {
                 monitored = finding.take();
             }
         }
+        item.request.query.clear();
         if finding.is_none() && item.apply.contains("honeypot") {
             let r = &item.request;
             let p = &self.profile;
@@ -1806,6 +1811,28 @@ mod tests {
             "\"a,b\",\"a\"\"b\nc\"\n"
         );
     }
+    #[test]
+    fn deferred_schema_keeps_query_until_body_inspection() {
+        for (query, expected) in [("extra=x", "schema_unexpected_input"), ("page=bad", "schema_type_mismatch"), ("page=1&page=2", "")] {
+            let mut e = Engine::new(&json!({
+                "enabled": ["ip_keyword_block"], "route_schema_mode": "enforce",
+                "route_manifest": {"strict_inputs": {"allow": []}, "routes": {"/items": {
+                    "inputs": {"page": "int"}, "inputs_complete": true
+                }}}
+            }).to_string()).unwrap();
+            let mut r: Value = serde_json::from_str(&request("a", "/items", "GET", 100.0, Value::Null)).unwrap();
+            r["defer_body"] = json!(true);
+            r["query"] = json!(query);
+            let d = begin(&mut e, r.to_string());
+            assert_eq!(d["status"], 0);
+            let context = d["context"].as_str().unwrap();
+            let result: Value = serde_json::from_str(&e.inspect_body(context, "null", false, false, 100.0).unwrap()).unwrap();
+            if expected.is_empty() { assert!(result.is_null()); }
+            else { assert_eq!(result["rule"], expected); }
+            assert!(e.pending[context].request.query.is_empty());
+        }
+    }
+
     #[test]
     fn deferred_body_and_context_policy() {
         let mut e = Engine::new(r#"{"honeypot_field":"website"}"#).unwrap();

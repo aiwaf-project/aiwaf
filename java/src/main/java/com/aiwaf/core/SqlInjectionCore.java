@@ -46,7 +46,7 @@ public final class SqlInjectionCore {
     /** The check's finding, with where it came from, or null. */
     public static Found find(AiwafRequest request, AiwafConfig config) {
         String body = config.requestBodyInspectionEnabled ? request.bodyPreview() : null;
-        String rule = inspectQueryAndBody(request.query(), body, config.requestBodyInspectionBytes);
+        String rule = inspectQueryAndBody(request.parameterValues(), body, config.requestBodyInspectionBytes);
         if (rule != null) return new Found(rule, "payload");
         rule = inspectHeaders(request.headers(), config.requestBodyInspectionBytes);
         if (rule != null) return new Found(rule, "headers");
@@ -55,14 +55,18 @@ public final class SqlInjectionCore {
     }
 
     /** The check of a request's query and body alone, without its headers and path. */
-    static String inspectQueryAndBody(Map<String, String> query, String body, int budget) {
+    static String inspectQueryAndBody(Map<String, ?> query, String body, int budget) {
         List<Item> items = new ArrayList<>();
         int bytes = 0;
         if (query != null) {
             for (var entry : query.entrySet()) {
                 // A prototype key, as in __proto__[shell]=/bin/sh.
                 if (RceCore.pollutingKey(entry.getKey())) return "rce_prototype_pollution";
-                for (String value : new String[]{entry.getKey(), entry.getValue()}) {
+                List<String> values = new ArrayList<>();
+                values.add(entry.getKey());
+                if (entry.getValue() instanceof java.util.Collection<?> list) list.forEach(value -> values.add(String.valueOf(value)));
+                else values.add((String) entry.getValue());
+                for (String value : values) {
                     if (value == null) continue;
                     bytes += value.getBytes(StandardCharsets.UTF_8).length;
                     items.add(new Item(value, 0));

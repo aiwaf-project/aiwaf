@@ -343,20 +343,23 @@ public final class RouteSchemaCore {
         }
 
         /** The review of one request, after the general check found {@code found} (or null); null keeps its answer. */
-        public Review review(String path, Map<String, String> query, String body, int budget, String found) {
+        public Review review(String path, Map<String, ?> query, String body, int budget, String found) {
             return review("", path, query, body, budget, found);
         }
 
         /** As review, for a request with this method: strict inputs check that method's own list when saved. */
-        public Review review(String method, String path, Map<String, String> query, String body, int budget, String found) {
+        public Review review(String method, String path, Map<String, ?> query, String body, int budget, String found) {
             Route route = routes.stream().filter(item -> item.compiled().pattern().matcher(path == null || path.isEmpty() ? "/" : path).matches())
                     .findFirst().orElse(null);
             if (route == null || route.inputs() == null) return null;
             List<Field> queryFields = new ArrayList<>();
             if (query != null) {
-                for (Map.Entry<String, String> entry : query.entrySet()) {
+                for (Map.Entry<String, ?> entry : query.entrySet()) {
                     if (queryFields.size() >= MAX_ITEMS || entry.getKey() == null) break;
-                    queryFields.add(new Field(inputName(entry.getKey()), TextNode.valueOf(entry.getValue() == null ? "" : entry.getValue()), entry.getKey()));
+                    var values = entry.getValue() instanceof java.util.Collection<?> list ? list : java.util.Collections.singletonList(entry.getValue());
+                    for (Object value : values) {
+                        queryFields.add(new Field(inputName(entry.getKey()), TextNode.valueOf(value == null ? "" : String.valueOf(value)), entry.getKey()));
+                    }
                 }
             }
             // The body as a form or JSON object; null when it's neither and can't be reviewed.
@@ -439,7 +442,7 @@ public final class RouteSchemaCore {
             if (found == null || !RELAXED_RULES.contains(found) || !route.complete() || route.unnamedRisk() || bodyFields == null || multipart) return null;
             // A finding from headers or the path isn't the query's or body's to clear.
             if (SqlInjectionCore.inspectQueryAndBody(query, body, budget) == null) return null;
-            Map<String, String> keptQuery = new LinkedHashMap<>();
+            Map<String, Object> keptQuery = new LinkedHashMap<>();
             for (Field field : queryFields) {
                 Boolean cleared = cleared(route, field, budget);
                 if (cleared == null) return null;
@@ -553,7 +556,7 @@ public final class RouteSchemaCore {
             String rule = "payload_inspection_limit".equals(finding) ? null : finding;
             Review review = found != null && found.source().equals("path")
                     ? (rule == null ? null : schemas.reviewPath(request.path(), config.requestBodyInspectionBytes, rule))
-                    : schemas.review(request.method(), request.path(), request.query(), body, config.requestBodyInspectionBytes, rule);
+                    : schemas.review(request.method(), request.path(), request.parameterValues(), body, config.requestBodyInspectionBytes, rule);
             if (review == null) return finding;
             Map<String, String> line = new LinkedHashMap<>();
             line.put("event", "aiwaf.route_schema");

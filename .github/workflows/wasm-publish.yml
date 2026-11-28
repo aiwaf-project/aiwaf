@@ -97,6 +97,18 @@ jobs:
               assert (package_dir / filename).is_file(), filename
           PY
 
+      - name: Check real Hapi against the package being released
+        run: |
+          npm ci --prefix js
+          python3 - <<'PY'
+          import shutil
+          from pathlib import Path
+          installed = Path("js/node_modules/aiwaf-wasm")
+          shutil.rmtree(installed)
+          shutil.copytree("rust/crates/aiwaf_wasm/pkg", installed)
+          PY
+          npm test --prefix js -- --runTestsByPath test/hapi-schema-release.test.js
+
       - name: Verify npm tarball contents
         working-directory: rust/crates/aiwaf_wasm/pkg
         run: |

@@ -1861,6 +1861,50 @@ servletContext
 
 The generic servlet filter uses request-time evaluation. Spring applications should prefer `AiwafFilter` for handler metadata and post-response scoring.
 
+### Java repeated parameters
+
+Spring MVC and Jakarta Servlet reject repeated scalar and undeclared parameters by default.
+To accept a list, declare it explicitly in the route's installed path manifest:
+
+```json
+{
+  "routes": {
+    "/items": {
+      "methods": ["GET", "POST"],
+      "inputs": {"id": "int", "title": "text"},
+      "inputs_complete": true,
+      "inputs_lists_by_method": {
+        "GET": {"id": {"type": "int", "max_items": 20}},
+        "POST": {"id": {"type": "int", "max_items": 20}}
+      }
+    }
+  }
+}
+```
+
+Install the file using `AiwafConfig.pathManifestPath` with `pathManifestEnabled = true`.
+These explicit list declarations apply to Servlet parameters (query strings and form fields).
+They do not declare JSON arrays. They are not inferred automatically by `init`; retain the
+explicit declarations when regenerating a manifest. Methods are explicit, including HEAD.
+
+`type` must be `text`, `int`, `float`, `bool`, or `uuid`. `max_items` is required and must be an
+integer from 1 through 512. Invalid declarations do not grant permission for repeated values.
+Exact routes take precedence over parameterized routes. List type and count checks are request
+shape constraints and remain enforced independently of the route-schema monitor setting.
+
+Both adapters preserve the original value order for application binding. AIWAF checks every
+value, including values after the first, and counts all values toward the parameter byte limit.
+Rejections identify `schema_duplicate_parameter` (400), `schema_list_limit` (400), or
+`schema_type_mismatch` (403). General payload checks still apply to every value.
+
+The existing `allowDuplicateParameters` global override remains available for compatibility;
+it does not disable declared list type or size checks. Leave it false for route-specific lists.
+`AiwafRequest.query()` retains its first-value API for compatibility; `parameterValues()` carries
+the immutable complete value lists used for validation.
+
+The release regression is `TomcatParameterListsTest`, which exercises actual HTTP requests through
+embedded Tomcat with both the Spring MVC filter and the Jakarta Servlet filter.
+
 ### Java configuration and models
 
 | Area | Main `AiwafConfig` fields |
