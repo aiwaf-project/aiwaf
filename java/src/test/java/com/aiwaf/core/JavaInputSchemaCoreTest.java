@@ -146,6 +146,46 @@ class JavaInputSchemaCoreTest {
     }
 
     @Test
+    void unknownTreeOperationsDoNotCloseAPreviouslyReadSubtree() throws Exception {
+        var found = inputs(HEADER + """
+                class Open extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        JsonNode node = mapper.readTree(req.getInputStream());
+                        save(node.get("order").get("qty").asInt());
+                        save(node.get("order").fields());
+                    }
+                }
+                """).get("Open.doPost");
+        assertTrue(found.complete()); // Top-level keys are known, the order object's shape is open.
+        assertEquals(Map.of("order", "text"), found.inputs());
+        assertEquals(Map.of(), found.nested());
+    }
+
+    @Test
+    void jacksonKeyChainsAndLoopsGiveNestedKeysAndASubtreeUsedWholeStaysOpen() throws Exception {
+        Map<String, JavaInputSchemaCore.Inputs> found = inputs(HEADER + """
+                class Chains extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(req.getInputStream());
+                        save(node.get("order").get("qty").asInt(), node.path("order").path("customer").get("email").asText());
+                        for (com.fasterxml.jackson.databind.JsonNode line : node.get("lines")) save(line.get("sku").asText(), line.get("product").get("code"));
+                        store(node.get("extra"));
+                        if (node.has("note")) save(node.get("note").asText());
+                        for (com.fasterxml.jackson.databind.JsonNode tag : node.get("tags")) store(tag);
+                    }
+                }
+                """);
+        JavaInputSchemaCore.Inputs chains = found.get("Chains.doPost");
+        assertTrue(chains.complete());
+        assertEquals(Map.of("order", "text", "lines", "text", "extra", "text", "note", "text", "tags", "text"), chains.inputs());
+        // Chains give each level's keys, a for-each loop its elements'; extra and tags' elements are
+        // used whole, so their shapes stay open.
+        assertEquals(Map.of("order", java.util.List.of("customer", "qty"), "order.customer", java.util.List.of("email"),
+                "lines[]", java.util.List.of("product", "sku"), "lines[].product", java.util.List.of("code")), chains.nested());
+        assertEquals(Map.of("body", Map.of("order", "text", "lines", "text", "extra", "text", "note", "text", "tags", "text")), chains.locations());
+    }
+
+    @Test
     void theRequestIsFollowedIntoTheClassesOwnMethodsAndConstantKeysAreKnown() throws Exception {
         Map<String, JavaInputSchemaCore.Inputs> found = inputs(HEADER + """
                 @RestController

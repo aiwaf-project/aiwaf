@@ -1,0 +1,95 @@
+{
+  "_about": "The init matrix: each framework fixture's expected contract, checked one aspect at a time (methods, per-method names, per-method types, per-location types, nested keys, completeness), then its normal requests sent through AIWAF with the generated manifest enforced and strict inputs on. 'blocked' requests carry a name or type the contract doesn't allow. An aspect left out of a route must be absent from it.",
+  "cases": {
+    "express": {
+      "args": ["--app", "express-methods/app.js", "--source", "express-methods"],
+      "routes": {
+        "/items": { "methods": ["GET", "PATCH", "POST"], "complete": true, "by_method": { "GET": ["page", "q"], "PATCH": ["note"], "POST": ["page", "title"] }, "types_by_method": { "GET": { "page": "int" } } },
+        "/search": { "methods": ["POST"], "complete": true, "types_by_location": { "POST": { "query": { "limit": "int" } } } },
+        "/orders": { "methods": ["POST"], "complete": true, "nested": { "lines[]": ["qty", "sku"] } },
+        "/flags": { "methods": ["GET"], "complete": true, "inputs": { "archived": "text", "mode": "text" } }
+      },
+      "allowed": [["GET", "/items?q=a&page=2"], ["POST", "/items", { "title": "t", "page": "first" }], ["PATCH", "/items", { "note": "n" }],
+        ["POST", "/search?limit=5", { "limit": "weekly" }], ["POST", "/orders", { "lines": [{ "sku": "a", "qty": 2 }] }], ["GET", "/flags?archived=maybe&mode=x"]],
+      "blocked": [["GET", "/items?page=abc"], ["GET", "/items?title=t"], ["POST", "/search?limit=many"]]
+    },
+    "fastify": {
+      "args": ["--app", "fastify-declared-bool/app.js", "--source", "fastify-declared-bool"],
+      "routes": {
+        "/items": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["archived", "q"], "POST": ["archived"] }, "types_by_method": { "GET": { "archived": "bool" } } },
+        "/only": { "methods": ["GET"], "complete": true, "inputs": { "archived": "bool" } },
+        "/report": { "methods": ["POST"], "complete": true, "types_by_location": { "POST": { "query": { "limit": "int" } } } }
+      },
+      "allowed": [["GET", "/items?archived=true&q=x"], ["POST", "/items", { "archived": "soon" }], ["POST", "/report?limit=15", { "limit": "weekly" }]],
+      "blocked": [["GET", "/items?archived=soon"], ["POST", "/report?limit=weekly", { "limit": "weekly" }]]
+    },
+    "hapi": {
+      "args": ["--app", "hapi-methods/app.js", "--source", "hapi-methods"],
+      "routes": {
+        "/items": { "methods": ["GET", "PATCH", "POST"], "complete": true, "by_method": { "GET": ["page", "q"], "PATCH": ["note"], "POST": ["page", "title"] }, "types_by_method": { "GET": { "page": "int" } } },
+        "/search": { "methods": ["POST"], "complete": true, "types_by_location": { "POST": { "query": { "limit": "int" } } } }
+      },
+      "allowed": [["GET", "/items?q=a&page=2"], ["POST", "/items", { "title": "t", "page": "first" }], ["POST", "/search?limit=5", { "limit": "weekly" }]],
+      "blocked": [["GET", "/items?note=n"]]
+    },
+    "hapi-payload": {
+      "args": ["--app", "hapi-payload/app.js", "--source", "hapi-payload"],
+      "routes": {
+        "/orders": { "methods": ["POST"], "complete": true, "inputs": { "sku": "text", "quantity": "float" } },
+        "/raw": { "methods": ["POST"], "complete": false },
+        "/closed": { "methods": ["POST"], "complete": true, "inputs": { "sku": "text", "quantity": "int" } },
+        "/open": { "methods": ["POST"], "complete": false }
+      },
+      "allowed": [["POST", "/orders", { "sku": "a", "quantity": 1.5 }], ["POST", "/raw", { "anything": 1 }], ["POST", "/open", { "sku": "a", "extra": 1 }]],
+      "blocked": [["POST", "/orders", { "sku": "a", "admin": true }]]
+    },
+    "koa": {
+      "args": ["--app", "koa-methods/app.js", "--source", "koa-methods"],
+      "routes": {
+        "/items": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["page", "q"], "POST": ["page", "title"] }, "types_by_method": { "GET": { "page": "int" } } },
+        "/search": { "methods": ["POST"], "complete": true, "types_by_location": { "POST": { "query": { "limit": "int" } } } }
+      },
+      "allowed": [["GET", "/items?q=a&page=2"], ["POST", "/items", { "title": "t", "page": "first" }]],
+      "blocked": [["GET", "/items?page=two"]]
+    },
+    "nest": {
+      "args": ["--app", "nest-methods/app.js", "--source", "nest-methods"],
+      "routes": {
+        "/items": { "methods": ["GET", "PATCH", "POST"], "complete": true, "by_method": { "GET": ["page", "q"], "PATCH": ["note"], "POST": ["page", "title"] }, "types_by_method": { "GET": { "page": "int" } } }
+      },
+      "allowed": [["GET", "/items?q=a&page=2"], ["PATCH", "/items", { "note": "n" }]],
+      "blocked": [["PATCH", "/items", { "title": "t" }]]
+    },
+    "next": {
+      "args": ["--framework", "next", "--routes", "next-pages/routes.json", "--source", "next-pages"],
+      "routes": {
+        "/api/items": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["page", "q", "trace"], "POST": ["page", "title", "trace"] }, "types_by_method": { "GET": { "page": "int" } } },
+        "/api/orders": { "methods": ["DELETE", "GET", "POST", "PUT"], "complete": true, "by_method": { "DELETE": ["id", "title"], "GET": ["status", "title"], "POST": ["title"], "PUT": ["note"] } }
+      },
+      "allowed": [["GET", "/api/items?q=a&page=3&trace=1"], ["POST", "/api/items", { "title": "t", "page": "p" }], ["PUT", "/api/orders", { "note": "n" }]],
+      "blocked": [["GET", "/api/items?title=t"], ["PUT", "/api/orders", { "title": "t" }]]
+    },
+    "sails": {
+      "cwd": "sails-real",
+      "args": ["--app", "app.js", "--source", "."],
+      "routes": {
+        "/users": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["page", "q"], "POST": ["age", "name"] } },
+        "/signup": { "methods": ["POST"], "complete": true, "inputs": { "email": "text", "age": "int" } },
+        "/ping": { "methods": ["GET"], "complete": true, "inputs": { "q": "text", "page": "int" } },
+        "/echo": { "methods": ["DELETE", "GET", "PATCH", "POST", "PUT"], "complete": true, "inputs": { "word": "text" } }
+      },
+      "allowed": [["GET", "/users?q=a&page=2"], ["POST", "/signup", { "email": "a@b.c", "age": 30 }], ["GET", "/ping?q=x"]],
+      "blocked": [["POST", "/signup", { "email": "a@b.c", "role": "admin" }], ["GET", "/ping?page=x"]]
+    },
+    "adonis": {
+      "args": ["--app", "adonis-router/routes.mjs", "--source", "adonis-router"],
+      "routes": {
+        "/users": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["page", "q", "sort"], "POST": ["age", "email", "name"] } },
+        "/posts": { "methods": ["GET", "POST"], "complete": true, "by_method": { "GET": ["page", "tag"], "POST": ["title"] } },
+        "/inline": { "methods": ["GET"], "complete": true, "inputs": { "tag": "text" } }
+      },
+      "allowed": [["GET", "/users?q=a&page=1.5&sort=asc"], ["POST", "/posts", { "title": "t" }]],
+      "blocked": [["GET", "/posts?title=t"]]
+    }
+  }
+}

@@ -48,14 +48,24 @@ public final class JavaInputSchemaCore {
 
     /** One handler's inputs, labelled Class.method as the audit labels its findings. */
     /** nested: the keys inside object-valued inputs, from a body class's nested classes. */
+    /**
+     * locations: each name's type where the source says which location it's read from (a body
+     * parsed with Jackson, a @RequestBody); unlocated: names read where it doesn't (getParameter()
+     * and @RequestParam read the query string or form fields alike).
+     */
     public record Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
-                         Map<String, List<String>> nested) {
+                         Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated) {
         public Inputs(String function, String file, Map<String, String> inputs, boolean complete) {
             this(function, file, inputs, complete, List.of());
         }
 
         public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons) {
             this(function, file, inputs, complete, reasons, Map.of());
+        }
+
+        public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
+                      Map<String, List<String>> nested) {
+            this(function, file, inputs, complete, reasons, nested, Map.of(), Set.of());
         }
     }
 
@@ -73,6 +83,9 @@ public final class JavaInputSchemaCore {
         final List<Reason> reasons = new ArrayList<>();
         // Keys inside inputs a body class parsed from the raw body gives (readValue(..., Dto.class)).
         final Map<String, List<String>> nested = new java.util.TreeMap<>();
+        // Body reads' types, and names read where the location isn't known.
+        final Map<String, String> body = new LinkedHashMap<>();
+        final Set<String> unlocated = new java.util.TreeSet<>();
         final SourcePositions positions;
 
         Gaps(SourcePositions positions) {
@@ -334,7 +347,8 @@ public final class JavaInputSchemaCore {
             if (!requests.isEmpty()) reads(unit, type, method, requests, inputs, gaps, dtos, new java.util.HashSet<>());
             nested.putAll(gaps.nested);
             results.add(new Inputs(type.getSimpleName() + "." + method.getName(), file, inputs, gaps.reasons.isEmpty(),
-                    List.copyOf(gaps.reasons), Map.copyOf(nested)));
+                    List.copyOf(gaps.reasons), Map.copyOf(nested), gaps.body.isEmpty() ? Map.of() : Map.of("body", Map.copyOf(gaps.body)),
+                    Set.copyOf(gaps.unlocated)));
         }
     }
 
@@ -376,6 +390,7 @@ public final class JavaInputSchemaCore {
             }
             String named = marks.containsKey("RequestParam") ? annotationName(marks.get("RequestParam")) : null;
             merge(inputs, named != null ? named : name, kind == null ? "text" : kind);
+            gaps.unlocated.add(named != null ? named : name);  // The query string or form fields.
             return;
         }
         // A @RequestBody, or a @ModelAttribute or other object bound from the form and query.
@@ -390,6 +405,9 @@ public final class JavaInputSchemaCore {
             return;
         }
         fields.forEach((field, fieldKind) -> merge(inputs, field, fieldKind));
+        // A @RequestBody is the body; a @ModelAttribute binds the query string and form fields.
+        if (marks.containsKey("RequestBody")) fields.forEach((field, fieldKind) -> merge(gaps.body, field, fieldKind));
+        else gaps.unlocated.addAll(fields.keySet());
     }
 
     /** The class's static final String constants, as private static final String PAGE = "page". */
@@ -466,45 +484,98 @@ public final class JavaInputSchemaCore {
                 return true;
             }
             fields.forEach((name, kind) -> merge(inputs, name, kind));
+            fields.forEach((name, kind) -> merge(gaps.body, name, kind));
             gaps.nested.putAll(dtos.nested(literal.getExpression()));
             return true;
         }
         if (!how.equals("readTree") || parsePath.getParentPath() == null
                 || !(parsePath.getParentPath().getLeaf() instanceof VariableTree local) || local.getInitializer() != parse) return false;
-        Map<String, String> keys = nodeKeys(unit, method, local.getName().toString());
+        Map<String, Set<String>> nested = new java.util.TreeMap<>();
+        Set<String> open = new java.util.TreeSet<>();
+        Map<String, String> keys = nodeKeys(unit, method, local.getName().toString(), "", nested, open);
         if (keys == null) return false;
         keys.forEach((name, kind) -> merge(inputs, name, kind));
+        keys.forEach((name, kind) -> merge(gaps.body, name, kind));
+        // Keys read further down a constant chain, as qty in node.get("order").get("qty"); a
+        // subtree used any other way leaves its shape open, so none are kept at or under it.
+        nested.forEach((path, inner) -> {
+            if (open.stream().noneMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + ".") || path.startsWith(prefix + "[]"))) {
+                gaps.nested.put(path, List.copyOf(inner));
+            }
+        });
         return true;
     }
 
-    /** The constant keys a JsonNode local is read with, and their types, or null for any other use. */
-    private static Map<String, String> nodeKeys(CompilationUnitTree unit, MethodTree method, String name) {
+    /**
+     * The constant keys a JsonNode local is read with, and their types, or null when it's used any
+     * other way. Keys read further down a chain (node.get("order").get("qty").asInt()) go in nested
+     * by path (order: [qty]), and an array subtree iterated with a for-each loop gives its
+     * elements' keys (lines[]: [sku]). A subtree used any other way (passed on, stored) has its path
+     * in open, so its shape is left unknown.
+     */
+    private static Map<String, String> nodeKeys(CompilationUnitTree unit, MethodTree method, String name, String prefix,
+                                                Map<String, Set<String>> nested, Set<String> open) {
         Map<String, String> keys = new LinkedHashMap<>();
         boolean[] other = {false};
         new TreePathScanner<Void, Void>() {
             @Override
             public Void visitIdentifier(IdentifierTree node, Void unused) {
                 if (!node.getName().contentEquals(name)) return null;
-                TreePath path = getCurrentPath();
-                TreePath up = path.getParentPath();
-                TreePath call = up == null ? null : up.getParentPath();
-                if (!(up != null && up.getLeaf() instanceof MemberSelectTree select && select.getExpression() == node
-                        && NODE_KEYS.contains(select.getIdentifier().toString())
-                        && call != null && call.getLeaf() instanceof MethodInvocationTree read && read.getArguments().size() == 1
-                        && read.getArguments().get(0) instanceof LiteralTree literal && literal.getValue() instanceof String key)) {
+                TreePath call = keyCall(getCurrentPath());
+                String key = call == null ? null : keyOf(call);
+                if (key == null) {
                     other[0] = true;
                     return null;
                 }
-                // node.get("qty").asInt(): the accessor called on the value gives its type.
+                String path = prefix + key;
+                String kind = "text";
+                // Down a chain of constant keys: each level's keys are the path's nested keys.
+                while (true) {
+                    TreePath next = keyCall(call);
+                    String deeper = next == null ? null : keyOf(next);
+                    if (deeper == null) break;
+                    nested.computeIfAbsent(path, item -> new java.util.TreeSet<>()).add(deeper);
+                    path = path + "." + deeper;
+                    call = next;
+                }
                 TreePath outer = call.getParentPath();
-                String kind = outer != null && outer.getLeaf() instanceof MemberSelectTree accessor
-                        && outer.getParentPath() != null && outer.getParentPath().getLeaf() instanceof MethodInvocationTree
-                        ? NODE_KINDS.getOrDefault(accessor.getIdentifier().toString(), "text") : "text";
-                merge(keys, key, kind);
+                if (outer != null && outer.getLeaf() instanceof MemberSelectTree accessor && NODE_KINDS.containsKey(accessor.getIdentifier().toString())
+                        && outer.getParentPath() != null && outer.getParentPath().getLeaf() instanceof MethodInvocationTree) {
+                    // The accessor types the last key: the input's own type when it's the input.
+                    if (path.equals(prefix + key)) kind = NODE_KINDS.get(accessor.getIdentifier().toString());
+                } else if (outer != null && outer.getLeaf() instanceof com.sun.source.tree.EnhancedForLoopTree loop && loop.getExpression() == call.getLeaf()) {
+                    // for (JsonNode line : node.get("lines")): each element's keys.
+                    Map<String, Set<String>> inner = new java.util.TreeMap<>();
+                    Map<String, String> element = nodeKeys(unit, method, loop.getVariable().getName().toString(), path + "[].", inner, open);
+                    if (element == null || element.isEmpty()) open.add(path);
+                    else {
+                        nested.computeIfAbsent(path + "[]", item -> new java.util.TreeSet<>()).addAll(element.keySet());
+                        inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
+                    }
+                } else if (!Set.of("has", "hasNonNull").contains(((MemberSelectTree) ((MethodInvocationTree) call.getLeaf()).getMethodSelect()).getIdentifier().toString())) {
+                    // The subtree used whole (passed on, stored): its shape isn't known. has() only tests it.
+                    open.add(path);
+                }
+                if (!prefix.isEmpty() || !path.equals(key)) merge(keys, key, "text");
+                else merge(keys, key, kind);
                 return null;
             }
         }.scan(TreePath.getPath(unit, method.getBody()), null);
         return other[0] ? null : keys;
+    }
+
+    /** The call reading a constant key off what path leads to, as node.get("sku"), or null. */
+    private static TreePath keyCall(TreePath path) {
+        TreePath up = path.getParentPath();
+        TreePath call = up == null ? null : up.getParentPath();
+        return up != null && up.getLeaf() instanceof MemberSelectTree select && select.getExpression() == path.getLeaf()
+                && NODE_KEYS.contains(select.getIdentifier().toString())
+                && call != null && call.getLeaf() instanceof MethodInvocationTree read && read.getArguments().size() == 1 ? call : null;
+    }
+
+    private static String keyOf(TreePath call) {
+        MethodInvocationTree read = (MethodInvocationTree) call.getLeaf();
+        return read.getArguments().get(0) instanceof LiteralTree literal && literal.getValue() instanceof String key ? key : null;
     }
 
     static String castLater(CompilationUnitTree unit, MethodTree method, String name) {
@@ -584,6 +655,7 @@ public final class JavaInputSchemaCore {
                             kind = castLater(unit, method, local.getName().toString());
                         }
                         merge(inputs, text, kind == null ? "text" : kind);
+                        gaps.unlocated.add(text);  // getParameter() reads the query string or form fields.
                     } else {
                         gaps.add(unit, "dynamic_key", "request." + called + " is called with a key that isn't a constant", call);
                     }

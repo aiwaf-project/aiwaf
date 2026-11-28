@@ -514,3 +514,28 @@ def test_combined_handlers_and_methods_keep_a_type_to_where_it_holds():
     assert routes["/same"]["inputs"]["ref"] == "int"
     assert routes["/unknown"]["inputs"]["ref"] == "text"
     assert routes["/single"]["inputs"]["ref"] == "int"
+
+
+def test_a_declaration_holds_for_its_location_and_the_code_types_the_others():
+    from aiwaf.core.input_sources import finalize
+
+    def route(declared_where, code_locations, code_kind):
+        declared = {declared_where: {"limit": "text" if declared_where == "body" else "bool"}}
+        return {
+            "methods": ["POST"], "inputs": {"limit": code_kind}, "inputs_complete": True,
+            "declared_inputs": {"inputs": dict(declared[declared_where]), "covers": [], "reasons": [], "standalone": False,
+                                "locations": declared},
+            "declared_locations": {"POST": declared}, "declared_methods": {"POST": ["limit"]},
+            "_input_methods": {"POST": ["limit"]}, "_input_types": {"POST": {"limit": code_kind}},
+            "_input_locations": {"POST": code_locations},
+        }
+
+    routes = {
+        # A declared body limit beside a query limit the code reads as an integer.
+        "/report": route("body", {"query": {"limit": "int"}, "body": {"limit": "text"}}, "int"),
+        # A declared query boolean the code reads as text at the same location.
+        "/items": route("query", {"query": {"limit": "text"}}, "text"),
+    }
+    finalize(routes)
+    assert routes["/report"]["inputs_types_by_location"] == {"POST": {"query": {"limit": "int"}}}
+    assert routes["/items"].get("inputs_types_by_location", {}).get("POST", {}).get("query", {}).get("limit") != "text"

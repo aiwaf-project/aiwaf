@@ -486,6 +486,43 @@ class JavaSourceAnalysisCoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void aServletsDoGetDoPostAndDoPatchKeepTheirOwnInputsAndLocations() throws IOException {
+        JavaSourceAnalysisCore.Report report = analyze("""
+                @WebServlet("/orders")
+                class Orders extends HttpServlet {
+                    private final com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                    protected void doGet(HttpServletRequest req, HttpServletResponse resp) {
+                        req.getParameter("status");
+                        Integer.parseInt(req.getParameter("page"));
+                    }
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        Order order = mapper.readValue(req.getReader(), Order.class);
+                    }
+                    protected void doPatch(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(req.getInputStream());
+                        save(node.get("page").asText(), node.get("qty").asInt(), req.getParameter("qty"));
+                    }
+                }
+                class Order { String customer; java.util.List<Line> lines; int page; }
+                class Line { String sku; }
+                """);
+        Map<String, Object> manifest = PathManifestCore.buildManifestFromSource("java-source", report.routes());
+        Map<String, Object> orders = ((Map<String, Map<String, Object>>) manifest.get("routes")).get("/orders");
+        RouteRiskCore.applyReport(report, manifest);
+        assertEquals(true, orders.get("inputs_complete"));
+        // doGet doesn't take doPost's customer and lines.
+        assertEquals(Map.of("GET", List.of("page", "status"), "PATCH", List.of("page", "qty"), "POST", List.of("customer", "lines", "page")),
+                orders.get("inputs_by_method"));
+        // page: GET's getParameter() integer, POST's body integer, PATCH's body text.
+        assertEquals("text", ((Map<String, Object>) orders.get("inputs")).get("page"));
+        assertEquals(Map.of("GET", Map.of("page", "int"), "POST", Map.of("page", "int")), orders.get("inputs_types_by_method"));
+        // PATCH's body qty is an integer, but getParameter("qty") may read a form field: no body type.
+        assertEquals(null, orders.get("inputs_types_by_location"));
+        assertEquals(Map.of("lines[]", List.of("sku")), orders.get("inputs_nested"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void listsOfDtosAndDeeperDtosKeepTheirKeys() throws IOException {
         JavaSourceAnalysisCore.Report report = analyze("""
                 @RestController

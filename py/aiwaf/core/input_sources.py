@@ -1137,6 +1137,11 @@ def finalize(
                     continue
                 if name in (openapi_types.get(method) or {}) and openapi_types[method][name] != kind:
                     kind = "text"
+                # The method also takes the name where the framework declares it (a body limit
+                # that's text): its type has to fit those values too.
+                for declared in (((declared_locations or {}).get(method) or {}).values()):
+                    if name in declared and declared[name] != kind:
+                        kind = "text"
                 if kind != "text" and found[name] != kind:
                     own_types.setdefault(method, {})[name] = kind
         if own_types:
@@ -1153,16 +1158,20 @@ def finalize(
         locations_by_method: Dict[str, Dict[str, Dict[str, str]]] = {
             str(method).upper(): {where: dict(types) for where, types in locations.items()}
             for method, locations in (declared_locations or {}).items()}
-        # A name the framework declares for a method (with a type, at a location, or in its list)
-        # is the framework's for that method: the code's reading never overrides it there.
-        def declares_for(method: str, name: str) -> bool:
-            return name in (declared_types.get(method) or {}) or name in declared_methods.get(method, set()) \
-                or any(name in types for types in ((declared_locations or {}).get(method) or {}).values())
+        # Where the framework declares a name for a method at a location, that location's type is
+        # the framework's: the code's reading never overrides it there, though it still types the
+        # other locations (a declared body limit beside a query limit the code reads as an
+        # integer). A framework that gives a method's names without locations decides them for it.
+        def declares_for(method: str, where: str, name: str) -> bool:
+            located = (declared_locations or {}).get(method) or {}
+            if any(name in types for types in located.values()):
+                return name in (located.get(where) or {})
+            return name in (declared_types.get(method) or {}) or name in declared_methods.get(method, set())
 
         for method, located in code_locations.items():
             for where, types in located.items():
                 for name, kind in types.items():
-                    if not code_only(name) or name in code_unlocated.get(method, ()) or declares_for(method, name):
+                    if not code_only(name) or name in code_unlocated.get(method, ()) or declares_for(method, where, name):
                         continue
                     locations_by_method.setdefault(method, {}).setdefault(where, {}).setdefault(name, kind)
         by_location: Dict[str, Dict[str, Dict[str, str]]] = {}

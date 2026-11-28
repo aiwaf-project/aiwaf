@@ -11,4 +11,9 @@ fastify.post('/items', {
 fastify.get('/only', {
   schema: { querystring: { type: 'object', properties: { archived: { type: 'boolean' } }, additionalProperties: false } }
 }, async request => ({ archived: String(request.query.archived) }));
+// A body field the schema declares and a query field of the same name the code reads as an
+// integer: each location keeps its own type.
+fastify.post('/report', {
+  schema: { body: { type: 'object', properties: { limit: { type: 'string' } }, additionalProperties: false } }
+}, async request => ({ rows: parseInt(request.query.limit, 10), period: request.body.limit }));
 module.exports = fastify;

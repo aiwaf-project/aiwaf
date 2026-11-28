@@ -381,6 +381,11 @@ function finalize(routes, sources = {}) {
         if (!codeOnly(name) || (declaredTypes[method] && name in declaredTypes[method])) continue;
         let kind = read;
         if (openapiTypes[method] && name in openapiTypes[method]) kind = openapiTypes[method][name] === kind ? kind : 'text';
+        // The method also takes the name where the framework declares it (a body limit that's
+        // text): its type has to fit those values too.
+        for (const types of Object.values((declaredLocations || {})[method] || {})) {
+          if (name in types && types[name] !== kind) kind = 'text';
+        }
         if (kind === 'text' || found[name] === kind) continue;
         (ownTypes[method] = ownTypes[method] || {})[name] = kind;
       }
@@ -395,15 +400,20 @@ function finalize(routes, sources = {}) {
     // doesn't type: only for names only code reads, and never one the method also reads where
     // the location isn't known (req.param), since that read takes any location's value.
     const locations = JSON.parse(JSON.stringify(declared));
-    // A name the framework declares for a method (with a type, at a location, or in its list) is
-    // the framework's for that method: the code's reading never overrides it there.
-    const declaresFor = (method, name) => Boolean((declaredTypes[method] && name in declaredTypes[method])
-      || Object.values(declared[method] || {}).some(types => name in types) || (declaredFor[name] && declaredFor[name].has(method)));
+    // Where the framework declares a name for a method at a location, that location's type is the
+    // framework's: the code's reading never overrides it there, though it still types the other
+    // locations (a declared body limit beside a query limit the code reads as an integer). A
+    // framework that gives a method's names without their locations decides them for the method.
+    const declaresFor = (method, where, name) => {
+      const located = declared[method];
+      if (located && Object.values(located).some(types => name in types)) return Boolean(located[where] && name in located[where]);
+      return Boolean((declaredTypes[method] && name in declaredTypes[method]) || (declaredFor[name] && declaredFor[name].has(method)));
+    };
     for (const [method, byWhere] of Object.entries(codeLocations)) {
       const unlocated = new Set(codeUnlocated[method] || []);
       for (const [where, types] of Object.entries(byWhere)) {
         for (const [name, kind] of Object.entries(types)) {
-          if (!codeOnly(name) || unlocated.has(name) || declaresFor(method, name)) continue;
+          if (!codeOnly(name) || unlocated.has(name) || declaresFor(method, where, name)) continue;
           const own = ((locations[method] = locations[method] || {})[where] = locations[method][where] || {});
           if (!(name in own)) own[name] = kind;
         }

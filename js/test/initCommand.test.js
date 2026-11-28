@@ -433,6 +433,10 @@ describe('scoped schemas, route hooks and factory handlers', () => {
     // Nothing at the query says text for GET: the method's declared boolean is what's checked there.
     expect(routes['/items'].inputs_types_by_location).toBeUndefined();
     expect(routes['/only'].inputs).toEqual({ archived: 'bool' });
+    // A declared body limit and a query limit the code reads as an integer: the query keeps its
+    // integer, and the method's type stays text, which the body's declared text needs.
+    expect(routes['/report']).toMatchObject({ inputs: { limit: 'text' }, inputs_types_by_location: { POST: { query: { limit: 'int' } } } });
+    expect(routes['/report'].inputs_types_by_method).toBeUndefined();
   });
 
   test('handlers a factory makes are linked to their source', async () => {

@@ -98,6 +98,10 @@ public final class RouteRiskCore {
 
     private static final Map<String, Risks> CACHE = new ConcurrentHashMap<>();
 
+    // A servlet's handler methods, by the HTTP method each serves.
+    private static final Map<String, String> SERVLET_HANDLERS = Map.of(
+            "doGet", "GET", "doPost", "POST", "doPut", "PUT", "doPatch", "PATCH", "doDelete", "DELETE", "doHead", "HEAD", "doOptions", "OPTIONS");
+
     private RouteRiskCore() {}
 
     public record Input(String name, String value) {}
@@ -419,16 +423,41 @@ public final class RouteRiskCore {
                             ? (Map<String, Object>) saved : Map.of();
                     Map<String, Object> claims = target.get("_input_methods") instanceof Map<?, ?> saved
                             ? (Map<String, Object>) saved : new TreeMap<>();
+                    Map<String, Object> codeTypes = target.get("_input_types") instanceof Map<?, ?> saved
+                            ? (Map<String, Object>) saved : new TreeMap<>();
+                    Map<String, Object> codeLocations = target.get("_input_locations") instanceof Map<?, ?> saved
+                            ? (Map<String, Object>) saved : new TreeMap<>();
+                    Map<String, Object> codeUnlocated = target.get("_input_unlocated") instanceof Map<?, ?> saved
+                            ? (Map<String, Object>) saved : new TreeMap<>();
                     for (String view : matched) {
                         Object methods = viewMethods.getOrDefault(view, target.getOrDefault("methods", List.of()));
-                        for (Object method : methods instanceof List<?> list ? list : List.of()) {
-                            String upper = String.valueOf(method).toUpperCase(Locale.ROOT);
+                        List<String> serves = new ArrayList<>();
+                        for (Object method : methods instanceof List<?> list ? list : List.of()) serves.add(String.valueOf(method).toUpperCase(Locale.ROOT));
+                        // A servlet's doGet, doPost or doPatch serves its own method, not the servlet's others.
+                        String handler = entry.function().substring(entry.function().lastIndexOf('.') + 1);
+                        String own = SERVLET_HANDLERS.get(handler);
+                        if (own != null && serves.contains(own)) serves = own.equals("GET") && serves.contains("HEAD") ? List.of("GET", "HEAD") : List.of(own);
+                        for (String upper : serves) {
                             Set<String> names = new TreeSet<>((java.util.Collection<String>) claims.getOrDefault(upper, List.of()));
                             names.addAll(entry.inputs().keySet());
                             claims.put(upper, List.copyOf(names));
+                            // This method's own types and locations, apart from the other methods' reads.
+                            Map<String, String> types = (Map<String, String>) codeTypes.computeIfAbsent(upper, key -> new TreeMap<String, String>());
+                            entry.inputs().forEach((name, kind) -> types.merge(name, kind, (old, now) -> old.equals(now) ? old : "text"));
+                            Map<String, Object> where = (Map<String, Object>) codeLocations.computeIfAbsent(upper, key -> new TreeMap<String, Object>());
+                            entry.locations().forEach((place, located) -> {
+                                Map<String, String> into = (Map<String, String>) where.computeIfAbsent(place, key -> new TreeMap<String, String>());
+                                located.forEach((name, kind) -> into.merge(name, kind, (old, now) -> old.equals(now) ? old : "text"));
+                            });
+                            Set<String> unlocated = new TreeSet<>((java.util.Collection<String>) codeUnlocated.getOrDefault(upper, List.of()));
+                            unlocated.addAll(entry.unlocated());
+                            codeUnlocated.put(upper, List.copyOf(unlocated));
                         }
                     }
                     target.put("_input_methods", claims);
+                    target.put("_input_types", codeTypes);
+                    target.put("_input_locations", codeLocations);
+                    target.put("_input_unlocated", codeUnlocated);
                     // An input's inner keys are only known when every handler reading it has them.
                     Map<String, Object> nested = target.get("_nested") instanceof Map<?, ?> saved ? (Map<String, Object>) saved : new TreeMap<>();
                     Set<String> flat = target.get("_flat") instanceof Set<?> saved ? (Set<String>) saved : new TreeSet<>();

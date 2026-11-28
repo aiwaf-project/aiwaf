@@ -659,6 +659,14 @@ public final class InputSourcesCore {
                     if (names instanceof Collection<?> list) list.forEach(name -> claims.computeIfAbsent(String.valueOf(method), key -> new TreeSet<>()).add(String.valueOf(name)));
                 });
             }
+            // What each method's own code reads, by type and by location, and the names it reads
+            // where the location isn't known.
+            Map<String, Map<String, String>> codeTypes = data.remove("_input_types") instanceof Map<?, ?> savedTypes
+                    ? (Map<String, Map<String, String>>) savedTypes : Map.of();
+            Map<String, Map<String, Map<String, String>>> codeLocations = data.remove("_input_locations") instanceof Map<?, ?> savedLocations
+                    ? (Map<String, Map<String, Map<String, String>>>) savedLocations : Map.of();
+            Map<String, Collection<String>> codeUnlocated = data.remove("_input_unlocated") instanceof Map<?, ?> savedUnlocated
+                    ? (Map<String, Collection<String>>) savedUnlocated : Map.of();
             Set<String> shared = new TreeSet<>();
             Map<String, Object> nested = data.remove("_nested") instanceof Map<?, ?> savedNested ? (Map<String, Object>) savedNested : Map.of();
             Set<String> flat = new TreeSet<>();
@@ -765,10 +773,34 @@ public final class InputSourcesCore {
                     }
                 }));
             }
+            // And a method's type from its own code (a GET's integer beside a POST's text), for
+            // names only code reads; a declared type for that method is kept instead.
+            Map<String, Map<String, String>> declaredTypes = framework != null && framework.get("types") instanceof Map<?, ?> typedAgain
+                    ? (Map<String, Map<String, String>>) typedAgain : Map.of();
+            Map<String, Map<String, Map<String, String>>> declaredLocations = framework != null && framework.get("byLocation") instanceof Map<?, ?> placed
+                    ? (Map<String, Map<String, Map<String, String>>>) placed : Map.of();
+            codeTypes.forEach((verb, types) -> types.forEach((name, codeKind) -> {
+                if (!found.containsKey(name) || shared.contains(name) || declaredTypes.getOrDefault(verb, Map.of()).containsKey(name)) return;
+                String kind = codeKind;
+                for (Map<String, String> declared : declaredLocations.getOrDefault(verb, Map.of()).values()) {
+                    if (declared.containsKey(name) && !declared.get(name).equals(kind)) kind = "text";
+                }
+                if (!kind.equals("text") && !kind.equals(found.get(name))) ownTypes.computeIfAbsent(verb, item -> new TreeMap<>()).put(name, kind);
+            }));
             if (!ownTypes.isEmpty()) data.put("inputs_types_by_method", ownTypes);
             else data.remove("inputs_types_by_method");
-            // A location's type for a name, where it isn't what the method checks otherwise.
+            // A location's type for a name, where it isn't what the method checks otherwise: the
+            // framework's, then the code's at a location the framework doesn't type that name at,
+            // never for a name the method also reads where the location isn't known.
             Map<String, Map<String, Map<String, String>>> byLocation = new TreeMap<>();
+            codeLocations.forEach((verb, where) -> where.forEach((place, types) -> types.forEach((name, kind) -> {
+                if (!found.containsKey(name) || shared.contains(name) || codeUnlocated.getOrDefault(verb, List.of()).contains(name)) return;
+                Map<String, Map<String, String>> declaredHere = declaredLocations.getOrDefault(verb, Map.of());
+                if (!declaredHere.isEmpty() ? declaredHere.getOrDefault(place, Map.of()).containsKey(name)
+                        : declaredTypes.getOrDefault(verb, Map.of()).containsKey(name)) return;
+                String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(name, found.get(name));
+                if (!kind.equals(otherwise)) byLocation.computeIfAbsent(verb, item -> new TreeMap<>()).computeIfAbsent(place, item -> new TreeMap<>()).put(name, kind);
+            })));
             if (framework != null && framework.get("byLocation") instanceof Map<?, ?> located) {
                 ((Map<String, Map<String, Map<String, String>>>) located).forEach((verb, where) -> where.forEach((place, types) -> types.forEach((name, kind) -> {
                     String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(name, found.get(name));

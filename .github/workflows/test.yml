@@ -91,5 +91,11 @@ jobs:
       - name: Report SQL detector accuracy
         run: python scripts/sql_accuracy.py
 
+      - name: Check init contracts and generated-policy enforcement
+        run: |
+          npm test --prefix js -- --runTestsByPath test/initMatrix.test.js
+          python -m pytest tests/integration/test_init_matrix.py tests/django/test_init_matrix.py -q
+          mvn -B -f java/pom.xml -Dtest=InitMatrixTest test
+
       - name: Run monorepo test suite
         run: python aiwaf_test.py --coverage --no-rust-build
