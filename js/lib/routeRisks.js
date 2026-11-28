@@ -206,6 +206,12 @@ function fileRoute(filename) {
 function routesFor(finding, routes) {
   const entry = String(finding.function || '').split(' -> ')[0];
   const paths = Object.keys(routes);
+  const sourceFile = finding.entry_file || finding.file;
+  if (sourceFile) {
+    const resolved = require('path').resolve(sourceFile);
+    const linked = paths.filter(route => routes[route].source_file === resolved);
+    if (linked.length) return linked;
+  }
   const fromSource = (/^\S+ (\/\S*)$/.exec(entry) || [])[1] || fileRoute(finding.entry_file || finding.file);
   if (fromSource) {
     const wanted = trimRoute(fromSource);

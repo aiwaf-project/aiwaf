@@ -407,6 +407,7 @@ function routeEntryFor({ routePath, methods = [], handler, name = '', view = '',
 function addRoute(routes, routeInfo) {
   if (!routeInfo || !routeInfo.routePath) return;
   const [normalized, entry] = routeEntryFor(routeInfo);
+  if (routeInfo.sourceFile) entry.source_file = path.resolve(routeInfo.sourceFile);
   const declared = require('./inputSources').declaredOn(routeInfo.handlers || [], routeInfo.handler);
   if (declared) entry.input_declaration = declared;
   const framework = require('./frameworkInputs');
@@ -414,6 +415,9 @@ function addRoute(routes, routeInfo) {
     || framework.expressInputs(routeInfo.handlers);
   // A schema the route has but that couldn't be read (imported, built at runtime): its inputs
   // are unknown, so the route's list isn't complete.
+  if (!known && routeInfo.inputGap) {
+    known = { inputs: {}, covers: [], standalone: false, reasons: [routeInfo.inputGap] };
+  }
   if (!known && routeInfo.schemaUnreadable) {
     known = {
       inputs: {}, covers: [], standalone: false,
@@ -698,6 +702,8 @@ function normalizeRouteList(routesInput = []) {
       // The method a named handler serves, so the audit's reading of it (linked by name) is
       // that method's: fastify.delete('/plans', removePlan) reads force for DELETE alone.
       handlerMethods: route.handlerMethods || handlerMethodsOf(route),
+      sourceFile: route.sourceFile,
+      inputGap: route.inputGap,
       schemaUnreadable: Boolean(route.schemaUnreadable)
     }))
     .filter(route => route.routePath);

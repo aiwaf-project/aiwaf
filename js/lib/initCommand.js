@@ -134,7 +134,8 @@ function summary(manifest, output, extra = []) {
 const INIT_HELP = `Usage: aiwaf init [--app <file>] [--export <name>] [--framework <name>]
                   [--output .aiwaf/paths.json] [--source .] [--no-audit] [--wait 3000]
 
-Loads your app and writes the routes it registers to the manifest. Without --app it uses
+Loads your app and writes the routes it registers to the manifest. Next.js projects (or
+--framework next) discover Pages/App routes from --source or .next build manifests without --routes. Without --app it uses
 package.json's main, else app.js, server.js or index.js (also under src/ and dist/).
 --export names the export holding the app, or a function returning it (default: the module's
 default export, app or server). Servers the app starts don't bind a port while it loads.`;
@@ -162,6 +163,12 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
       const framework = options.framework || 'express';
       manifest = pathManifest.buildFrameworkManifest(framework, null, { routes: options.routes, auditSource, handlerSource: options.source });
       where = 'the --routes list';
+    } else if (!options.app && (options.framework === 'next' || (!options.framework && require('./nextDiscovery').isProject(options.source)))) {
+      const discovered = require('./nextDiscovery').discover(options.source);
+      manifest = pathManifest.buildFrameworkManifest('next', null, { routes: discovered.routes, auditSource, handlerSource: options.source });
+      where = `Next.js project ${options.source}`;
+      manifest.discovery_warnings = discovered.warnings;
+      for (const warning of discovered.warnings) io.err(warning);
     } else {
       const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs });
       const framework = options.framework || loaded.framework;
@@ -209,6 +216,12 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
     if (options.routes) {
       manifest = pathManifest.buildFrameworkManifest(framework, null, { routes: options.routes, auditSource, handlerSource: options.source });
       where = 'the --routes list';
+    } else if (!options.app && (options.framework === 'next' || (!options.framework && require('./nextDiscovery').isProject(options.source)))) {
+      const discovered = require('./nextDiscovery').discover(options.source);
+      manifest = pathManifest.buildFrameworkManifest('next', null, { routes: discovered.routes, auditSource, handlerSource: options.source });
+      where = `Next.js project ${options.source}`;
+      manifest.discovery_warnings = discovered.warnings;
+      for (const warning of discovered.warnings) io.err(warning);
     } else {
       const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs });
       manifest = pathManifest.buildFrameworkManifest(options.framework || loaded.framework, loaded.app, { auditSource });

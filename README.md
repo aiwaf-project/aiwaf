@@ -1379,6 +1379,35 @@ Attach AIWAF after the body parser when honeypot rules inspect parsed form or JS
 | AdonisJS | `aiwaf.adonis(options)` |
 | Sails.js | `aiwaf.sails(options)` |
 
+### Automatic Next.js route discovery
+
+Run `aiwaf init` in a project whose `package.json` declares Next.js, or select it explicitly:
+
+```bash
+aiwaf init --framework next --source ./my-next-project
+```
+
+No `--routes` file is required. Pages Router discovery reads `pages/` or `src/pages/`, excludes
+`_app`, `_document`, and `_error`, and handles index, dynamic, catch-all, and optional catch-all
+routes. App Router discovery separately reads `app/` or `src/app/` pages and route handlers,
+strips route groups and parallel-slot segments, ignores private folders and layouts, and reads
+named HTTP exports. Source discovery supports the standard JS/JSX/TS/TSX extensions without
+executing the project or its configuration.
+
+When a router's source directory is absent, discovery falls back to `.next/server/pages-manifest.json`
+or `.next/server/app-paths-manifest.json`, using `.next/app-path-routes-manifest.json` when available.
+Build-only API routes have unknown methods and inputs: `init` warns, keeps methods permissive,
+and does not report their schemas complete. Source interception routes require resolved build
+mappings; custom `pageExtensions`, `basePath`, and rewrites are not evaluated from executable
+Next configuration. For those deployments, supply the effective routes explicitly.
+
+Automatic route discovery does not imply complete Fetch Request schema inference. App Router
+API input shapes remain open with a `fetch_request` diagnostic until an explicit schema is
+provided. UI page inputs also remain open because route discovery does not prove page props,
+search parameters, or server actions. Pages Router API source inference continues to distinguish
+`req.method` branches.
+Pages Router, App Router, and each build-output format have separate regression tests.
+
 ### JavaScript path policies
 
 ```javascript
@@ -1864,13 +1893,13 @@ The generic servlet filter uses request-time evaluation. Spring applications sho
 ### Java repeated parameters
 
 Spring MVC and Jakarta Servlet reject repeated scalar and undeclared parameters by default.
-To accept a list, declare it explicitly in the route's installed path manifest:
+To accept a list, declare it in the user-owned `.aiwaf/overrides.json` file. Java `init` validates
+and merges this file after inference on every run; it never rewrites the overrides file:
 
 ```json
 {
   "routes": {
     "/items": {
-      "methods": ["GET", "POST"],
       "inputs": {"id": "int", "title": "text"},
       "inputs_complete": true,
       "inputs_lists_by_method": {
@@ -1882,10 +1911,25 @@ To accept a list, declare it explicitly in the route's installed path manifest:
 }
 ```
 
-Install the file using `AiwafConfig.pathManifestPath` with `pathManifestEnabled = true`.
+Run `aiwaf-cli init --source src/main/java` from the project root. For a different overrides
+file, pass `--overrides config/aiwaf-overrides.json`. Install the generated `.aiwaf/paths.json`
+using `AiwafConfig.pathManifestPath` with `pathManifestEnabled = true`.
+
+Overrides may contain `inputs`, `inputs_complete`, `inputs_by_method`, `inputs_nested`,
+`inputs_types_by_method`, `inputs_types_by_location`, and `inputs_lists_by_method`. Object
+properties merge; arrays and scalar values replace their inferred counterparts. Methods must
+exist on the discovered route and list fields must be declared for that method. Invalid types,
+unknown override keys, duplicate JSON keys, and invalid list limits stop generation before the
+old manifest is replaced. A missing explicitly selected overrides file is also an error.
+
+A renamed or deleted route with an override stops generation and names the stale route.
+Update that route key in the overrides file, or deliberately remove its rules, then rerun `init`.
+Rules are never guessed onto a replacement route. If an existing manifest already has list
+rules and the overrides file is missing, generation stops and asks you to migrate the rules
+into that file rather than discarding them.
 These explicit list declarations apply to Servlet parameters (query strings and form fields).
-They do not declare JSON arrays. They are not inferred automatically by `init`; retain the
-explicit declarations when regenerating a manifest. Methods are explicit, including HEAD.
+They do not declare JSON arrays. They are not inferred automatically by `init`; the overrides
+file preserves them across regeneration. Methods are explicit, including HEAD.
 
 `type` must be `text`, `int`, `float`, `bool`, or `uuid`. `max_items` is required and must be an
 integer from 1 through 512. Invalid declarations do not grant permission for repeated values.
@@ -1904,6 +1948,27 @@ the immutable complete value lists used for validation.
 
 The release regression is `TomcatParameterListsTest`, which exercises actual HTTP requests through
 embedded Tomcat with both the Spring MVC filter and the Jakarta Servlet filter.
+
+### Jakarta inference diagnostics
+
+`init` prints `Unknown input` diagnostics and saves them under the route's `inputs_unknown`.
+Each names the field (or `$body` for an unknown whole body), route, HTTP handler, file, and source
+line. A raw Jackson node passed to a helper, stored, or used through an unsupported operation
+has unknown value type and subtree keys. Its shape remains open; a guessed strict type is never
+emitted. `inputs_complete` describes the top-level name list, not proof that every nested shape
+or value type is known.
+
+For example, `save(node.get("order"))` reports field `order`. Prefer
+`mapper.readValue(request.getInputStream(), Order.class)` with typed DTO fields when the
+application expects a fixed shape. Alternatively, declare the known contract in the overrides:
+
+```json
+{"routes":{"/orders":{"inputs":{"order":"text"},"inputs_nested":{"order":["qty","sku"]}}}}
+```
+
+This declares the allowed child names, not their scalar types. Supply only the contract the
+application actually enforces. Source diagnostics remain useful even when an explicit override
+supplies the schema the analyzer could not infer.
 
 ### Java configuration and models
 

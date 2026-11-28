@@ -54,7 +54,11 @@ public final class JavaInputSchemaCore {
      * and @RequestParam read the query string or form fields alike).
      */
     public record Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
-                         Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated) {
+                         Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated, List<Map<String, Object>> unknown) {
+        public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
+                      Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated) {
+            this(function, file, inputs, complete, reasons, nested, locations, unlocated, List.of());
+        }
         public Inputs(String function, String file, Map<String, String> inputs, boolean complete) {
             this(function, file, inputs, complete, List.of());
         }
@@ -81,6 +85,7 @@ public final class JavaInputSchemaCore {
     /** The reasons one handler's list is incomplete, with lines from the unit they're in. */
     private static final class Gaps {
         final List<Reason> reasons = new ArrayList<>();
+        final List<Map<String, Object>> unknown = new ArrayList<>();
         // Keys inside inputs a body class parsed from the raw body gives (readValue(..., Dto.class)).
         final Map<String, List<String>> nested = new java.util.TreeMap<>();
         // Body reads' types, and names read where the location isn't known.
@@ -348,7 +353,7 @@ public final class JavaInputSchemaCore {
             nested.putAll(gaps.nested);
             results.add(new Inputs(type.getSimpleName() + "." + method.getName(), file, inputs, gaps.reasons.isEmpty(),
                     List.copyOf(gaps.reasons), Map.copyOf(nested), gaps.body.isEmpty() ? Map.of() : Map.of("body", Map.copyOf(gaps.body)),
-                    Set.copyOf(gaps.unlocated)));
+                    Set.copyOf(gaps.unlocated), List.copyOf(gaps.unknown)));
         }
     }
 
@@ -488,12 +493,20 @@ public final class JavaInputSchemaCore {
             gaps.nested.putAll(dtos.nested(literal.getExpression()));
             return true;
         }
-        if (!how.equals("readTree") || parsePath.getParentPath() == null
-                || !(parsePath.getParentPath().getLeaf() instanceof VariableTree local) || local.getInitializer() != parse) return false;
+        if (!how.equals("readTree")) return false;
+        if (parsePath.getParentPath() == null
+                || !(parsePath.getParentPath().getLeaf() instanceof VariableTree local) || local.getInitializer() != parse) {
+            unknownTree(unit, parse, "$body", gaps);
+            return false;
+        }
         Map<String, Set<String>> nested = new java.util.TreeMap<>();
         Set<String> open = new java.util.TreeSet<>();
         Map<String, String> keys = nodeKeys(unit, method, local.getName().toString(), "", nested, open);
-        if (keys == null) return false;
+        if (keys == null) {
+            unknownTree(unit, parse, "$body", gaps);
+            return false;
+        }
+        for (String field : open) unknownTree(unit, parse, field, gaps);
         keys.forEach((name, kind) -> merge(inputs, name, kind));
         keys.forEach((name, kind) -> merge(gaps.body, name, kind));
         // Keys read further down a constant chain, as qty in node.get("order").get("qty"); a
@@ -504,6 +517,19 @@ public final class JavaInputSchemaCore {
             }
         });
         return true;
+    }
+
+    private static void unknownTree(CompilationUnitTree unit, Tree parse, String field, Gaps gaps) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("code", "unknown_jackson_value");
+        item.put("field", field);
+        item.put("detail", "Raw Jackson node is passed, stored, or used by an unsupported operation; its value type and subtree keys are unknown. Shape remains open.");
+        item.put("remediation", "Use readValue(..., Dto.class) with typed DTO fields, or declare this route's inputs / inputs_nested in .aiwaf/overrides.json (or --overrides).");
+        if (gaps.positions != null) {
+            long start = gaps.positions.getStartPosition(unit, parse);
+            if (start >= 0) item.put("line", unit.getLineMap().getLineNumber(start));
+        }
+        gaps.unknown.add(item);
     }
 
     /**

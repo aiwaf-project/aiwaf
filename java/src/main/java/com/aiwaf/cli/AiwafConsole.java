@@ -151,8 +151,8 @@ public final class AiwafConsole {
                 "  aiwaf-cli replay --cases <cases.json>",
                 "  aiwaf-cli model status [--path <model.json>]",
                 "  aiwaf-cli logs [--dir aiwaf_logs]",
-                "  aiwaf-cli init --app <SpringApplicationClass> [--output .aiwaf/paths.json] [--audit-source <folder>] [--no-audit]",
-                "  aiwaf-cli init --source <folder> [--output .aiwaf/paths.json] [--no-audit]",
+                "  aiwaf-cli init --app <SpringApplicationClass> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json] [--audit-source <folder>] [--no-audit]",
+                "  aiwaf-cli init --source <folder> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json] [--no-audit]",
                 "  aiwaf-cli audit [path] [--format text|json] [--output file] [--include-tests] [--fail-on-findings] [--manifest file]",
                 "  aiwaf-cli generate-manifest [output.json] --class <ControllerClassName>"
         );
@@ -284,9 +284,9 @@ public final class AiwafConsole {
         String appName = parseOption(args, "--app");
         String clsName = parseOption(args, "--class");
         if (sourceRoot == null && appName == null && clsName == null) {
-            System.err.println("Usage: aiwaf-cli init --app <SpringApplicationClass> [--output .aiwaf/paths.json]");
-            System.err.println("   or: aiwaf-cli init --source <folder> [--output .aiwaf/paths.json]");
-            System.err.println("   or: aiwaf-cli init --class <ControllerClass> [--output .aiwaf/paths.json]");
+            System.err.println("Usage: aiwaf-cli init --app <SpringApplicationClass> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json]");
+            System.err.println("   or: aiwaf-cli init --source <folder> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json]");
+            System.err.println("   or: aiwaf-cli init --class <ControllerClass> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json]");
             return 2;
         }
         try {
@@ -309,6 +309,7 @@ public final class AiwafConsole {
                     Map<String, Object> routes = (Map<String, Object>) manifest.get("routes");
                     com.aiwaf.core.InputSourcesCore.markNotAudited(routes);
                 }
+                applyOverrides(args, manifest, output);
                 writeFound(manifest, output, sourceRoot + " (java-source)");
                 printManifestSummary(output, manifest);
                 return 0;
@@ -332,6 +333,7 @@ public final class AiwafConsole {
             Map<String, Object> manifest = com.aiwaf.core.PathManifestCore.buildManifest("spring", routes);
             // The audit runs before anything is written, so a failed one leaves the old manifest.
             String audit = auditInMemory(args, output, manifest, routes);
+            applyOverrides(args, manifest, output);
             writeFound(manifest, output, where);
             printManifestSummary(output, manifest);
             System.out.println(audit);
@@ -343,6 +345,23 @@ public final class AiwafConsole {
             System.err.println("Error generating manifest: " + ex.getMessage());
             return 1;
         }
+    }
+
+    private static void applyOverrides(String[] args, Map<String, Object> manifest, String output) throws IOException {
+        String file = parseOption(args, "--overrides");
+        if (hasFlag(args, "--overrides") && (file == null || file.startsWith("--")))
+            throw new IllegalArgumentException("--overrides needs a file path");
+        Path overrides = Path.of(file == null ? ".aiwaf/overrides.json" : file);
+        if (!Files.exists(overrides)) {
+            Map<String, Object> previous = com.aiwaf.core.PathManifestCore.loadManifest(Path.of(output));
+            if (previous != null && previous.get("routes") instanceof Map<?, ?> routes
+                    && routes.values().stream().anyMatch(value -> value instanceof Map<?, ?> route
+                        && route.get("inputs_lists_by_method") instanceof Map<?, ?> rules && !rules.isEmpty())) {
+                throw new IllegalArgumentException("Existing manifest has explicit list rules but " + overrides
+                        + " is missing. Move the rules to the user-owned overrides file (or pass --overrides); manifest was not written.");
+            }
+        }
+        com.aiwaf.core.ManifestOverridesCore.apply(manifest, overrides, file != null);
     }
 
     /** Writes init's manifest, or throws when it has no routes, leaving any manifest there as it was. */
@@ -475,6 +494,14 @@ public final class AiwafConsole {
         System.out.println("Framework: " + manifest.getOrDefault("framework", "spring"));
         System.out.println("Routes: " + count);
         System.out.println("Context hash: " + manifest.getOrDefault("context_hash", ""));
+        if (routes instanceof Map<?, ?> listed) listed.forEach((route, value) -> {
+            if (value instanceof Map<?, ?> data && data.get("inputs_unknown") instanceof List<?> unknown)
+                for (Object item : unknown) if (item instanceof Map<?, ?> gap) {
+                    System.out.println("Unknown input: " + route + " field " + gap.get("field")
+                            + " (" + gap.get("function") + ", " + gap.get("file") + ":" + gap.get("line") + "): "
+                            + gap.get("detail") + " " + gap.get("remediation"));
+                }
+        });
     }
 
     private static void handleExport(AiwafManager manager, String[] args) {

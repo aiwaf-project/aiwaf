@@ -382,7 +382,7 @@ public final class RouteRiskCore {
         for (Object entry : routes.values()) {
             if (entry instanceof Map<?, ?> data) {
                 for (String key : List.of("injection_risks", "inputs", "inputs_complete", "inputs_incomplete", "inputs_by_method", "inputs_nested",
-                        "inputs_types_by_method", "inputs_types_by_location")) ((Map<String, Object>) data).remove(key);
+                        "inputs_types_by_method", "inputs_types_by_location", "inputs_unknown")) ((Map<String, Object>) data).remove(key);
             }
         }
         int linked = 0;
@@ -479,6 +479,20 @@ public final class RouteRiskCore {
                     Map<String, Object> inputs = target.get("inputs") instanceof Map<?, ?> saved
                             ? (Map<String, Object>) saved : new TreeMap<>();
                     entry.inputs().forEach((name, kind) -> inputs.merge(name, kind, (old, now) -> old.equals(now) ? old : "text"));
+                    if (!entry.unknown().isEmpty()) {
+                        List<Map<String, Object>> unknown = target.get("inputs_unknown") instanceof List<?> saved
+                                ? new ArrayList<>((List<Map<String, Object>>) saved) : new ArrayList<>();
+                        for (Map<String, Object> gap : entry.unknown()) {
+                            Map<String, Object> diagnostic = new LinkedHashMap<>(gap);
+                            diagnostic.put("route", route.getKey());
+                            diagnostic.put("file", entry.file());
+                            diagnostic.put("function", entry.function());
+                            String handler = entry.function().substring(entry.function().lastIndexOf('.') + 1);
+                            if (SERVLET_HANDLERS.containsKey(handler)) diagnostic.put("method", SERVLET_HANDLERS.get(handler));
+                            if (!unknown.contains(diagnostic)) unknown.add(diagnostic);
+                        }
+                        target.put("inputs_unknown", unknown);
+                    }
                     target.put("inputs", inputs);
                     target.put("inputs_complete", !Boolean.FALSE.equals(target.get("inputs_complete")) && entry.complete());
                     List<Map<String, Object>> reasons = target.get("inputs_incomplete") instanceof List<?> saved
