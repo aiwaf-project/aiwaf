@@ -382,7 +382,8 @@ public final class RouteRiskCore {
         for (Object entry : routes.values()) {
             if (entry instanceof Map<?, ?> data) {
                 for (String key : List.of("injection_risks", "inputs", "inputs_complete", "inputs_incomplete", "inputs_by_method", "inputs_nested",
-                        "inputs_types_by_method", "inputs_types_by_location", "inputs_unknown", "inputs_proven", "inputs_untyped")) {
+                        "inputs_types_by_method", "inputs_types_by_location", "inputs_unknown", "inputs_proven", "inputs_untyped",
+                        "inputs_location_hints")) {
                     ((Map<String, Object>) data).remove(key);
                 }
             }
@@ -433,6 +434,8 @@ public final class RouteRiskCore {
                             ? (Map<String, Object>) saved : new TreeMap<>();
                     Map<String, Object> codeUnlocatedTypes = target.get("_input_unlocated_types") instanceof Map<?, ?> saved
                             ? (Map<String, Object>) saved : new TreeMap<>();
+                    Map<String, Object> codeParameterReads = target.get("_input_parameter_reads") instanceof Map<?, ?> saved
+                            ? (Map<String, Object>) saved : new TreeMap<>();
                     for (String view : matched) {
                         Object methods = viewMethods.getOrDefault(view, target.getOrDefault("methods", List.of()));
                         List<String> serves = new ArrayList<>();
@@ -458,6 +461,9 @@ public final class RouteRiskCore {
                             codeUnlocated.put(upper, List.copyOf(unlocated));
                             Map<String, String> unlocatedTyped = (Map<String, String>) codeUnlocatedTypes.computeIfAbsent(upper, key -> new TreeMap<String, String>());
                             entry.unlocatedTypes().forEach((name, kind) -> unlocatedTyped.merge(name, kind, (old, now) -> old.equals(now) ? old : "text"));
+                            Set<String> paramReads = new TreeSet<>((java.util.Collection<String>) codeParameterReads.getOrDefault(upper, List.of()));
+                            paramReads.addAll(entry.parameterReads());
+                            codeParameterReads.put(upper, List.copyOf(paramReads));
                         }
                     }
                     target.put("_input_methods", claims);
@@ -465,6 +471,7 @@ public final class RouteRiskCore {
                     target.put("_input_locations", codeLocations);
                     target.put("_input_unlocated", codeUnlocated);
                     target.put("_input_unlocated_types", codeUnlocatedTypes);
+                    target.put("_input_parameter_reads", codeParameterReads);
                     if (!entry.unproven().isEmpty()) {
                         Set<String> unproven = target.get("_input_unproven") instanceof java.util.Collection<?> saved
                                 ? new TreeSet<>((java.util.Collection<String>) saved) : new TreeSet<>();

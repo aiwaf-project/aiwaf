@@ -554,6 +554,12 @@ public final class AiwafConsole {
                             + " (" + gap.get("function") + ", " + gap.get("file") + ":" + gap.get("line") + "): "
                             + gap.get("detail") + " " + gap.get("remediation"));
                 }
+            if (value instanceof Map<?, ?> data && data.get("inputs_location_hints") instanceof List<?> hints)
+                for (Object item : hints) if (item instanceof Map<?, ?> hint) {
+                    System.out.println("Location hint: " + route + " " + hint.get("method") + " field " + hint.get("field")
+                            + " (" + hint.get("type") + "): " + hint.get("detail")
+                            + " Add " + hint.get("suggestion") + " to .aiwaf/inputs.json.");
+                }
         });
     }
 

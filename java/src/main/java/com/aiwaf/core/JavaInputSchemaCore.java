@@ -55,11 +55,17 @@ public final class JavaInputSchemaCore {
      */
     public record Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
                          Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated,
-                         List<Map<String, Object>> unknown, Map<String, String> unlocatedTypes, Set<String> unproven) {
+                         List<Map<String, Object>> unknown, Map<String, String> unlocatedTypes, Set<String> unproven,
+                         Set<String> parameterReads) {
+        public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
+                      Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated,
+                      List<Map<String, Object>> unknown, Map<String, String> unlocatedTypes, Set<String> unproven) {
+            this(function, file, inputs, complete, reasons, nested, locations, unlocated, unknown, unlocatedTypes, unproven, Set.of());
+        }
         public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
                       Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated,
                       List<Map<String, Object>> unknown) {
-            this(function, file, inputs, complete, reasons, nested, locations, unlocated, unknown, Map.of(), Set.of());
+            this(function, file, inputs, complete, reasons, nested, locations, unlocated, unknown, Map.of(), Set.of(), Set.of());
         }
         public Inputs(String function, String file, Map<String, String> inputs, boolean complete, List<Reason> reasons,
                       Map<String, List<String>> nested, Map<String, Map<String, String>> locations, Set<String> unlocated) {
@@ -99,6 +105,7 @@ public final class JavaInputSchemaCore {
         final Map<String, String> unlocatedTypes = new LinkedHashMap<>();
         final Set<String> unlocated = new java.util.TreeSet<>();
         final Set<String> unproven = new java.util.TreeSet<>();
+        final Set<String> parameterReads = new java.util.TreeSet<>();
         final SourcePositions positions;
 
         Gaps(SourcePositions positions) {
@@ -361,7 +368,8 @@ public final class JavaInputSchemaCore {
             nested.putAll(gaps.nested);
             results.add(new Inputs(type.getSimpleName() + "." + method.getName(), file, inputs, gaps.reasons.isEmpty(),
                     List.copyOf(gaps.reasons), Map.copyOf(nested), gaps.body.isEmpty() ? Map.of() : Map.of("body", Map.copyOf(gaps.body)),
-                    Set.copyOf(gaps.unlocated), List.copyOf(gaps.unknown), Map.copyOf(gaps.unlocatedTypes), Set.copyOf(gaps.unproven)));
+                    Set.copyOf(gaps.unlocated), List.copyOf(gaps.unknown), Map.copyOf(gaps.unlocatedTypes), Set.copyOf(gaps.unproven),
+                    Set.copyOf(gaps.parameterReads)));
         }
     }
 
@@ -954,6 +962,7 @@ public final class JavaInputSchemaCore {
                         String resolvedKind = kind == null ? "text" : kind;
                         merge(inputs, text, resolvedKind);
                         gaps.unlocated.add(text);  // getParameter() reads the query string or form fields.
+                        gaps.parameterReads.add(text);
                         merge(gaps.unlocatedTypes, text, resolvedKind);
                     } else {
                         gaps.add(unit, "dynamic_key", "request." + called + " is called with a key that isn't a constant", call);

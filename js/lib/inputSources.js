@@ -241,41 +241,59 @@ const DECLARATION_TYPES = new Set([
   'int', 'integer', 'long', 'bigint', 'float', 'number', 'double', 'decimal',
   'bool', 'boolean', 'uuid', 'text', 'string'
 ]);
+const DECLARATION_ROUTE_KEYS = new Set(['inputs', 'complete']);
 const isPlainObject = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+function declarationError(message) {
+  const error = new Error(message);
+  error.declarationValidation = true;
+  return error;
+}
 
 /** .aiwaf/inputs.json: { "/route": { "inputs": {...}, "complete": true } }, optionally under "routes". */
 function loadDeclarations(file) {
   const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!isPlainObject(loaded)) {
-    throw new Error(`${file} must be a JSON object`);
+    throw declarationError(`${file} must be a JSON object`);
   }
   const hasRoutesKey = Object.prototype.hasOwnProperty.call(loaded, 'routes');
+  if (hasRoutesKey) {
+    for (const topKey of Object.keys(loaded)) {
+      if (topKey !== 'routes') {
+        throw declarationError(`${file} has unknown top-level key "${topKey}" (expected: routes)`);
+      }
+    }
+  }
   const routes = hasRoutesKey ? loaded.routes : loaded;
   if (!isPlainObject(routes)) {
-    throw new Error(`${file} "routes" must be a JSON object`);
+    throw declarationError(`${file} "routes" must be a JSON object`);
   }
   const declared = {};
   for (const [route, spec] of Object.entries(routes)) {
     if (!String(route || '').trim()) {
-      throw new Error(`${file} contains an empty route key`);
+      throw declarationError(`${file} contains an empty route key`);
     }
     if (!isPlainObject(spec)) {
-      throw new Error(`${file} route "${route}" must be a JSON object`);
+      throw declarationError(`${file} route "${route}" must be a JSON object`);
+    }
+    for (const key of Object.keys(spec)) {
+      if (!DECLARATION_ROUTE_KEYS.has(key)) {
+        throw declarationError(`${file} route "${route}" has unknown key "${key}" (expected: inputs, complete)`);
+      }
     }
     if (Object.prototype.hasOwnProperty.call(spec, 'complete') && typeof spec.complete !== 'boolean') {
-      throw new Error(`${file} route "${route}" field "complete" must be a boolean`);
+      throw declarationError(`${file} route "${route}" field "complete" must be a boolean`);
     }
     const rawInputs = Object.prototype.hasOwnProperty.call(spec, 'inputs') ? spec.inputs : {};
     if (!isPlainObject(rawInputs)) {
-      throw new Error(`${file} route "${route}" field "inputs" must be a JSON object`);
+      throw declarationError(`${file} route "${route}" field "inputs" must be a JSON object`);
     }
     const normalized = {};
     for (const [name, kind] of Object.entries(rawInputs)) {
       if (!String(name || '').trim()) {
-        throw new Error(`${file} route "${route}" contains an empty input field name`);
+        throw declarationError(`${file} route "${route}" contains an empty input field name`);
       }
       if (typeof kind !== 'string' || !DECLARATION_TYPES.has(kind.trim().toLowerCase())) {
-        throw new Error(`${file} route "${route}" input "${name}" has invalid type ${JSON.stringify(kind)}`);
+        throw declarationError(`${file} route "${route}" input "${name}" has invalid type ${JSON.stringify(kind)}`);
       }
       normalized[name] = kindOf(kind);
     }
@@ -564,7 +582,16 @@ function sourcesFromEnvironment(root = '.', env = process.env) {
   const sources = {};
   const declarations = resolveSourcePath(env.AIWAF_INPUTS_FILE, base, ['.aiwaf', 'inputs.json']);
   if (env.AIWAF_INPUTS_FILE) sources.declarations = loadConfigured('AIWAF_INPUTS_FILE', declarations, loadDeclarations);
-  else if (fs.existsSync(declarations)) sources.declarations = loadDeclarations(declarations);
+  else if (fs.existsSync(declarations)) {
+    try {
+      sources.declarations = loadDeclarations(declarations);
+    } catch (error) {
+      if (error && error.declarationValidation) {
+        throw new ConfiguredSourceError(`AIWAF_INPUTS_FILE (${declarations}) could not be loaded: ${error.message || error}`);
+      }
+      throw error;
+    }
+  }
   if (env.AIWAF_OPENAPI_SPEC) {
     const spec = resolveSourcePath(env.AIWAF_OPENAPI_SPEC, base, []);
     sources.openapi = loadConfigured('AIWAF_OPENAPI_SPEC', spec, file => openapiInputs(loadSpec(file)));

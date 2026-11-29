@@ -83,6 +83,19 @@ public final class ManifestOverridesCore {
                     }
                 }
             }
+            if (combined.get("inputs_location_hints") instanceof List<?> hints && combined.get("inputs_types_by_location") instanceof Map<?, ?> locs) {
+                List<Object> keptHints = new ArrayList<>();
+                for (Object item : hints) {
+                    if (!(item instanceof Map<?, ?> hint)) continue;
+                    String verb = String.valueOf(hint.get("method"));
+                    String field = String.valueOf(hint.get("field"));
+                    boolean resolved = locs.get(verb) instanceof Map<?, ?> whereMap && whereMap.values().stream()
+                            .anyMatch(fields -> fields instanceof Map<?, ?> map && map.containsKey(field));
+                    if (!resolved) keptHints.add(item);
+                }
+                if (keptHints.isEmpty()) combined.remove("inputs_location_hints");
+                else combined.put("inputs_location_hints", keptHints);
+            }
             pending.put(path, combined);
         }
         @SuppressWarnings("unchecked") Map<String,Object> target = (Map<String,Object>) routes;

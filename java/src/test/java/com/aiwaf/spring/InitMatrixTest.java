@@ -230,7 +230,10 @@ class InitMatrixTest {
                 () -> assertEquals(List.of("active", "limit", "lines", "quantity", "record", "subtotal", "volume"),
                         rawOrders.get("inputs_untyped")),
                 () -> assertEquals(List.of("active", "limit", "volume"), rawReports.get("inputs_untyped")),
-                () -> assertNull(rawReports.get("inputs_types_by_location")));
+                () -> assertNull(rawReports.get("inputs_types_by_location")),
+                () -> assertEquals(1, ((List<?>) rawOrders.get("inputs_location_hints")).size()),
+                () -> assertEquals("\"locations\": {\"POST\": {\"query\": [\"limit\"]}}",
+                        ((Map<?, ?>) ((List<?>) rawOrders.get("inputs_location_hints")).get(0)).get("suggestion")));
         var rawUnknown = (List<Map<String, Object>>) rawOrders.get("inputs_unknown");
         assertEquals(7, rawUnknown.size());
         assertTrue(rawUnknown.stream().allMatch(item -> "name".equals(item.get("known"))
@@ -251,6 +254,8 @@ class InitMatrixTest {
                 resolvedRoutes.get("/orders").get("inputs_types_by_location"));
         assertEquals(Map.of("POST", Map.of("query", Map.of("limit", "int"))),
                 resolvedRoutes.get("/reports").get("inputs_types_by_location"));
+        assertNull(resolvedRoutes.get("/orders").get("inputs_location_hints"));
+        assertNull(resolvedRoutes.get("/reports").get("inputs_location_hints"));
 
         Path rawManifestFile = Files.writeString(directory.resolve("raw-paths.json"), JSON.writeValueAsString(rawManifest));
         var rawFilter = new AiwafServletFilter(new AiwafEngine(servletConfig(rawManifestFile)));

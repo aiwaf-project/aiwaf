@@ -947,33 +947,47 @@ _DECLARATION_TYPES = {
     "int", "integer", "long", "bigint", "float", "number", "double", "decimal",
     "bool", "boolean", "uuid", "text", "string",
 }
+_DECLARATION_ROUTE_KEYS = {"inputs", "complete"}
+
+
+class _DeclarationValidationError(ValueError):
+    """Invalid shape, type, or key in a declarations file (reject even on default path)."""
 
 
 def load_declarations(path: str) -> Dict[str, dict]:
     """.aiwaf/inputs.json: {"/route": {"inputs": {...}, "complete": true}}, optionally under "routes"."""
     loaded = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
-        raise ValueError(f"{path} must be a JSON object")
+        raise _DeclarationValidationError(f"{path} must be a JSON object")
+    if "routes" in loaded:
+        for top_key in loaded:
+            if top_key != "routes":
+                raise _DeclarationValidationError(f'{path} has unknown top-level key "{top_key}" (expected: routes)')
     routes = loaded["routes"] if "routes" in loaded else loaded
     if not isinstance(routes, dict):
-        raise ValueError(f'{path} "routes" must be a JSON object')
+        raise _DeclarationValidationError(f'{path} "routes" must be a JSON object')
     declared: Dict[str, dict] = {}
     for route, spec in routes.items():
         if not isinstance(route, str) or not route.strip():
-            raise ValueError(f"{path} contains an empty route key")
+            raise _DeclarationValidationError(f"{path} contains an empty route key")
         if not isinstance(spec, dict):
-            raise ValueError(f'{path} route "{route}" must be a JSON object')
+            raise _DeclarationValidationError(f'{path} route "{route}" must be a JSON object')
+        for key in spec:
+            if key not in _DECLARATION_ROUTE_KEYS:
+                raise _DeclarationValidationError(
+                    f'{path} route "{route}" has unknown key "{key}" (expected: complete, inputs)'
+                )
         if "complete" in spec and not isinstance(spec["complete"], bool):
-            raise ValueError(f'{path} route "{route}" field "complete" must be a boolean')
+            raise _DeclarationValidationError(f'{path} route "{route}" field "complete" must be a boolean')
         raw_inputs = spec["inputs"] if "inputs" in spec else {}
         if not isinstance(raw_inputs, dict):
-            raise ValueError(f'{path} route "{route}" field "inputs" must be a JSON object')
+            raise _DeclarationValidationError(f'{path} route "{route}" field "inputs" must be a JSON object')
         normalized: Dict[str, str] = {}
         for name, kind in raw_inputs.items():
             if not isinstance(name, str) or not name.strip():
-                raise ValueError(f'{path} route "{route}" contains an empty input field name')
+                raise _DeclarationValidationError(f'{path} route "{route}" contains an empty input field name')
             if not isinstance(kind, str) or kind.strip().lower() not in _DECLARATION_TYPES:
-                raise ValueError(f'{path} route "{route}" input "{name}" has invalid type {kind!r}')
+                raise _DeclarationValidationError(f'{path} route "{route}" input "{name}" has invalid type {kind!r}')
             normalized[name] = _kind(kind)
         declared[canonical(route)] = {
             "inputs": normalized,
@@ -1337,7 +1351,10 @@ def sources_from_environment(root: str = ".") -> Dict[str, Any]:
     if explicit_inputs:
         sources["declarations"] = _load_configured("AIWAF_INPUTS_FILE", declarations, load_declarations)
     elif declarations.is_file():
-        sources["declarations"] = load_declarations(str(declarations))
+        try:
+            sources["declarations"] = load_declarations(str(declarations))
+        except _DeclarationValidationError as error:
+            raise ConfiguredSourceError(f"AIWAF_INPUTS_FILE ({declarations}) could not be loaded: {error}") from error
     spec = os.environ.get("AIWAF_OPENAPI_SPEC")
     if spec:
         sources["openapi"] = _load_configured(

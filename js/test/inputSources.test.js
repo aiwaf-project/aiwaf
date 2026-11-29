@@ -338,6 +338,8 @@ test('explicitly configured policy files fail clearly when missing or malformed 
   fs.writeFileSync(badShapeRoute, JSON.stringify({ '/api/items': 'invalid' }));
   const badShapeType = path.join(folder, 'bad-type.json');
   fs.writeFileSync(badShapeType, JSON.stringify({ '/api/items': { inputs: { page: 123 } } }));
+  const badKeyTypo = path.join(folder, 'typo-inputs.json');
+  fs.writeFileSync(badKeyTypo, JSON.stringify({ '/api/items': { complet: false } }));
 
   const { runInit } = require('../lib/initCommand');
   const output = path.join(folder, 'paths.json');
@@ -346,12 +348,13 @@ test('explicitly configured policy files fail clearly when missing or malformed 
   // Missing optional defaults succeed.
   expect(await runInit(['--source', folder, '--output', output], { out() {}, err() {} })).toBe(0);
 
-  for (const [envVar, value] of [
+  for (const [envVar, value, extraPattern] of [
     ['AIWAF_INPUTS_FILE', path.join(folder, 'missing.json')],
     ['AIWAF_INPUTS_FILE', path.join(folder, 'bad.json')],
     ['AIWAF_INPUTS_FILE', badShapeArray],
     ['AIWAF_INPUTS_FILE', badShapeRoute],
     ['AIWAF_INPUTS_FILE', badShapeType],
+    ['AIWAF_INPUTS_FILE', badKeyTypo, /typo-inputs\.json.*\/api\/items.*complet/],
     ['AIWAF_OPENAPI_SPEC', path.join(folder, 'missing-spec.json')],
     ['AIWAF_OPENAPI_SPEC', path.join(folder, 'bad.json')],
     ['AIWAF_OBSERVED_INPUTS', path.join(folder, 'missing.jsonl')],
@@ -365,12 +368,31 @@ test('explicitly configured policy files fail clearly when missing or malformed 
       const code = await runInit(['--source', folder, '--output', output], { out() {}, err: msg => errors.push(msg) });
       expect(code).toBe(1);
       expect(errors.join('\n')).toMatch(new RegExp(envVar));
+      if (extraPattern) expect(errors.join('\n')).toMatch(extraPattern);
       expect(fs.readFileSync(output, 'utf8')).toBe(previousManifest);
     } finally {
       if (saved === undefined) delete process.env[envVar];
       else process.env[envVar] = saved;
     }
   }
+
+  // Misspelled keys in default .aiwaf/inputs.json also fail fast, while correctly spelled complete: false works.
+  fs.mkdirSync(path.join(folder, '.aiwaf'), { recursive: true });
+  const defaultInputs = path.join(folder, '.aiwaf', 'inputs.json');
+  fs.writeFileSync(defaultInputs, JSON.stringify({ '/api/items': { complet: false } }));
+  fs.writeFileSync(output, previousManifest);
+  const defaultErrors = [];
+  expect(await runInit(['--source', folder, '--output', output], { out() {}, err: msg => defaultErrors.push(msg) })).toBe(1);
+  expect(defaultErrors.join('\n')).toMatch(/inputs\.json/);
+  expect(defaultErrors.join('\n')).toMatch(/\/api\/items/);
+  expect(defaultErrors.join('\n')).toMatch(/complet/);
+  expect(fs.readFileSync(output, 'utf8')).toBe(previousManifest);
+
+  fs.writeFileSync(defaultInputs, JSON.stringify({ '/api/items': { inputs: { page: 'int' }, complete: false } }));
+  expect(await runInit(['--source', folder, '--output', output], { out() {}, err() {} })).toBe(0);
+  const validManifest = JSON.parse(fs.readFileSync(output, 'utf8'));
+  expect(validManifest.routes['/api/items'].inputs_complete).toBe(false);
+  expect(validManifest.routes['/api/items'].inputs.page).toBe('int');
 });
 
 test('OpenAPI open-by-default objects treat omitted and true additionalProperties alike in Express manifest and requests', async () => {

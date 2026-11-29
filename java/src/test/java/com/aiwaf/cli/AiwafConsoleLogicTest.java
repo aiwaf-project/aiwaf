@@ -341,6 +341,7 @@ class AiwafConsoleLogicTest {
         java.nio.file.Path arrayJson = java.nio.file.Files.writeString(directory.resolve("array.json"), "[]");
         java.nio.file.Path badRouteJson = java.nio.file.Files.writeString(directory.resolve("bad-route.json"), "{\"/orders\": \"bad\"}");
         java.nio.file.Path badTypeJson = java.nio.file.Files.writeString(directory.resolve("bad-type.json"), "{\"/orders\": {\"inputs\": {\"q\": 123}}}");
+        java.nio.file.Path typoKeyJson = java.nio.file.Files.writeString(directory.resolve("typo-inputs.json"), "{\"/orders\": {\"complet\": false}}");
         java.nio.file.Path manifest = directory.resolve("paths.json");
         String previous = "{\"routes\": {\"/kept\": {\"methods\": [\"GET\"]}}}";
 
@@ -356,6 +357,7 @@ class AiwafConsoleLogicTest {
                 java.util.List.of("AIWAF_INPUTS_FILE", arrayJson.toString()),
                 java.util.List.of("AIWAF_INPUTS_FILE", badRouteJson.toString()),
                 java.util.List.of("AIWAF_INPUTS_FILE", badTypeJson.toString()),
+                java.util.List.of("AIWAF_INPUTS_FILE", typoKeyJson.toString(), "typo-inputs.json", "/orders", "complet"),
                 java.util.List.of("AIWAF_OPENAPI_SPEC", directory.resolve("missing-spec.json").toString()),
                 java.util.List.of("AIWAF_OPENAPI_SPEC", badJson.toString()),
                 java.util.List.of("AIWAF_OBSERVED_INPUTS", directory.resolve("missing.jsonl").toString()),
@@ -369,7 +371,90 @@ class AiwafConsoleLogicTest {
                     java.util.Map.of(envVar, value)));
             assertEquals(1, status[0], envVar + "=" + value);
             assertTrue(err.contains(envVar), err);
+            for (int i = 2; i < pair.size(); i++) {
+                assertTrue(err.contains(pair.get(i)), err);
+            }
             assertEquals(previous, java.nio.file.Files.readString(manifest));
         }
+
+        // Default .aiwaf/inputs.json must also fail fast on misspelled route keys and support valid complete: false.
+        java.nio.file.Path openDir = java.nio.file.Files.createDirectories(directory.resolve("open-app"));
+        java.nio.file.Files.writeString(openDir.resolve("OpenServlet.java"), """
+                @WebServlet("/open")
+                class OpenServlet extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse res) throws Exception {
+                        res.getWriter().write(req.getParameterMap().toString());
+                    }
+                }
+                """);
+        java.nio.file.Path defaultAiwaf = java.nio.file.Files.createDirectories(openDir.resolve(".aiwaf"));
+        java.nio.file.Files.writeString(defaultAiwaf.resolve("inputs.json"), "{\"/open\": {\"complet\": false}}");
+        java.nio.file.Path openManifest = openDir.resolve("paths.json");
+        java.nio.file.Files.writeString(openManifest, previous);
+        String defaultErr = stderrOf(() -> status[0] = AiwafConsole.handleGenerateManifest(
+                new String[]{"init", "--source", openDir.toString(), "--output", openManifest.toString()}, java.util.Map.of()));
+        assertEquals(1, status[0]);
+        assertTrue(defaultErr.contains("inputs.json") && defaultErr.contains("/open") && defaultErr.contains("complet"), defaultErr);
+        assertEquals(previous, java.nio.file.Files.readString(openManifest));
+
+        java.nio.file.Files.writeString(defaultAiwaf.resolve("inputs.json"), "{\"/open\": {\"inputs\": {\"note\": \"text\"}, \"complete\": false}}");
+        assertEquals(0, AiwafConsole.handleGenerateManifest(
+                new String[]{"init", "--source", openDir.toString(), "--output", openManifest.toString()}, java.util.Map.of()));
+        var openJson = new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(openManifest));
+        assertEquals(false, openJson.at("/routes/~1open/inputs_complete").asBoolean());
+        assertEquals("text", openJson.at("/routes/~1open/inputs/note").asText());
+    }
+
+    @Test
+    void init_prints_advisory_location_hint_and_suppresses_it_once_declared(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        java.nio.file.Files.writeString(directory.resolve("Orders.java"), """
+                import com.fasterxml.jackson.databind.*;
+                import jakarta.servlet.annotation.WebServlet;
+                import jakarta.servlet.http.*;
+                @WebServlet("/orders")
+                class Orders extends HttpServlet {
+                    private final ObjectMapper mapper = new ObjectMapper();
+                    protected void doPost(HttpServletRequest req, HttpServletResponse res) throws Exception {
+                        int limit = Integer.parseInt(req.getParameter("limit"));
+                        JsonNode body = mapper.readTree(req.getInputStream());
+                        res.getWriter().write(limit + ":" + body.get("limit"));
+                    }
+                }
+                """);
+        java.nio.file.Path manifest = directory.resolve("paths.json");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        PrintStream oldOut = System.out;
+        int code;
+        System.setOut(new PrintStream(out));
+        try {
+            code = AiwafConsole.handleGenerateManifest(
+                    new String[]{"init", "--source", directory.toString(), "--output", manifest.toString()}, java.util.Map.of());
+        } finally {
+            System.setOut(oldOut);
+        }
+        assertEquals(0, code);
+        String stdout = out.toString();
+        assertTrue(stdout.contains("/orders") && stdout.contains("POST") && stdout.contains("limit"), stdout);
+        assertTrue(stdout.contains("\"locations\": {\"POST\": {\"query\": [\"limit\"]}}"), stdout);
+
+        // Once declared in .aiwaf/inputs.json, the advisory hint is suppressed and location type is resolved.
+        java.nio.file.Files.createDirectories(directory.resolve(".aiwaf"));
+        java.nio.file.Files.writeString(directory.resolve(".aiwaf/inputs.json"), """
+                {"routes": {"/orders": {"locations": {"POST": {"query": ["limit"]}}, "complete": false}}}
+                """);
+        ByteArrayOutputStream afterOut = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(afterOut));
+        try {
+            code = AiwafConsole.handleGenerateManifest(
+                    new String[]{"init", "--source", directory.toString(), "--output", manifest.toString()}, java.util.Map.of());
+        } finally {
+            System.setOut(oldOut);
+        }
+        assertEquals(0, code);
+        String afterStdout = afterOut.toString();
+        assertTrue(!afterStdout.contains("Location hint:"), afterStdout);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(manifest));
+        assertEquals("int", json.at("/routes/~1orders/inputs_types_by_location/POST/query/limit").asText());
+        assertTrue(json.at("/routes/~1orders/inputs_location_hints").isMissingNode());
     }
 }

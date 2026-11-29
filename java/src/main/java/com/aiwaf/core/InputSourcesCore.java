@@ -307,6 +307,14 @@ public final class InputSourcesCore {
     private static final Set<String> DECLARATION_TYPES = Set.of(
             "int", "integer", "long", "bigint", "float", "number", "double", "decimal",
             "bool", "boolean", "uuid", "text", "string");
+    private static final Set<String> DECLARATION_ROUTE_KEYS = Set.of(
+            "inputs", "complete", "locations", "inputs_types_by_location", "inputs_nested");
+
+    private static final class DeclarationValidationException extends IOException {
+        DeclarationValidationException(String message) {
+            super(message);
+        }
+    }
 
     private static void parseLocationFields(Path file, String routeKey, String scope, JsonNode whereNode,
                                             Map<String, String> inputs,
@@ -368,45 +376,59 @@ public final class InputSourcesCore {
     public static Map<String, Map<String, Object>> loadDeclarations(Path file) throws IOException {
         JsonNode loaded = JSON.readTree(Files.readString(file));
         if (loaded == null || !loaded.isObject()) {
-            throw new IOException(file + " must be a JSON object");
+            throw new DeclarationValidationException(file + " must be a JSON object");
+        }
+        if (loaded.has("routes")) {
+            for (Iterator<String> topNames = loaded.fieldNames(); topNames.hasNext(); ) {
+                String topKey = topNames.next();
+                if (!"routes".equals(topKey)) {
+                    throw new DeclarationValidationException(file + " has unknown top-level key \"" + topKey + "\" (expected: routes)");
+                }
+            }
         }
         JsonNode routes = loaded.has("routes") ? loaded.get("routes") : loaded;
         if (routes == null || !routes.isObject()) {
-            throw new IOException(file + " \"routes\" must be a JSON object");
+            throw new DeclarationValidationException(file + " \"routes\" must be a JSON object");
         }
         Map<String, Map<String, Object>> declared = new TreeMap<>();
         for (Iterator<Map.Entry<String, JsonNode>> it = routes.fields(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> route = it.next();
             String routeKey = route.getKey();
             if (routeKey == null || routeKey.isBlank()) {
-                throw new IOException(file + " contains an empty route key");
+                throw new DeclarationValidationException(file + " contains an empty route key");
             }
             JsonNode spec = route.getValue();
             if (spec == null || !spec.isObject()) {
-                throw new IOException(file + " route \"" + routeKey + "\" must be a JSON object");
+                throw new DeclarationValidationException(file + " route \"" + routeKey + "\" must be a JSON object");
+            }
+            for (Iterator<String> keyIt = spec.fieldNames(); keyIt.hasNext(); ) {
+                String keyName = keyIt.next();
+                if (!DECLARATION_ROUTE_KEYS.contains(keyName)) {
+                    throw new DeclarationValidationException(file + " route \"" + routeKey + "\" has unknown key \"" + keyName + "\"");
+                }
             }
             if (spec.has("complete") && !spec.get("complete").isBoolean()) {
-                throw new IOException(file + " route \"" + routeKey + "\" field \"complete\" must be a boolean");
+                throw new DeclarationValidationException(file + " route \"" + routeKey + "\" field \"complete\" must be a boolean");
             }
             Map<String, String> inputs = new LinkedHashMap<>();
             if (spec.has("inputs")) {
                 JsonNode given = spec.get("inputs");
                 if (given == null || !given.isObject()) {
-                    throw new IOException(file + " route \"" + routeKey + "\" field \"inputs\" must be a JSON object");
+                    throw new DeclarationValidationException(file + " route \"" + routeKey + "\" field \"inputs\" must be a JSON object");
                 }
                 for (Iterator<Map.Entry<String, JsonNode>> fields = given.fields(); fields.hasNext(); ) {
                     Map.Entry<String, JsonNode> field = fields.next();
                     String fieldName = field.getKey();
                     if (fieldName == null || fieldName.isBlank()) {
-                        throw new IOException(file + " route \"" + routeKey + "\" contains an empty input field name");
+                        throw new DeclarationValidationException(file + " route \"" + routeKey + "\" contains an empty input field name");
                     }
                     JsonNode fieldValue = field.getValue();
                     if (fieldValue == null || !fieldValue.isTextual()) {
-                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" must have a type string");
+                        throw new DeclarationValidationException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" must have a type string");
                     }
                     String normalized = fieldValue.asText().trim().toLowerCase(Locale.ROOT);
                     if (!DECLARATION_TYPES.contains(normalized)) {
-                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" has invalid type: " + fieldValue.asText());
+                        throw new DeclarationValidationException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" has invalid type: " + fieldValue.asText());
                     }
                     inputs.put(fieldName, kind(normalized));
                 }
@@ -680,9 +702,18 @@ public final class InputSourcesCore {
         if (Files.isRegularFile(base) && base.getParent() != null) base = base.getParent();
         String explicitInputs = env.get("AIWAF_INPUTS_FILE");
         Path declarations = resolveSourcePath(explicitInputs, base, ".aiwaf/inputs.json");
-        Map<String, Map<String, Object>> declarationMap = explicitInputs != null && !explicitInputs.isBlank()
-                ? loadConfigured("AIWAF_INPUTS_FILE", declarations, InputSourcesCore::loadDeclarations)
-                : (Files.isRegularFile(declarations) ? loadDeclarations(declarations) : Map.of());
+        Map<String, Map<String, Object>> declarationMap;
+        if (explicitInputs != null && !explicitInputs.isBlank()) {
+            declarationMap = loadConfigured("AIWAF_INPUTS_FILE", declarations, InputSourcesCore::loadDeclarations);
+        } else if (Files.isRegularFile(declarations)) {
+            try {
+                declarationMap = loadDeclarations(declarations);
+            } catch (DeclarationValidationException ex) {
+                throw new ConfiguredSourceException("AIWAF_INPUTS_FILE (" + declarations + ") could not be loaded: " + ex.getMessage(), ex);
+            }
+        } else {
+            declarationMap = Map.of();
+        }
         String spec = env.get("AIWAF_OPENAPI_SPEC");
         Map<String, Map<String, Map<String, Object>>> openapiMap = spec != null && !spec.isBlank()
                 ? loadConfigured("AIWAF_OPENAPI_SPEC", resolveSourcePath(spec, base, ""), file -> openapiInputs(loadSpec(file)))
@@ -883,6 +914,8 @@ public final class InputSourcesCore {
                     ? (Map<String, Collection<String>>) savedUnlocated : Map.of();
             Map<String, Map<String, String>> codeUnlocatedTypes = data.remove("_input_unlocated_types") instanceof Map<?, ?> savedUnlocatedTypes
                     ? (Map<String, Map<String, String>>) savedUnlocatedTypes : Map.of();
+            Map<String, Collection<String>> codeParameterReads = data.remove("_input_parameter_reads") instanceof Map<?, ?> savedParamReads
+                    ? (Map<String, Collection<String>>) savedParamReads : Map.of();
             Set<String> unprovenFields = new TreeSet<>();
             if (data.remove("_input_unproven") instanceof Collection<?> savedUnproven) {
                 savedUnproven.forEach(item -> unprovenFields.add(String.valueOf(item)));
@@ -1170,6 +1203,33 @@ public final class InputSourcesCore {
             }
             if (!byLocation.isEmpty()) data.put("inputs_types_by_location", byLocation);
             else data.remove("inputs_types_by_location");
+            List<Map<String, Object>> locationHints = new ArrayList<>();
+            if (!authoritative) {
+                codeUnlocatedTypes.forEach((verb, types) -> {
+                    Collection<String> paramNames = codeParameterReads.getOrDefault(verb, List.of());
+                    types.forEach((field, unlocatedKind) -> {
+                        if ("text".equals(unlocatedKind) || !paramNames.contains(field) || !found.containsKey(field)) return;
+                        boolean resolved = resolvedLocationNames.getOrDefault(verb, Map.of()).values().stream().anyMatch(set -> set.contains(field))
+                                || declaredFileLocations.getOrDefault(verb, Map.of()).values().stream().anyMatch(map -> map.containsKey(field))
+                                || openapiLocations.getOrDefault(verb, Map.of()).values().stream().anyMatch(map -> map.containsKey(field))
+                                || byLocation.getOrDefault(verb, Map.of()).values().stream().anyMatch(map -> map.containsKey(field));
+                        if (resolved) return;
+                        String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(field, found.get(field));
+                        if (unlocatedKind.equals(otherwise)) return;
+                        Map<String, Object> hint = new LinkedHashMap<>();
+                        hint.put("route", route.getKey());
+                        hint.put("method", verb);
+                        hint.put("field", field);
+                        hint.put("type", unlocatedKind);
+                        hint.put("suggestion", "\"locations\": {\"" + verb + "\": {\"query\": [\"" + field + "\"]}}");
+                        hint.put("detail", "Servlet getParameter(\"" + field + "\") inferred type " + unlocatedKind
+                                + " cannot be distinguished between query and form/body; add a location declaration if it reads a query parameter.");
+                        locationHints.add(hint);
+                    });
+                });
+            }
+            if (!locationHints.isEmpty()) data.put("inputs_location_hints", locationHints);
+            else data.remove("inputs_location_hints");
             Set<String> untyped = new TreeSet<>();
             for (String name : unprovenFields) {
                 if (found.containsKey(name)) untyped.add(name);

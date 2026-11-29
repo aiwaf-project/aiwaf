@@ -259,6 +259,8 @@ def test_observations_and_declarations_files(tmp_path):
         json.dumps({"/c": {"inputs": {"n": 123}}}),
         json.dumps({"/c": {"inputs": {"n": "unknown"}}}),
         json.dumps({"/c": {"complete": "yes"}}),
+        json.dumps({"/c": {"complet": False}}),
+        json.dumps({"routes": {"/c": {"inputs": {"n": "int"}}}, "extrs": 1}),
     ):
         declared.write_text(invalid, encoding="utf-8")
         with pytest.raises(ValueError):

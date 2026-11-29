@@ -210,7 +210,8 @@ class InputSourcesCoreTest {
         assertEquals(2, declarations.size());
         for (String invalid : List.of("[]", "null", "3", "{\"routes\": []}", "{\"c\": \"skipped\"}",
                 "{\"/c\": {\"inputs\": []}}", "{\"/c\": {\"inputs\": {\"n\": 123}}}",
-                "{\"/c\": {\"inputs\": {\"n\": \"unknown\"}}}", "{\"/c\": {\"complete\": \"yes\"}}")) {
+                "{\"/c\": {\"inputs\": {\"n\": \"unknown\"}}}", "{\"/c\": {\"complete\": \"yes\"}}",
+                "{\"/c\": {\"complet\": false}}", "{\"routes\": {}, \"extra\": 1}")) {
             Path invalidFile = Files.writeString(directory.resolve("invalid-inputs.json"), invalid);
             assertThrows(java.io.IOException.class, () -> InputSourcesCore.loadDeclarations(invalidFile), invalid);
         }

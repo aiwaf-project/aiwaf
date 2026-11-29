@@ -552,19 +552,22 @@ def test_init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs
     bad_route_json.write_text(json.dumps({"/health/": "bad"}), encoding="utf-8")
     bad_type_json = tmp_path / "bad-type.json"
     bad_type_json.write_text(json.dumps({"/health/": {"inputs": {"q": 123}}}), encoding="utf-8")
+    typo_key_json = tmp_path / "typo-inputs.json"
+    typo_key_json.write_text(json.dumps({"/health/": {"complet": False}}), encoding="utf-8")
     previous = json.dumps({"schema_version": "1.0", "routes": {"/kept": {"methods": ["GET"]}}})
 
-    for env_var, value in (
-        ("AIWAF_OPENAPI_SPEC", str(tmp_path / "missing-spec.json")),
-        ("AIWAF_OPENAPI_SPEC", str(bad_json)),
-        ("AIWAF_OPENAPI_SPEC", str(empty_spec)),
-        ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json")),
-        ("AIWAF_INPUTS_FILE", str(bad_json)),
-        ("AIWAF_INPUTS_FILE", str(array_json)),
-        ("AIWAF_INPUTS_FILE", str(bad_route_json)),
-        ("AIWAF_INPUTS_FILE", str(bad_type_json)),
-        ("AIWAF_OBSERVED_INPUTS", str(tmp_path / "missing.jsonl")),
-        ("AIWAF_OBSERVED_INPUTS", str(bad_jsonl)),
+    for env_var, value, checks in (
+        ("AIWAF_OPENAPI_SPEC", str(tmp_path / "missing-spec.json"), ()),
+        ("AIWAF_OPENAPI_SPEC", str(bad_json), ()),
+        ("AIWAF_OPENAPI_SPEC", str(empty_spec), ()),
+        ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json"), ()),
+        ("AIWAF_INPUTS_FILE", str(bad_json), ()),
+        ("AIWAF_INPUTS_FILE", str(array_json), ()),
+        ("AIWAF_INPUTS_FILE", str(bad_route_json), ()),
+        ("AIWAF_INPUTS_FILE", str(bad_type_json), ()),
+        ("AIWAF_INPUTS_FILE", str(typo_key_json), ("typo-inputs.json", "/health/", "complet")),
+        ("AIWAF_OBSERVED_INPUTS", str(tmp_path / "missing.jsonl"), ()),
+        ("AIWAF_OBSERVED_INPUTS", str(bad_jsonl), ()),
     ):
         manifest_path.write_text(previous, encoding="utf-8")
         for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
@@ -575,4 +578,43 @@ def test_init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs
         assert exit_info.value.code == 1
         captured = capsys.readouterr().err
         assert env_var in captured
+        for token in checks:
+            assert token in captured
         assert manifest_path.read_text(encoding="utf-8") == previous
+
+    if framework == "flask":
+        # Misspelled key in default .aiwaf/inputs.json fails too; correctly spelled "complete": false keeps open routes open.
+        open_app = tmp_path / "app.py"
+        open_app.write_text(
+            "import json\n"
+            "from flask import Flask, request\n"
+            "app = Flask(__name__)\n"
+            "@app.post('/open')\n"
+            "def open_route():\n"
+            "    return json.loads(request.get_data())\n",
+            encoding="utf-8",
+        )
+        default_inputs = tmp_path / ".aiwaf" / "inputs.json"
+        default_inputs.parent.mkdir(parents=True, exist_ok=True)
+        default_inputs.write_text(json.dumps({"/open": {"complet": False}}), encoding="utf-8")
+        manifest_path.write_text(previous, encoding="utf-8")
+        for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
+            monkeypatch.delenv(name, raising=False)
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_init([*cli_args, "--output", str(manifest_path)])
+        assert exit_info.value.code == 1
+        captured = capsys.readouterr().err
+        assert "inputs.json" in captured
+        assert "/open" in captured
+        assert "complet" in captured
+        assert manifest_path.read_text(encoding="utf-8") == previous
+
+        import importlib
+        import sys
+        sys.modules.pop("app", None)
+        importlib.invalidate_caches()
+        default_inputs.write_text(json.dumps({"/open": {"inputs": {"note": "text"}, "complete": False}}), encoding="utf-8")
+        _handle_init([*cli_args, "--output", str(manifest_path)])
+        written = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert written["routes"]["/open"]["inputs_complete"] is False
+        assert written["routes"]["/open"]["inputs"]["note"] == "text"
