@@ -45,6 +45,7 @@ jobs:
           npm run test:coverage
           npm run test:wasm
           npm run test:native
+          npm run test:next-real
 
       # Packages users install must have no known vulnerabilities. Optional install-time build
       # tools are left out: sqlite3's optional node-gyp compiles it only when no prebuilt binary

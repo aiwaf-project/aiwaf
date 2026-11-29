@@ -32,7 +32,7 @@ test('App Router discovers named HTTP exports and excludes layout/private files 
   save('src/app/_private/page.tsx', 'export default function Private() { return null; }');
   const { routes } = await init(['--framework', 'next']);
   expect(Object.keys(routes).sort()).toEqual(['/api/items', '/products/:id']);
-  expect(routes['/api/items'].methods).toEqual(['GET','POST']);
+  expect(routes['/api/items'].methods).toEqual(['GET','HEAD','OPTIONS','POST']);
   expect(routes['/api/items'].inputs_complete).toBe(false);
   expect(routes['/api/items'].inputs_incomplete).toEqual(expect.arrayContaining([expect.objectContaining({code:'fetch_request'})]));
 });

@@ -407,6 +407,7 @@ function routeEntryFor({ routePath, methods = [], handler, name = '', view = '',
 function addRoute(routes, routeInfo) {
   if (!routeInfo || !routeInfo.routePath) return;
   const [normalized, entry] = routeEntryFor(routeInfo);
+  if (routeInfo.preserveMethods) entry.methods = [...new Set(routeInfo.methods)].sort();
   if (routeInfo.sourceFile) entry.source_file = path.resolve(routeInfo.sourceFile);
   const declared = require('./inputSources').declaredOn(routeInfo.handlers || [], routeInfo.handler);
   if (declared) entry.input_declaration = declared;
@@ -703,6 +704,7 @@ function normalizeRouteList(routesInput = []) {
       // that method's: fastify.delete('/plans', removePlan) reads force for DELETE alone.
       handlerMethods: route.handlerMethods || handlerMethodsOf(route),
       sourceFile: route.sourceFile,
+      preserveMethods: route.preserveMethods,
       inputGap: route.inputGap,
       schemaUnreadable: Boolean(route.schemaUnreadable)
     }))

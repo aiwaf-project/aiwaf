@@ -362,6 +362,31 @@ public final class AiwafConsole {
             }
         }
         com.aiwaf.core.ManifestOverridesCore.apply(manifest, overrides, file != null);
+        Map<String, Object> previous = com.aiwaf.core.PathManifestCore.loadManifest(Path.of(output));
+        Map<?, ?> acknowledgements = Map.of();
+        String removals = parseOption(args, "--remove-list-rules");
+        if (hasFlag(args, "--remove-list-rules")) {
+            if (removals == null || removals.startsWith("--")) throw new IllegalArgumentException("--remove-list-rules needs a JSON file");
+            acknowledgements = new com.fasterxml.jackson.databind.ObjectMapper().readValue(Files.readString(Path.of(removals)), Map.class);
+        }
+        if (previous != null && previous.get("routes") instanceof Map<?, ?> oldRoutes) {
+            Map<?, ?> newRoutes = (Map<?, ?>) manifest.get("routes");
+            for (var route : oldRoutes.entrySet()) {
+                if (!(route.getValue() instanceof Map<?, ?> old) || !(old.get("inputs_lists_by_method") instanceof Map<?, ?> methods)) continue;
+                Map<?, ?> current = newRoutes.get(route.getKey()) instanceof Map<?, ?> value ? value : Map.of();
+                Map<?, ?> rules = current.get("inputs_lists_by_method") instanceof Map<?, ?> value ? value : Map.of();
+                Map<?, ?> removed = acknowledgements.get(route.getKey()) instanceof Map<?, ?> value ? value : Map.of();
+                for (var method : methods.entrySet()) {
+                    if (!(method.getValue() instanceof Map<?, ?> fields)) continue;
+                    Map<?, ?> kept = rules.get(method.getKey()) instanceof Map<?, ?> value ? value : Map.of();
+                    for (Object field : fields.keySet()) if (!kept.containsKey(field)
+                            && !(removed.get(method.getKey()) instanceof List<?> names && names.contains(field))) {
+                        throw new IllegalArgumentException("List rule would disappear: " + route.getKey() + " " + method.getKey() + " " + field
+                                + ". Preserve it in overrides or acknowledge this exact route/method/field with --remove-list-rules <json-file>; manifest was not written.");
+                    }
+                }
+            }
+        }
     }
 
     /** Writes init's manifest, or throws when it has no routes, leaving any manifest there as it was. */

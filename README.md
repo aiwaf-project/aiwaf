@@ -1391,7 +1391,10 @@ No `--routes` file is required. Pages Router discovery reads `pages/` or `src/pa
 `_app`, `_document`, and `_error`, and handles index, dynamic, catch-all, and optional catch-all
 routes. App Router discovery separately reads `app/` or `src/app/` pages and route handlers,
 strips route groups and parallel-slot segments, ignores private folders and layouts, and reads
-named HTTP exports. Source discovery supports the standard JS/JSX/TS/TSX extensions without
+named HTTP exports. App Router GET handlers also receive implicit HEAD, and OPTIONS is
+added when not explicitly exported. Explicit HEAD and OPTIONS handlers are preserved.
+`npm run test:next-real --prefix js` checks generated methods against a running Next app,
+including its Allow headers; CI and npm release checks run it. Source discovery supports the standard JS/JSX/TS/TSX extensions without
 executing the project or its configuration.
 
 When a router's source directory is absent, discovery falls back to `.next/server/pages-manifest.json`
@@ -2224,3 +2227,9 @@ Initial ELv2 release boundaries are Python/Node.js `1.1.2`, Rust/Python and WASM
 Retained MIT contributions keep their rights and notices in [licenses/MIT.txt](licenses/MIT.txt). The bundled IPinfo Lite database is provided by [IPinfo](https://ipinfo.io/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); ELv2 restrictions do not apply to that data. Package metadata uses an `AND` expression where separately licensed components are included; this does not offer a choice to license the entire package under MIT. Dependencies retain their respective terms.
 
 Redistributions must include the applicable LICENSE, NOTICE, and licenses/ files. See [NOTICE](NOTICE) for historical rights, contributor notices, and attribution.
+
+Java regeneration also compares prior list rules against the merged result, even when the
+overrides file exists. To intentionally remove a rule, pass `--remove-list-rules removals.json`,
+with exact route/method/field acknowledgements such as `{"/items":{"GET":["id"]}}`.
+Empty or partial overrides cannot silently remove existing list rules. Route renames that retire
+an old rule also require this acknowledgement after updating the overrides.

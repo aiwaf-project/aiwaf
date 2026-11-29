@@ -97,5 +97,8 @@ jobs:
           python -m pytest tests/integration/test_init_matrix.py tests/django/test_init_matrix.py -q
           mvn -B -f java/pom.xml -Dtest=InitMatrixTest,TomcatParameterListsTest,InitOverridesTest test
 
+      - name: Check real Next.js App Router methods
+        run: npm run test:next-real --prefix js
+
       - name: Run monorepo test suite
         run: python aiwaf_test.py --coverage --no-rust-build
