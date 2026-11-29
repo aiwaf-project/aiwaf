@@ -4,6 +4,7 @@
 // the contract doesn't allow have to be blocked, so the policy is known to be in force.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const express = require('express');
@@ -106,5 +107,209 @@ describe.each(['regular', 'native'])('Fastify generated policy, %s transport', m
       const bad = await app.inject({ method: 'POST', url: '/report?limit=many', payload: { limit: 'weekly' } });
       expect(bad.statusCode).toBe(403);
     } finally { await app.close(); }
+  });
+});
+
+describe.each(['regular', 'native'])('generated policy inside remaining JS adapters, %s transport', mode => {
+  let client = 100;
+  const nextIp = () => `198.51.100.${(++client % 240) + 10}`;
+  const adapterOptions = name => (mode === 'regular' ? {
+    AIWAF_NATIVE_PIPELINE: false,
+    AIWAF_PATH_MANIFEST: manifest(name).file,
+    AIWAF_ROUTE_SCHEMA_MODE: 'enforce',
+    AIWAF_STRICT_INPUTS: true,
+    AIWAF_MIDDLEWARES: ['ip_keyword_block'],
+    logger: { warn() {}, info() {}, error() {} }
+  } : {
+    AIWAF_NATIVE_PIPELINE: {
+      dataDir: fs.mkdtempSync(path.join(dir, `${name}-${mode}-`)),
+      manifestPath: manifest(name).file,
+      routeSchemaMode: 'enforce',
+      strictInputs: true,
+      profile: { enabled: ['ip_keyword_block'] },
+      logger: { warn() {} }
+    }
+  });
+
+  test.each(['hapi', 'hapi-payload'])('Hapi (%s) enforces generated policy', async name => {
+    const Hapi = require('@hapi/hapi');
+    const server = Hapi.server({ host: '127.0.0.1', port: 0 });
+    await server.register({ plugin: require('../lib/hapiPlugin'), options: adapterOptions(name) });
+    for (const route of Object.keys(cases[name].routes)) {
+      for (const method of cases[name].routes[route].methods) {
+        server.route({ method, path: route, handler: () => ({ ok: true }) });
+      }
+    }
+    await server.initialize();
+    try {
+      for (const [method, url, body] of cases[name].allowed) {
+        const res = await server.inject({ method, url, headers: { 'x-forwarded-for': nextIp() }, ...(body !== undefined ? { payload: body } : {}) });
+        expect([method, url, res.statusCode]).toEqual([method, url, 200]);
+      }
+      for (const [method, url, body] of cases[name].blocked) {
+        const res = await server.inject({ method, url, headers: { 'x-forwarded-for': nextIp() }, ...(body !== undefined ? { payload: body } : {}) });
+        expect([method, url, res.statusCode]).toEqual([method, url, 403]);
+      }
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('Koa enforces generated policy', async () => {
+    const Koa = require('koa');
+    const bodyParser = require('koa-bodyparser');
+    const app = new Koa();
+    app.proxy = true;
+    app.use(bodyParser());
+    const middleware = require('../lib/koaMiddleware')(adapterOptions('koa'));
+    if (middleware.ready) handles.push(await middleware.ready);
+    app.use(middleware);
+    app.use(ctx => { ctx.body = { ok: true }; });
+    const server = http.createServer(app.callback());
+    try {
+      for (const [method, url, body] of cases.koa.allowed) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 200]);
+      }
+      for (const [method, url, body] of cases.koa.blocked) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 403]);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Nest enforces generated policy', async () => {
+    require('reflect-metadata');
+    const { NestFactory } = require('@nestjs/core');
+    const { All, Controller, Module } = require('@nestjs/common');
+    const NestMiddleware = require('../lib/nestMiddleware')(adapterOptions('nest'));
+    if (NestMiddleware.ready) handles.push(await NestMiddleware.ready);
+    class MatrixController {
+      handle() { return { ok: true }; }
+    }
+    Controller()(MatrixController);
+    All('*')(MatrixController.prototype, 'handle', Object.getOwnPropertyDescriptor(MatrixController.prototype, 'handle'));
+    class MatrixModule {
+      configure(consumer) {
+        consumer.apply(NestMiddleware).forRoutes(MatrixController);
+      }
+    }
+    Module({ controllers: [MatrixController] })(MatrixModule);
+    const app = await NestFactory.create(MatrixModule, { logger: false });
+    app.getHttpAdapter().getInstance().set('trust proxy', true);
+    await app.init();
+    try {
+      for (const [method, url, body] of cases.nest.allowed) {
+        const pending = request(app.getHttpServer())[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 200]);
+      }
+      for (const [method, url, body] of cases.nest.blocked) {
+        const pending = request(app.getHttpServer())[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 403]);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('Next adapter enforces generated policy', async () => {
+    const wrapped = require('../lib/nextMiddleware')((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true }));
+    }, adapterOptions('next'));
+    if (wrapped.ready) handles.push(await wrapped.ready);
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      req.body = raw ? JSON.parse(raw) : undefined;
+      req.ip = req.headers['x-forwarded-for'] || '198.51.100.1';
+      await wrapped(req, res);
+    });
+    try {
+      for (const [method, url, body] of cases.next.allowed) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 200]);
+      }
+      for (const [method, url, body] of cases.next.blocked) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 403]);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Adonis adapter enforces generated policy', async () => {
+    const middleware = require('../lib/adonisMiddleware')(adapterOptions('adonis'));
+    if (middleware.ready) handles.push(await middleware.ready);
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      req.body = raw ? JSON.parse(raw) : undefined;
+      const ctx = {
+        request: {
+          request: req,
+          url: () => req.url,
+          ip: () => req.headers['x-forwarded-for'] || '198.51.100.1',
+          body: () => req.body
+        },
+        response: {
+          response: res,
+          status(code) { res.statusCode = code; return this; },
+          json(value) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); return this; },
+          send(value) { res.end(typeof value === 'string' ? value : JSON.stringify(value)); return this; }
+        }
+      };
+      await middleware(ctx, () => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    try {
+      for (const [method, url, body] of cases.adonis.allowed) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 200]);
+      }
+      for (const [method, url, body] of cases.adonis.blocked) {
+        const pending = request(server)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+        const res = await (body === undefined ? pending : pending.send(body));
+        expect([method, url, res.status]).toEqual([method, url, 403]);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Sails adapter enforces generated policy', async () => {
+    const middleware = require('../index').sails(adapterOptions('sails'));
+    if (middleware.ready) handles.push(await middleware.ready);
+    const app = express();
+    app.set('trust proxy', true);
+    app.use(express.json());
+    app.use(middleware);
+    app.all('*', (_req, res) => res.json({ ok: true }));
+    for (const [method, url, body] of cases.sails.allowed) {
+      const pending = request(app)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+      const res = await (body === undefined ? pending : pending.send(body));
+      expect([method, url, res.status]).toEqual([method, url, 200]);
+    }
+    for (const [method, url, body] of cases.sails.blocked) {
+      const pending = request(app)[method.toLowerCase()](url).set('X-Forwarded-For', nextIp());
+      const res = await (body === undefined ? pending : pending.send(body));
+      expect([method, url, res.status]).toEqual([method, url, 403]);
+    }
   });
 });

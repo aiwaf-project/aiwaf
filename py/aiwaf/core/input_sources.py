@@ -806,6 +806,19 @@ def _openapi_kind(schema: Mapping[str, Any]) -> str:
     return "text"
 
 
+_OPENAPI_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+class _OpenApiOperation(dict):
+    """Dict subclass carrying the query-only contract without changing dict equality or JSON output."""
+
+    __slots__ = ("query",)
+
+    def __init__(self, payload: Mapping[str, Any], query: Mapping[str, Any]) -> None:
+        super().__init__(payload)
+        self.query = dict(query)
+
+
 def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
     """Each operation's query and body inputs in an OpenAPI 3 spec, by canonical path and method.
 
@@ -851,7 +864,7 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
         item = resolve(item) or {}
         common = item.get("parameters") or []
         for method, operation in item.items():
-            if method.upper() not in {"GET", "POST", "PUT", "PATCH", "DELETE"} or not isinstance(operation, Mapping):
+            if method.upper() not in _OPENAPI_METHODS or not isinstance(operation, Mapping):
                 continue
             found: Dict[str, str] = {}
             reasons: List[dict] = []
@@ -867,6 +880,7 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
                     reasons.append(_reason("container_whole", f"query parameter {parameter.get('name')} is a free-form object"))
                     continue
                 found[str(parameter.get("name"))] = _openapi_kind(schema)
+            query_contract = {"inputs": dict(found), "complete": not reasons, "reasons": list(reasons)}
             body = resolve(operation.get("requestBody"))
             for media, content in ((body or {}).get("content") or {}).items():
                 if media.split(";")[0].strip() in {"application/json", "application/x-www-form-urlencoded", "multipart/form-data"} \
@@ -875,7 +889,10 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
                         _merge(found, name, kind)
                 else:
                     reasons.append(_reason("raw_body", f"the body is {media}"))
-            result.setdefault(canonical(path), {})[method.upper()] = {"inputs": found, "complete": not reasons, "reasons": reasons}
+            result.setdefault(canonical(path), {})[method.upper()] = _OpenApiOperation(
+                {"inputs": found, "complete": not reasons, "reasons": reasons},
+                query_contract,
+            )
     return result
 
 
@@ -1064,17 +1081,32 @@ def finalize(
                 read = True
                 counts["declared"] += 1
         operations = (openapi or {}).get(key)
+        implicit = {str(method).upper() for method in (data.get("implicit_methods") or ())}
         # Each method's OpenAPI types, which weaken that method's code types like any other reading.
         openapi_types: Dict[str, Dict[str, str]] = {}
         if operations:
-            methods = [method for method in data.get("methods") or operations.keys()]
-            listed = [operations[method] for method in methods if method in operations]
+            methods = [str(method).upper() for method in (data.get("methods") or operations.keys())]
+            resolved = []
+            matched_any = False
             for method in methods:
-                for name, kind in (operations.get(method) or {"inputs": {}})["inputs"].items():
+                operation = operations.get(method)
+                if operation is not None:
+                    matched_any = True
+                elif method == "HEAD" and "HEAD" in implicit and "GET" in operations:
+                    get_op = operations["GET"]
+                    operation = getattr(get_op, "query", get_op)
+                    matched_any = True
+                elif method == "OPTIONS" and "OPTIONS" in implicit:
+                    resolved.append({"complete": True})
+                    continue
+                if operation is None:
+                    continue
+                resolved.append(operation)
+                for name, kind in (operation.get("inputs") or {}).items():
                     _merge(found, name, kind)
-                    _merge(openapi_types.setdefault(str(method).upper(), {}), name, kind)
-                    claims.setdefault(str(method).upper(), set()).add(name)
-            if listed and len(listed) == len(methods) and all(operation["complete"] for operation in listed):
+                    _merge(openapi_types.setdefault(method, {}), name, kind)
+                    claims.setdefault(method, set()).add(name)
+            if matched_any and len(resolved) == len(methods) and all(op.get("complete") for op in resolved):
                 authoritative = True
             read = True
             counts["openapi"] += 1
@@ -1142,6 +1174,14 @@ def finalize(
                 for declared in (((declared_locations or {}).get(method) or {}).values()):
                     if name in declared and declared[name] != kind:
                         kind = "text"
+                if kind != "text" and found[name] != kind:
+                    own_types.setdefault(method, {})[name] = kind
+        for method, types in openapi_types.items():
+            for name, kind in types.items():
+                if not code_only(name) or name in (declared_types.get(method) or {}):
+                    continue
+                if name in (code_types.get(method) or {}):
+                    continue
                 if kind != "text" and found[name] != kind:
                     own_types.setdefault(method, {})[name] = kind
         if own_types:
@@ -1219,6 +1259,16 @@ def describe(counts: Mapping[str, Any]) -> str:
     return text
 
 
+def _resolve_source_path(explicit: Optional[str], base: Path, *default_parts: str) -> Path:
+    if not explicit:
+        return base.joinpath(*default_parts)
+    candidate = Path(explicit)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    from_root = base / candidate
+    return from_root if from_root.exists() else candidate
+
+
 def sources_from_environment(root: str = ".") -> Dict[str, Any]:
     """The declaration file, OpenAPI spec and recorded inputs init should read, where present.
 
@@ -1227,17 +1277,22 @@ def sources_from_environment(root: str = ".") -> Dict[str, Any]:
     """
     import os
 
-    base = Path(root)
+    base = Path(root or ".")
+    try:
+        if base.is_file():
+            base = base.parent
+    except OSError:
+        pass
     sources: Dict[str, Any] = {}
-    declarations = os.environ.get("AIWAF_INPUTS_FILE") or str(base / ".aiwaf" / "inputs.json")
-    if Path(declarations).is_file():
-        sources["declarations"] = load_declarations(declarations)
+    declarations = _resolve_source_path(os.environ.get("AIWAF_INPUTS_FILE"), base, ".aiwaf", "inputs.json")
+    if declarations.is_file():
+        sources["declarations"] = load_declarations(str(declarations))
     spec = os.environ.get("AIWAF_OPENAPI_SPEC")
     if spec:
-        sources["openapi"] = openapi_inputs(load_spec(spec))
-    observed = os.environ.get("AIWAF_OBSERVED_INPUTS") or str(base / ".aiwaf" / "observed_inputs.jsonl")
-    if Path(observed).is_file():
-        sources["observations"] = load_observations(observed)
+        sources["openapi"] = openapi_inputs(load_spec(str(_resolve_source_path(spec, base))))
+    observed = _resolve_source_path(os.environ.get("AIWAF_OBSERVED_INPUTS"), base, ".aiwaf", "observed_inputs.jsonl")
+    if observed.is_file():
+        sources["observations"] = load_observations(str(observed))
     return sources
 
 

@@ -218,3 +218,33 @@ def test_policy_hash_tracks_post_audit_inputs_while_preserving_context_hash(tmp_
     assert without_inputs["context_hash"] == with_inputs["context_hash"]
     assert without_inputs["policy_hash"] != with_inputs["policy_hash"]
     assert with_inputs["routes"]["/search"]["inputs"] == {"q": "text", "page": "int"}
+
+
+def test_policy_hash_stays_portable_when_moving_checkouts_and_changes_on_rule_change(tmp_path):
+    from aiwaf.core.route_risks import audit_into_manifest
+
+    checkout_a = tmp_path / "checkout-a"
+    checkout_b = tmp_path / "checkout-b"
+    routes_data = {"/items": {"methods": ["GET"], "view": "list_items"}}
+    for checkout in (checkout_a, checkout_b):
+        checkout.mkdir(parents=True, exist_ok=True)
+        (checkout / "app.py").write_text("def list_items(request):\n    return request.args.get('q')\n", encoding="utf-8")
+
+    manifest_a = build_manifest(framework="flask", routes={
+        "/items": {**routes_data["/items"], "source_file": str(checkout_a / "app.py")},
+    })
+    manifest_b = build_manifest(framework="flask", routes={
+        "/items": {**routes_data["/items"], "source_file": str(checkout_b / "app.py")},
+    })
+    audit_into_manifest(manifest_a, str(checkout_a))
+    audit_into_manifest(manifest_b, str(checkout_b))
+
+    assert manifest_a["routes"]["/items"]["source_file"] != manifest_b["routes"]["/items"]["source_file"]
+    assert manifest_a["policy_hash"] == manifest_b["policy_hash"]
+
+    changed = build_manifest(framework="flask", routes=routes_data)
+    audit_into_manifest(changed, str(checkout_b))
+    changed["routes"]["/items"]["protections"] = {"rate_limit": {"enabled": True}}
+    from aiwaf.core.path_manifest import compute_policy_hash
+    changed["policy_hash"] = compute_policy_hash(changed["routes"])
+    assert changed["policy_hash"] != manifest_a["policy_hash"]

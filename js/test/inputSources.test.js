@@ -322,3 +322,42 @@ test('sourcesFromEnvironment resolves relative env overrides against source root
   expect(found.declarations['/a']).toEqual({ inputs: { n: 'int' }, complete: true });
 });
 
+test('explicitly configured policy files fail clearly when missing or malformed while missing defaults are fine', async () => {
+  const folder = temp();
+  fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ dependencies: { next: '*' } }));
+  fs.mkdirSync(path.join(folder, 'app/api/items'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'app/api/items/route.ts'), 'export async function GET(request) { return Response.json({ ok: true }); }\n');
+  fs.writeFileSync(path.join(folder, 'bad.json'), '{bad json');
+  fs.writeFileSync(path.join(folder, 'bad.jsonl'), 'not json\n');
+
+  const { runInit } = require('../lib/initCommand');
+  const output = path.join(folder, 'paths.json');
+  const previousManifest = JSON.stringify({ schema_version: '1.0', routes: { '/kept': { methods: ['GET'] } } });
+
+  // Missing optional defaults succeed.
+  expect(await runInit(['--source', folder, '--output', output], { out() {}, err() {} })).toBe(0);
+
+  for (const [envVar, value] of [
+    ['AIWAF_INPUTS_FILE', path.join(folder, 'missing.json')],
+    ['AIWAF_INPUTS_FILE', path.join(folder, 'bad.json')],
+    ['AIWAF_OPENAPI_SPEC', path.join(folder, 'missing-spec.json')],
+    ['AIWAF_OPENAPI_SPEC', path.join(folder, 'bad.json')],
+    ['AIWAF_OBSERVED_INPUTS', path.join(folder, 'missing.jsonl')],
+    ['AIWAF_OBSERVED_INPUTS', path.join(folder, 'bad.jsonl')]
+  ]) {
+    fs.writeFileSync(output, previousManifest);
+    const saved = process.env[envVar];
+    process.env[envVar] = value;
+    const errors = [];
+    try {
+      const code = await runInit(['--source', folder, '--output', output], { out() {}, err: msg => errors.push(msg) });
+      expect(code).toBe(1);
+      expect(errors.join('\n')).toMatch(new RegExp(envVar));
+      expect(fs.readFileSync(output, 'utf8')).toBe(previousManifest);
+    } finally {
+      if (saved === undefined) delete process.env[envVar];
+      else process.env[envVar] = saved;
+    }
+  }
+});
+

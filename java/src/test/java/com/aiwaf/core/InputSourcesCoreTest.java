@@ -399,4 +399,69 @@ class InputSourcesCoreTest {
         assertEquals(Map.of("limit", "text", "since", "int"), entry.get("inputs"));
         assertEquals(Map.of("POST", Map.of("query", Map.of("limit", "int"))), entry.get("inputs_types_by_location"));
     }
+
+    @Test
+    void openapiSupportsHeadOptionsImplicitMethodsAndMethodTypes() throws Exception {
+        String spec = """
+                {"openapi": "3.0.3", "paths": {
+                  "/auto": {
+                    "get": {
+                      "parameters": [{"name": "page", "in": "query", "schema": {"type": "integer"}}],
+                      "requestBody": {"content": {"application/json": {"schema": {
+                        "type": "object", "additionalProperties": false, "properties": {"bodyOnly": {"type": "string"}}}}}}},
+                    "post": {"requestBody": {"content": {"application/json": {"schema": {
+                      "type": "object", "additionalProperties": false, "properties": {"page": {"type": "string"}}}}}}}},
+                  "/explicit": {
+                    "get": {"parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}]},
+                    "head": {"parameters": [{"name": "probe", "in": "query", "schema": {"type": "boolean"}}]},
+                    "options": {"parameters": [{"name": "origin", "in": "query", "schema": {"type": "string"}}]}}}}
+                """;
+        var parsed = InputSourcesCore.openapiInputs(JSON.readTree(spec));
+        assertEquals(Map.of("probe", "bool"), parsed.get("/explicit").get("HEAD").get("inputs"));
+        assertEquals(Map.of("origin", "text"), parsed.get("/explicit").get("OPTIONS").get("inputs"));
+
+        Map<String, Object> routes = new TreeMap<>();
+        routes.put("/auto", route("methods", List.of("GET", "HEAD", "OPTIONS", "POST"),
+                "implicit_methods", List.of("HEAD", "OPTIONS"), "inputs", Map.of(), "inputs_complete", false,
+                "inputs_incomplete", List.of(Map.of("code", "helper", "detail", "x"))));
+        routes.put("/explicit", route("methods", List.of("GET", "HEAD", "OPTIONS"),
+                "inputs", Map.of(), "inputs_complete", false,
+                "inputs_incomplete", List.of(Map.of("code", "helper", "detail", "x"))));
+        routes.put("/missing-explicit", route("methods", List.of("GET", "HEAD", "OPTIONS"),
+                "implicit_methods", List.of("HEAD"), "inputs", Map.of(), "inputs_complete", false,
+                "inputs_incomplete", List.of(Map.of("code", "helper", "detail", "x"))));
+        Map<String, Map<String, Map<String, Object>>> openapi = new TreeMap<>(parsed);
+        openapi.put("/missing-explicit", Map.of("GET", parsed.get("/explicit").get("GET")));
+
+        InputSourcesCore.finalize(routes, new InputSourcesCore.Sources(Map.of(), Map.of(), Map.of(), openapi, Map.of()));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> auto = (Map<String, Object>) routes.get("/auto");
+        assertEquals(true, auto.get("inputs_complete"));
+        assertEquals(Map.of("bodyOnly", "text", "page", "text"), auto.get("inputs"));
+        assertEquals(Map.of("GET", List.of("bodyOnly", "page"), "HEAD", List.of("page"), "OPTIONS", List.of(), "POST", List.of("page")),
+                auto.get("inputs_by_method"));
+        assertEquals(Map.of("GET", Map.of("page", "int"), "HEAD", Map.of("page", "int")), auto.get("inputs_types_by_method"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> explicit = (Map<String, Object>) routes.get("/explicit");
+        assertEquals(true, explicit.get("inputs_complete"));
+        assertEquals(Map.of("GET", List.of("q"), "HEAD", List.of("probe"), "OPTIONS", List.of("origin")), explicit.get("inputs_by_method"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> missingExplicit = (Map<String, Object>) routes.get("/missing-explicit");
+        assertEquals(false, missingExplicit.get("inputs_complete"));
+    }
+
+    @Test
+    void sourcesFromEnvironmentResolvesRelativePathsAgainstRoot() throws Exception {
+        Files.createDirectories(directory.resolve(".aiwaf"));
+        Files.writeString(directory.resolve(".aiwaf/custom.json"), "{\"/a\": {\"inputs\": {\"page\": \"int\"}}}");
+        Files.writeString(directory.resolve("spec.json"), SPEC);
+        InputSourcesCore.Sources sources = InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_INPUTS_FILE", ".aiwaf/custom.json",
+                "AIWAF_OPENAPI_SPEC", "spec.json"));
+        assertFalse(sources.declarations().isEmpty());
+        assertFalse(sources.openapi().isEmpty());
+    }
 }

@@ -204,18 +204,18 @@ def _handle_init(argv) -> None:
 
             from aiwaf.django.path_manifest import generate_django_manifest
 
-            manifest = generate_django_manifest(args.output, audit_source=audit_source, write=False)
+            manifest = generate_django_manifest(args.output, audit_source=audit_source, write=False, source_root=args.source)
         else:
             if app is None:
                 parser.error("--app is required for Flask/FastAPI")
             if framework == "flask":
                 from aiwaf.flask.path_manifest import generate_flask_manifest
 
-                manifest = generate_flask_manifest(app, args.output, audit_source=audit_source, write=False)
+                manifest = generate_flask_manifest(app, args.output, audit_source=audit_source, write=False, source_root=args.source)
             else:
                 from aiwaf.fast.path_manifest import generate_fastapi_manifest
 
-                manifest = generate_fastapi_manifest(app, args.output, audit_source=audit_source, write=False)
+                manifest = generate_fastapi_manifest(app, args.output, audit_source=audit_source, write=False, source_root=args.source)
     except AuditError as exc:
         sys.stderr.write(f"{exc} {args.output} was not written.\n")
         raise SystemExit(1) from None

@@ -396,7 +396,7 @@ class AuditError(RuntimeError):
     """init's injection audit couldn't run, so init must not write a manifest."""
 
 
-def audit_into_manifest(manifest: dict, source: Optional[str]) -> Optional[dict[str, int]]:
+def audit_into_manifest(manifest: dict, source: Optional[str], *, source_root: Optional[str] = None) -> Optional[dict[str, int]]:
     """Scan source and save its findings into a manifest that's about to be written.
 
     Returns the counts, or None when there was no audit: source is None, or the scan read no
@@ -404,8 +404,9 @@ def audit_into_manifest(manifest: dict, source: Optional[str]) -> Optional[dict[
     complete, since only an audit can say a route reaches no risky call. Raises AuditError when
     source doesn't exist or the scan fails, so init stops without replacing a good manifest.
     """
+    resolved_root = source_root or (str(source) if source else ".")
     try:
-        sources = input_sources.sources_from_environment()
+        sources = input_sources.sources_from_environment(resolved_root)
     except (OSError, ValueError) as error:
         LOGGER.warning("Declared, OpenAPI or recorded inputs skipped: %s", error)
         sources = {}

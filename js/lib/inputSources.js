@@ -201,22 +201,38 @@ function loadSpec(file) {
   return loaded;
 }
 
+class ConfiguredSourceError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ConfiguredSourceError';
+    this.configured = true;
+  }
+}
+
 /** Recorded reads (see inputRecorder.js), by canonical route to { name: type }; * is a whole read. */
-function loadObservations(file) {
+function loadObservations(file, options = {}) {
   const found = {};
+  let nonEmpty = 0;
+  let validJson = 0;
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    nonEmpty += 1;
     let item;
     try {
       item = JSON.parse(line);
     } catch (_error) {
       continue;
     }
+    validJson += 1;
     if (!item || typeof item !== 'object' || Array.isArray(item) || !item.route || !item.key) continue;
     const route = canonical(item.route);
     found[route] = found[route] || {};
     const key = String(item.key);
     if (key === WHOLE) found[route][WHOLE] = WHOLE;
     else merge(found[route], key, kindOf(item.type || 'text'));
+  }
+  if (options.strict && nonEmpty > 0 && validJson === 0) {
+    throw new Error(`${file} isn't valid JSONL`);
   }
   return found;
 }
@@ -486,6 +502,17 @@ function resolveSourcePath(explicit, root, defaultParts) {
   return fs.existsSync(fromRoot) ? fromRoot : explicit;
 }
 
+function loadConfigured(label, target, loader) {
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    throw new ConfiguredSourceError(`${label} could not be loaded: ${target} does not exist`);
+  }
+  try {
+    return loader(target);
+  } catch (error) {
+    throw new ConfiguredSourceError(`${label} (${target}) could not be loaded: ${error.message || error}`);
+  }
+}
+
 /**
  * The declaration file, OpenAPI spec and recorded inputs init should read, where present:
  * AIWAF_INPUTS_FILE (default .aiwaf/inputs.json), AIWAF_OPENAPI_SPEC (no default) and
@@ -498,10 +525,15 @@ function sourcesFromEnvironment(root = '.', env = process.env) {
   } catch (_) { /* keep base as given */ }
   const sources = {};
   const declarations = resolveSourcePath(env.AIWAF_INPUTS_FILE, base, ['.aiwaf', 'inputs.json']);
-  if (fs.existsSync(declarations)) sources.declarations = loadDeclarations(declarations);
-  if (env.AIWAF_OPENAPI_SPEC) sources.openapi = openapiInputs(loadSpec(resolveSourcePath(env.AIWAF_OPENAPI_SPEC, base, [])));
+  if (env.AIWAF_INPUTS_FILE) sources.declarations = loadConfigured('AIWAF_INPUTS_FILE', declarations, loadDeclarations);
+  else if (fs.existsSync(declarations)) sources.declarations = loadDeclarations(declarations);
+  if (env.AIWAF_OPENAPI_SPEC) {
+    const spec = resolveSourcePath(env.AIWAF_OPENAPI_SPEC, base, []);
+    sources.openapi = loadConfigured('AIWAF_OPENAPI_SPEC', spec, file => openapiInputs(loadSpec(file)));
+  }
   const observed = resolveSourcePath(env.AIWAF_OBSERVED_INPUTS, base, ['.aiwaf', 'observed_inputs.jsonl']);
-  if (fs.existsSync(observed)) sources.observations = loadObservations(observed);
+  if (env.AIWAF_OBSERVED_INPUTS) sources.observations = loadConfigured('AIWAF_OBSERVED_INPUTS', observed, file => loadObservations(file, { strict: true }));
+  else if (fs.existsSync(observed)) sources.observations = loadObservations(observed);
   return sources;
 }
 
@@ -538,6 +570,7 @@ function finalizeWithoutCode(routes, sources = {}) {
 }
 
 module.exports = {
+  ConfiguredSourceError,
   WHOLE,
   finalizeWithoutCode,
   canonical,

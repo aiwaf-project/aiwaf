@@ -39,6 +39,7 @@ public final class PathManifestCore {
     public static final String SCHEMA_VERSION = "1.0";
     public static final String DEFAULT_MANIFEST_PATH = ".aiwaf/paths.json";
     private static final Set<String> HTTP_METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE");
+    private static final Set<String> ALLOWED_HTTP_METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
     private static final Set<String> MIDDLEWARE_NAMES = Set.of(
             "geo_block", "ip_keyword_block", "rate_limit", "ai_anomaly", "honeypot",
             "uuid_tamper", "header_validation", "logging"
@@ -130,14 +131,39 @@ public final class PathManifestCore {
         return manifest;
     }
 
-    /** Computes a deterministic hash of the final policy after schemas and overrides are applied. */
+    private static final List<String> POLICY_ROUTE_FIELDS = List.of(
+            "methods",
+            "implicit_methods",
+            "protections",
+            "injection_risks",
+            "inputs",
+            "inputs_complete",
+            "inputs_by_method",
+            "inputs_types_by_method",
+            "inputs_types_by_location",
+            "inputs_nested",
+            "inputs_lists_by_method"
+    );
+
+    private static Object policyRouteData(Object entry) {
+        if (!(entry instanceof Map<?, ?> map)) return entry;
+        Map<String, Object> out = new TreeMap<>();
+        for (String field : POLICY_ROUTE_FIELDS) {
+            if (map.containsKey(field) && map.get(field) != null) {
+                out.put(field, map.get(field));
+            }
+        }
+        return out;
+    }
+
+    /** Computes a deterministic hash of the final enforcement policy after schemas and overrides are applied. */
     public static String computePolicyHash(Map<String, Object> manifest) {
         Map<String, Object> routes = new TreeMap<>();
         Object rawRoutes = manifest == null ? null : manifest.get("routes");
         if (rawRoutes instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (entry.getKey() != null) {
-                    routes.put(normalizePath(String.valueOf(entry.getKey())), entry.getValue());
+                    routes.put(normalizePath(String.valueOf(entry.getKey())), policyRouteData(entry.getValue()));
                 }
             }
         }
@@ -465,7 +491,7 @@ public final class PathManifestCore {
     private static List<String> normalizedMethods(Collection<String> methods) {
         if (methods == null) return List.of();
         return methods.stream()
-                .filter(value -> value != null && HTTP_METHODS.contains(value.toUpperCase(Locale.ROOT)))
+                .filter(value -> value != null && ALLOWED_HTTP_METHODS.contains(value.toUpperCase(Locale.ROOT)))
                 .map(value -> value.toUpperCase(Locale.ROOT))
                 .distinct()
                 .sorted()

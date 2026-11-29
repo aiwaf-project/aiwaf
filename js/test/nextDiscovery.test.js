@@ -192,3 +192,29 @@ test('App Router OpenAPI merging handles implicit and explicit HEAD and OPTIONS'
   expect(complete.routes['/api/explicit-options'].inputs_complete).toBe(true);
   expect(complete.routes['/api/explicit-options'].inputs_by_method).toEqual({ GET: ['q'], HEAD: ['q'], OPTIONS: ['origin'] });
 });
+
+test('policy_hash stays portable when moving checkouts and changes when a rule changes', async () => {
+  const buildCheckout = async (subdir, inputsSpec) => {
+    const checkout = path.join(root, subdir);
+    fs.mkdirSync(path.join(checkout, 'app/api/items'), { recursive: true });
+    fs.mkdirSync(path.join(checkout, '.aiwaf'), { recursive: true });
+    fs.writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ dependencies: { next: '*' } }));
+    fs.writeFileSync(path.join(checkout, 'app/api/items/route.ts'), 'export async function GET(request) { return Response.json({ ok: true }); }\n');
+    fs.writeFileSync(path.join(checkout, '.aiwaf/inputs.json'), JSON.stringify(inputsSpec));
+    const output = path.join(checkout, 'paths.json');
+    const errors = [];
+    const status = await runInit(['--source', checkout, '--output', output], { out() {}, err: msg => errors.push(msg) });
+    expect([status, errors]).toEqual([0, []]);
+    return JSON.parse(fs.readFileSync(output, 'utf8'));
+  };
+
+  const first = await buildCheckout('checkout-one', { '/api/items': { inputs: { page: 'int' }, complete: true } });
+  const moved = await buildCheckout('checkout-two', { '/api/items': { inputs: { page: 'int' }, complete: true } });
+  const changed = await buildCheckout('checkout-three', { '/api/items': { inputs: { page: 'text' }, complete: true } });
+
+  expect(first.routes['/api/items'].source_file).not.toBe(moved.routes['/api/items'].source_file);
+  expect(first.routes['/api/items'].source_file).toContain('checkout-one');
+  expect(moved.routes['/api/items'].source_file).toContain('checkout-two');
+  expect(moved.policy_hash).toBe(first.policy_hash);
+  expect(changed.policy_hash).not.toBe(first.policy_hash);
+});

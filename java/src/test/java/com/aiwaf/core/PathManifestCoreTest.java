@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -150,5 +151,40 @@ class PathManifestCoreTest {
 
         assertEquals(first.get("context_hash"), second.get("context_hash"));
         org.junit.jupiter.api.Assertions.assertNotEquals(first.get("policy_hash"), second.get("policy_hash"));
+    }
+
+    @Test
+    void policyHashStaysPortableAcrossCheckoutsAndChangesWhenRuleChanges() {
+        Map<String, Object> routesA = new LinkedHashMap<>();
+        Map<String, Object> itemA = new LinkedHashMap<>();
+        itemA.put("methods", List.of("GET"));
+        itemA.put("source_file", "/tmp/checkout-a/src/ItemController.java");
+        itemA.put("schema_overrides", List.of("/tmp/checkout-a/openapi.yaml"));
+        itemA.put("inputs", Map.of("page", "int"));
+        routesA.put("/items", itemA);
+
+        Map<String, Object> routesB = new LinkedHashMap<>();
+        Map<String, Object> itemB = new LinkedHashMap<>();
+        itemB.put("methods", List.of("GET"));
+        itemB.put("source_file", "/var/builds/checkout-b/src/ItemController.java");
+        itemB.put("schema_overrides", List.of("/var/builds/checkout-b/openapi.yaml"));
+        itemB.put("inputs", Map.of("page", "int"));
+        routesB.put("/items", itemB);
+
+        Map<String, Object> manifestA = new LinkedHashMap<>();
+        manifestA.put("routes", routesA);
+        Map<String, Object> manifestB = new LinkedHashMap<>();
+        manifestB.put("routes", routesB);
+        String hashA = PathManifestCore.computePolicyHash(manifestA);
+        String hashB = PathManifestCore.computePolicyHash(manifestB);
+        assertEquals(hashA, hashB);
+
+        Map<String, Object> changedRoutes = new LinkedHashMap<>();
+        Map<String, Object> changedItem = new LinkedHashMap<>(itemB);
+        changedItem.put("inputs", Map.of("page", "text"));
+        changedRoutes.put("/items", changedItem);
+        Map<String, Object> changedManifest = new LinkedHashMap<>();
+        changedManifest.put("routes", changedRoutes);
+        org.junit.jupiter.api.Assertions.assertNotEquals(hashA, PathManifestCore.computePolicyHash(changedManifest));
     }
 }

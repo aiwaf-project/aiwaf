@@ -539,3 +539,68 @@ def test_a_declaration_holds_for_its_location_and_the_code_types_the_others():
     finalize(routes)
     assert routes["/report"]["inputs_types_by_location"] == {"POST": {"query": {"limit": "int"}}}
     assert routes["/items"].get("inputs_types_by_location", {}).get("POST", {}).get("query", {}).get("limit") != "text"
+
+
+def test_openapi_supports_head_options_implicit_methods_and_method_types():
+    spec = {
+        "paths": {
+            "/auto": {
+                "get": {
+                    "parameters": [{"name": "page", "in": "query", "schema": {"type": "integer"}}],
+                    "requestBody": {"content": {"application/json": {"schema": {
+                        "type": "object", "additionalProperties": False, "properties": {"bodyOnly": {"type": "string"}},
+                    }}}},
+                },
+                "post": {"requestBody": {"content": {"application/json": {"schema": {
+                    "type": "object", "additionalProperties": False, "properties": {"page": {"type": "string"}},
+                }}}}},
+            },
+            "/explicit": {
+                "get": {"parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}]},
+                "head": {"parameters": [{"name": "probe", "in": "query", "schema": {"type": "boolean"}}]},
+                "options": {"parameters": [{"name": "origin", "in": "query", "schema": {"type": "string"}}]},
+            },
+        }
+    }
+    parsed = openapi_inputs(spec)
+    assert parsed["/explicit"]["HEAD"] == {"inputs": {"probe": "bool"}, "complete": True, "reasons": []}
+    assert parsed["/explicit"]["OPTIONS"] == {"inputs": {"origin": "text"}, "complete": True, "reasons": []}
+
+    routes = {
+        "/auto": {"methods": ["GET", "HEAD", "OPTIONS", "POST"], "implicit_methods": ["HEAD", "OPTIONS"],
+                  "inputs": {}, "inputs_complete": False, "inputs_incomplete": [{"code": "helper", "detail": "x"}]},
+        "/explicit": {"methods": ["GET", "HEAD", "OPTIONS"],
+                      "inputs": {}, "inputs_complete": False, "inputs_incomplete": [{"code": "helper", "detail": "x"}]},
+        "/missing-explicit": {"methods": ["GET", "HEAD", "OPTIONS"], "implicit_methods": ["HEAD"],
+                              "inputs": {}, "inputs_complete": False, "inputs_incomplete": [{"code": "helper", "detail": "x"}]},
+    }
+    openapi = {**parsed, "/missing-explicit": {"GET": parsed["/explicit"]["GET"]}}
+    finalize(routes, openapi=openapi)
+
+    assert routes["/auto"]["inputs_complete"] is True
+    assert routes["/auto"]["inputs"] == {"bodyOnly": "text", "page": "text"}
+    assert routes["/auto"]["inputs_by_method"] == {
+        "GET": ["bodyOnly", "page"],
+        "HEAD": ["page"],
+        "OPTIONS": [],
+        "POST": ["page"],
+    }
+    assert routes["/auto"]["inputs_types_by_method"] == {"GET": {"page": "int"}, "HEAD": {"page": "int"}}
+    assert routes["/explicit"]["inputs_complete"] is True
+    assert routes["/explicit"]["inputs_by_method"] == {"GET": ["q"], "HEAD": ["probe"], "OPTIONS": ["origin"]}
+    assert routes["/missing-explicit"]["inputs_complete"] is False
+
+
+def test_sources_from_environment_resolves_relative_paths_against_root(tmp_path, monkeypatch):
+    (tmp_path / ".aiwaf").mkdir()
+    (tmp_path / ".aiwaf" / "inputs.json").write_text(json.dumps({"/a": {"inputs": {"page": "int"}}}), encoding="utf-8")
+    (tmp_path / "spec.json").write_text(json.dumps(SPEC), encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    monkeypatch.setenv("AIWAF_INPUTS_FILE", ".aiwaf/inputs.json")
+    monkeypatch.setenv("AIWAF_OPENAPI_SPEC", "spec.json")
+    monkeypatch.delenv("AIWAF_OBSERVED_INPUTS", raising=False)
+    found = sources_from_environment(str(tmp_path))
+    assert set(found) == {"declarations", "openapi"}
+    assert found["declarations"]["/a"]["inputs"] == {"page": "int"}

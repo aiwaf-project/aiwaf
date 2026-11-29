@@ -10,6 +10,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+try:
+    import aiwaf_rust
+    from aiwaf.core.native_settings import DEFAULT_FEATURES
+    NATIVE_SCHEMA_FEATURES = tuple(DEFAULT_FEATURES) + ("route_schema", "strict_inputs")
+    FULL_ENGINE = all(aiwaf_rust.NativeCSVPipeline.supports(f) for f in NATIVE_SCHEMA_FEATURES) \
+        if hasattr(getattr(aiwaf_rust, "NativeCSVPipeline", None), "supports") else False
+except ImportError:
+    FULL_ENGINE = False
+
 ASPECTS = {
     "methods": "methods", "complete": "inputs_complete", "by_method": "inputs_by_method",
     "types_by_method": "inputs_types_by_method", "types_by_location": "inputs_types_by_location", "nested": "inputs_nested",
@@ -195,3 +204,87 @@ def test_fastapi_contract_and_live_enforcement(tmp_path, monkeypatch):
                 response = client.request(method.upper(), url, content=json.dumps(body) if body is not None else None,
                                           headers={"content-type": "application/json"} if body is not None else {})
                 assert (method, url, response.status_code) == (method, url, 403)
+
+
+@pytest.mark.skipif(not FULL_ENGINE, reason="aiwaf-rust with native route_schema and strict_inputs required")
+def test_flask_contract_and_native_enforcement(tmp_path, monkeypatch):
+    from aiwaf.flask import AIWAF
+    from aiwaf.flask.path_manifest import generate_flask_manifest
+
+    monkeypatch.delenv("AIWAF_NATIVE_PIPELINE", raising=False)
+    app = _load(tmp_path, monkeypatch, "matrix_flask_native_app", FLASK_APP)
+    manifest = tmp_path / "paths.json"
+    routes = generate_flask_manifest(app, manifest, audit_source=str(tmp_path))["routes"]
+    _check(routes, FLASK_CONTRACT)
+    app.config.update(
+        TESTING=True,
+        AIWAF_DATA_DIR=str(tmp_path / "flask_native_data"),
+        AIWAF_ENABLE_KEYWORD_LEARNING=False,
+        AIWAF_PATH_MANIFEST=str(manifest),
+        AIWAF_ROUTE_SCHEMA_MODE="enforce",
+        AIWAF_STRICT_INPUTS=True,
+        AIWAF_RATE_MAX=1000,
+        AIWAF_RATE_FLOOD=2000,
+    )
+    waf = AIWAF(app, middlewares=["ip_keyword_block"], native_pipeline=None)
+    assert waf.native is not None
+    client = app.test_client()
+    for idx, (method, url, body) in enumerate(FLASK_ALLOWED):
+        kwargs = {"environ_base": {"REMOTE_ADDR": f"198.51.100.{10 + idx}"}}
+        if body is not None:
+            kwargs["json"] = body
+        response = getattr(client, method)(url, **kwargs)
+        assert (method, url, response.status_code) == (method, url, 200)
+    for idx, (method, url, body) in enumerate(FLASK_BLOCKED):
+        kwargs = {"environ_base": {"REMOTE_ADDR": f"198.51.100.{50 + idx}"}}
+        if body is not None:
+            kwargs["json"] = body
+        response = getattr(client, method)(url, **kwargs)
+        assert (method, url, response.status_code) == (method, url, 403)
+
+
+@pytest.mark.skipif(not FULL_ENGINE, reason="aiwaf-rust with native route_schema and strict_inputs required")
+def test_fastapi_contract_and_native_enforcement(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from aiwaf.core.runtime_config import AIWAFConfig
+    from aiwaf.core.runtime_storage import initialize_storage
+    from aiwaf.fast import AIWAF
+    from aiwaf.fast.path_manifest import generate_fastapi_manifest
+
+    monkeypatch.delenv("AIWAF_NATIVE_PIPELINE", raising=False)
+    monkeypatch.setenv("AIWAF_ROUTE_SCHEMA_MODE", "enforce")
+    monkeypatch.setenv("AIWAF_STRICT_INPUTS", "true")
+    monkeypatch.setenv("AIWAF_DATA_DIR", str(tmp_path / "fastapi_native_data"))
+    initialize_storage(backend="memory")
+
+    app = _load(tmp_path, monkeypatch, "matrix_fastapi_native_app", FASTAPI_APP)
+    manifest = tmp_path / "paths.json"
+    routes = generate_fastapi_manifest(app, manifest, audit_source=str(tmp_path))["routes"]
+    _check(routes, FASTAPI_CONTRACT)
+
+    config = AIWAFConfig(load_from_env=False)
+    config.set("ip_keyword_block.enabled", True)
+    config.set("rate_limiting.max_requests", 1000)
+    config.set("rate_limiting.flood_threshold", 2000)
+    config.set("path_manifest", str(manifest))
+    config.set("storage.data_dir", str(tmp_path / "fastapi_native_data"))
+    waf = AIWAF(app, config=config, native_pipeline=None)
+    assert waf.native is not None
+
+    for idx, (method, url, body) in enumerate(FASTAPI_ALLOWED):
+        ip = f"198.51.100.{100 + idx}"
+        headers = {"x-forwarded-for": ip}
+        if body is not None:
+            headers["content-type"] = "application/json"
+        with TestClient(app, client=(ip, 5000)) as client:
+            response = client.request(method.upper(), url, content=json.dumps(body) if body is not None else None, headers=headers)
+            assert (method, url, response.status_code) == (method, url, 200)
+    for idx, (method, url, body) in enumerate(FASTAPI_BLOCKED):
+        ip = f"198.51.100.{150 + idx}"
+        headers = {"x-forwarded-for": ip}
+        if body is not None:
+            headers["content-type"] = "application/json"
+        with TestClient(app, client=(ip, 5000)) as client:
+            response = client.request(method.upper(), url, content=json.dumps(body) if body is not None else None, headers=headers)
+            assert (method, url, response.status_code) == (method, url, 403)

@@ -38,10 +38,31 @@ def compute_context_hash(routes: Mapping[str, Any] | Iterable[Mapping[str, Any]]
     return hashlib.sha256(stable_json(routes).encode("utf-8")).hexdigest()
 
 
+_POLICY_ROUTE_FIELDS = (
+    "methods",
+    "implicit_methods",
+    "protections",
+    "injection_risks",
+    "inputs",
+    "inputs_complete",
+    "inputs_by_method",
+    "inputs_types_by_method",
+    "inputs_types_by_location",
+    "inputs_nested",
+    "inputs_lists_by_method",
+)
+
+
+def _policy_route_data(entry: Any) -> Any:
+    if not isinstance(entry, Mapping):
+        return entry
+    return {field: entry[field] for field in _POLICY_ROUTE_FIELDS if field in entry}
+
+
 def compute_policy_hash(manifest: Mapping[str, Any]) -> str:
     raw_routes = manifest.get("routes") if isinstance(manifest, Mapping) else {}
     routes = {
-        normalize_path(path, trailing_slash=None): data
+        normalize_path(path, trailing_slash=None): _policy_route_data(data)
         for path, data in sorted((raw_routes or {}).items(), key=lambda item: normalize_path(item[0], trailing_slash=None))
     }
     return compute_context_hash({

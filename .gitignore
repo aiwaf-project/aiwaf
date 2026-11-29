@@ -9,6 +9,8 @@ __pycache__/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+*.sqlite
+*.sqlite-*
 media
 test_ai_data
 test_aiwaf_data

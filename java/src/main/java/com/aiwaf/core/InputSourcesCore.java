@@ -335,6 +335,10 @@ public final class InputSourcesCore {
         return "text";
     }
 
+    private static final Set<String> OPENAPI_METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
+    private static final Map<Map<String, Object>, Map<String, Object>> OPENAPI_QUERY_CONTRACTS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     /** Each operation's query and body inputs in an OpenAPI 3 spec, by canonical path and method. */
     public static Map<String, Map<String, Map<String, Object>>> openapiInputs(JsonNode spec) {
         Map<String, Map<String, Map<String, Object>>> result = new TreeMap<>();
@@ -345,7 +349,7 @@ public final class InputSourcesCore {
             for (Iterator<Map.Entry<String, JsonNode>> operations = item.fields(); operations.hasNext(); ) {
                 Map.Entry<String, JsonNode> entry = operations.next();
                 String method = entry.getKey().toUpperCase(Locale.ROOT);
-                if (!Set.of("GET", "POST", "PUT", "PATCH", "DELETE").contains(method) || !entry.getValue().isObject()) continue;
+                if (!OPENAPI_METHODS.contains(method) || !entry.getValue().isObject()) continue;
                 JsonNode operation = entry.getValue();
                 Map<String, String> found = new LinkedHashMap<>();
                 List<Map<String, Object>> reasons = new ArrayList<>();
@@ -366,6 +370,10 @@ public final class InputSourcesCore {
                     }
                     found.put(parameter.path("name").asText(), openapiKind(schema));
                 }
+                Map<String, Object> queryContract = new LinkedHashMap<>();
+                queryContract.put("inputs", new LinkedHashMap<>(found));
+                queryContract.put("complete", reasons.isEmpty());
+                queryContract.put("reasons", new ArrayList<>(reasons));
                 JsonNode body = resolve(spec, operation.path("requestBody"));
                 if (body != null) {
                     for (Iterator<Map.Entry<String, JsonNode>> contents = body.path("content").fields(); contents.hasNext(); ) {
@@ -383,6 +391,7 @@ public final class InputSourcesCore {
                 out.put("inputs", found);
                 out.put("complete", reasons.isEmpty());
                 out.put("reasons", reasons);
+                OPENAPI_QUERY_CONTRACTS.put(out, queryContract);
                 result.computeIfAbsent(canonical(path.getKey()), key -> new TreeMap<>()).put(method, out);
             }
         }
@@ -465,19 +474,28 @@ public final class InputSourcesCore {
         return found;
     }
 
+    private static Path resolveSourcePath(String explicit, Path base, String defaultRelative) {
+        if (explicit == null || explicit.isBlank()) return base.resolve(defaultRelative);
+        Path candidate = Path.of(explicit);
+        if (candidate.isAbsolute() || Files.exists(candidate)) return candidate;
+        Path fromRoot = base.resolve(candidate);
+        return Files.exists(fromRoot) ? fromRoot : candidate;
+    }
+
     /**
      * The declaration file, OpenAPI spec and recorded inputs init should read, where present:
      * AIWAF_INPUTS_FILE (default .aiwaf/inputs.json), AIWAF_OPENAPI_SPEC (no default) and
      * AIWAF_OBSERVED_INPUTS (default .aiwaf/observed_inputs.jsonl, which the recorder writes).
      */
     public static Sources sourcesFromEnvironment(Path root, Map<String, String> env) throws IOException {
-        Path declarations = env.containsKey("AIWAF_INPUTS_FILE") ? Path.of(env.get("AIWAF_INPUTS_FILE")) : root.resolve(".aiwaf/inputs.json");
-        Path observed = env.containsKey("AIWAF_OBSERVED_INPUTS") ? Path.of(env.get("AIWAF_OBSERVED_INPUTS"))
-                : root.resolve(".aiwaf/observed_inputs.jsonl");
+        Path base = root == null ? Path.of(".") : root;
+        if (Files.isRegularFile(base) && base.getParent() != null) base = base.getParent();
+        Path declarations = resolveSourcePath(env.get("AIWAF_INPUTS_FILE"), base, ".aiwaf/inputs.json");
+        Path observed = resolveSourcePath(env.get("AIWAF_OBSERVED_INPUTS"), base, ".aiwaf/observed_inputs.jsonl");
         String spec = env.get("AIWAF_OPENAPI_SPEC");
         return new Sources(Map.of(), Map.of(),
                 Files.isRegularFile(declarations) ? loadDeclarations(declarations) : Map.of(),
-                spec != null && !spec.isBlank() ? openapiInputs(loadSpec(Path.of(spec))) : Map.of(),
+                spec != null && !spec.isBlank() ? openapiInputs(loadSpec(resolveSourcePath(spec, base, ""))) : Map.of(),
                 Files.isRegularFile(observed) ? loadObservations(observed) : Map.of());
     }
 
@@ -719,18 +737,38 @@ public final class InputSourcesCore {
                 read = true;
             }
             Map<String, Map<String, Object>> operations = sources.openapi().get(key);
+            Map<String, Map<String, String>> openapiTypes = new TreeMap<>();
+            Set<String> implicit = new HashSet<>();
+            if (data.get("implicit_methods") instanceof Collection<?> implicitList) {
+                implicitList.forEach(item -> implicit.add(String.valueOf(item).toUpperCase(Locale.ROOT)));
+            }
             if (operations != null) {
                 List<String> methods = data.get("methods") instanceof List<?> listed && !listed.isEmpty()
-                        ? listed.stream().map(String::valueOf).toList() : List.copyOf(operations.keySet());
-                List<Map<String, Object>> matched = methods.stream().filter(operations::containsKey).map(operations::get).toList();
+                        ? listed.stream().map(value -> String.valueOf(value).toUpperCase(Locale.ROOT)).toList()
+                        : List.copyOf(operations.keySet());
+                List<Map<String, Object>> matched = new ArrayList<>();
+                boolean matchedAny = false;
                 for (String method : methods) {
-                    if (!operations.containsKey(method)) continue;
-                    ((Map<String, String>) operations.get(method).get("inputs")).forEach((name, kind) -> {
+                    Map<String, Object> operation = operations.get(method);
+                    if (operation != null) {
+                        matchedAny = true;
+                    } else if ("HEAD".equals(method) && implicit.contains("HEAD") && operations.containsKey("GET")) {
+                        Map<String, Object> getOp = operations.get("GET");
+                        operation = OPENAPI_QUERY_CONTRACTS.getOrDefault(getOp, getOp);
+                        matchedAny = true;
+                    } else if ("OPTIONS".equals(method) && implicit.contains("OPTIONS")) {
+                        matched.add(Map.of("complete", true));
+                        continue;
+                    }
+                    if (operation == null) continue;
+                    matched.add(operation);
+                    ((Map<String, String>) operation.getOrDefault("inputs", Map.of())).forEach((name, kind) -> {
                         merge(found, name, kind);
-                        claims.computeIfAbsent(method.toUpperCase(Locale.ROOT), item -> new TreeSet<>()).add(name);
+                        merge(openapiTypes.computeIfAbsent(method, item -> new TreeMap<>()), name, kind);
+                        claims.computeIfAbsent(method, item -> new TreeSet<>()).add(name);
                     });
                 }
-                if (!matched.isEmpty() && matched.size() == methods.size() && matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")))) {
+                if (matchedAny && matched.size() == methods.size() && matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")))) {
                     authoritative = true;
                 }
                 read = true;
@@ -785,6 +823,11 @@ public final class InputSourcesCore {
                 for (Map<String, String> declared : declaredLocations.getOrDefault(verb, Map.of()).values()) {
                     if (declared.containsKey(name) && !declared.get(name).equals(kind)) kind = "text";
                 }
+                if (!kind.equals("text") && !kind.equals(found.get(name))) ownTypes.computeIfAbsent(verb, item -> new TreeMap<>()).put(name, kind);
+            }));
+            openapiTypes.forEach((verb, types) -> types.forEach((name, kind) -> {
+                if (!found.containsKey(name) || shared.contains(name) || declaredTypes.getOrDefault(verb, Map.of()).containsKey(name)) return;
+                if (codeTypes.getOrDefault(verb, Map.of()).containsKey(name)) return;
                 if (!kind.equals("text") && !kind.equals(found.get(name))) ownTypes.computeIfAbsent(verb, item -> new TreeMap<>()).put(name, kind);
             }));
             if (!ownTypes.isEmpty()) data.put("inputs_types_by_method", ownTypes);

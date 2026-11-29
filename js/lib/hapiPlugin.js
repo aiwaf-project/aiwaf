@@ -77,6 +77,7 @@ module.exports = {
 
     server.ext('onPreHandler', async (request, h) => {
       const finding = await middleware.inspectPayload({
+        method: request.method,
         headers: request.headers, ip: request.info?.remoteAddress,
         path: request.path, url: request.url?.href,
         body: request.payload, query: request.query, aiwafRoute: request.raw.req.aiwafRoute

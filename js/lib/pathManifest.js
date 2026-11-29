@@ -29,11 +29,34 @@ function computeContextHash(value) {
   return crypto.createHash('sha256').update(stableJson(value)).digest('hex');
 }
 
+const POLICY_ROUTE_FIELDS = [
+  'methods',
+  'implicit_methods',
+  'protections',
+  'injection_risks',
+  'inputs',
+  'inputs_complete',
+  'inputs_by_method',
+  'inputs_types_by_method',
+  'inputs_types_by_location',
+  'inputs_nested',
+  'inputs_lists_by_method'
+];
+
+function policyRouteData(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const out = {};
+  for (const field of POLICY_ROUTE_FIELDS) {
+    if (entry[field] !== undefined) out[field] = entry[field];
+  }
+  return out;
+}
+
 function computePolicyHash(manifest = {}) {
   const routes = Object.fromEntries(
     Object.entries((manifest && manifest.routes) || {})
       .sort(([left], [right]) => normalizePath(left).localeCompare(normalizePath(right)))
-      .map(([routePath, data]) => [normalizePath(routePath), data])
+      .map(([routePath, data]) => [normalizePath(routePath), policyRouteData(data)])
   );
   return computeContextHash({
     schema_version: (manifest && manifest.schema_version) || SCHEMA_VERSION,
@@ -975,6 +998,7 @@ function auditIntoManifest(manifest, source, options = {}) {
     try {
       sources = require('./inputSources').sourcesFromEnvironment(sourceRoot);
     } catch (error) {
+      if (error && error.configured) throw new AuditError(error.message || String(error));
       console.warn(`Declared, OpenAPI or recorded inputs skipped: ${error.message || error}`);
     }
   };
