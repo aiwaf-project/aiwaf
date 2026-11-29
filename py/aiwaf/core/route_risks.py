@@ -407,6 +407,8 @@ def audit_into_manifest(manifest: dict, source: Optional[str], *, source_root: O
     resolved_root = source_root or (str(source) if source else ".")
     try:
         sources = input_sources.sources_from_environment(resolved_root)
+    except input_sources.ConfiguredSourceError as error:
+        raise AuditError(str(error)) from error
     except (OSError, ValueError) as error:
         LOGGER.warning("Declared, OpenAPI or recorded inputs skipped: %s", error)
         sources = {}

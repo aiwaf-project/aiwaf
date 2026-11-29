@@ -509,3 +509,61 @@ def test_init_takes_an_annotated_body_alias_as_the_wire_key(monkeypatch, tmp_pat
     route = routes["/reports"]
     assert route["inputs"] == {"limit": "text"} and route["inputs_complete"] is True
     assert route["inputs_types_by_location"] == {"POST": {"query": {"limit": "int"}}}
+
+
+@pytest.mark.parametrize("framework", ["flask", "fastapi", "django"])
+def test_init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs_fail(monkeypatch, tmp_path, capsys, framework):
+    _drop_app_module()
+    monkeypatch.chdir(tmp_path)
+    if framework == "flask":
+        pytest.importorskip("flask")
+        (tmp_path / "app.py").write_text(
+            "from flask import Flask\napp = Flask(__name__)\n@app.get('/health/')\ndef health():\n    return 'ok'\n",
+            encoding="utf-8",
+        )
+        cli_args = ["--framework", "flask", "--app", "app:app"]
+    elif framework == "fastapi":
+        pytest.importorskip("fastapi")
+        (tmp_path / "app.py").write_text(
+            "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/health/')\ndef health():\n    return {'ok': True}\n",
+            encoding="utf-8",
+        )
+        cli_args = ["--framework", "fastapi", "--app", "app:app"]
+    else:
+        pytest.importorskip("django")
+        cli_args = ["--framework", "django"]
+
+    for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
+        monkeypatch.delenv(name, raising=False)
+
+    manifest_path = tmp_path / ".aiwaf" / "paths.json"
+    _handle_init([*cli_args, "--output", str(manifest_path)])
+    assert manifest_path.is_file()
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{bad json", encoding="utf-8")
+    empty_spec = tmp_path / "empty-spec.json"
+    empty_spec.write_text("{}", encoding="utf-8")
+    bad_jsonl = tmp_path / "bad.jsonl"
+    bad_jsonl.write_text("not json\n", encoding="utf-8")
+    previous = json.dumps({"schema_version": "1.0", "routes": {"/kept": {"methods": ["GET"]}}})
+
+    for env_var, value in (
+        ("AIWAF_OPENAPI_SPEC", str(tmp_path / "missing-spec.json")),
+        ("AIWAF_OPENAPI_SPEC", str(bad_json)),
+        ("AIWAF_OPENAPI_SPEC", str(empty_spec)),
+        ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json")),
+        ("AIWAF_INPUTS_FILE", str(bad_json)),
+        ("AIWAF_OBSERVED_INPUTS", str(tmp_path / "missing.jsonl")),
+        ("AIWAF_OBSERVED_INPUTS", str(bad_jsonl)),
+    ):
+        manifest_path.write_text(previous, encoding="utf-8")
+        for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(env_var, value)
+        with pytest.raises(SystemExit) as exit_info:
+            _handle_init([*cli_args, "--output", str(manifest_path)])
+        assert exit_info.value.code == 1
+        captured = capsys.readouterr().err
+        assert env_var in captured
+        assert manifest_path.read_text(encoding="utf-8") == previous

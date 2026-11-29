@@ -604,3 +604,31 @@ def test_sources_from_environment_resolves_relative_paths_against_root(tmp_path,
     found = sources_from_environment(str(tmp_path))
     assert set(found) == {"declarations", "openapi"}
     assert found["declarations"]["/a"]["inputs"] == {"page": "int"}
+
+
+def test_configured_policy_files_fail_clearly_when_missing_or_malformed(tmp_path, monkeypatch):
+    for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
+        monkeypatch.delenv(name, raising=False)
+    assert sources_from_environment(str(tmp_path)) == {}
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{bad json", encoding="utf-8")
+    empty_spec = tmp_path / "empty-spec.json"
+    empty_spec.write_text("{}", encoding="utf-8")
+    bad_jsonl = tmp_path / "bad.jsonl"
+    bad_jsonl.write_text("not json\n", encoding="utf-8")
+
+    for env_var, value in (
+        ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json")),
+        ("AIWAF_INPUTS_FILE", str(bad_json)),
+        ("AIWAF_OPENAPI_SPEC", str(tmp_path / "missing-spec.json")),
+        ("AIWAF_OPENAPI_SPEC", str(bad_json)),
+        ("AIWAF_OPENAPI_SPEC", str(empty_spec)),
+        ("AIWAF_OBSERVED_INPUTS", str(tmp_path / "missing.jsonl")),
+        ("AIWAF_OBSERVED_INPUTS", str(bad_jsonl)),
+    ):
+        for name in ("AIWAF_INPUTS_FILE", "AIWAF_OPENAPI_SPEC", "AIWAF_OBSERVED_INPUTS"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(env_var, value)
+        with pytest.raises(input_sources.ConfiguredSourceError, match=env_var):
+            sources_from_environment(str(tmp_path))

@@ -918,15 +918,25 @@ def load_spec(path: str) -> dict:
 WHOLE = "*"
 
 
-def load_observations(path: str) -> Dict[str, Dict[str, str]]:
+class ConfiguredSourceError(ValueError):
+    """Error raised when an explicitly configured policy input file cannot be loaded or parsed."""
+
+
+def load_observations(path: str, *, strict: bool = False) -> Dict[str, Dict[str, str]]:
     """Recorded reads (see input_recorder), by canonical route to {name: type}; * is a whole read."""
     found: Dict[str, Dict[str, str]] = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if strict and not line.strip():
+            continue
         try:
             item = json.loads(line)
         except ValueError:
+            if strict:
+                raise
             continue
         if not isinstance(item, dict) or not item.get("route") or not item.get("key"):
+            if strict:
+                raise ValueError(f"Malformed observation line in {path}: expected JSON object with route and key")
             continue
         route = found.setdefault(canonical(str(item["route"])), {})
         key = str(item["key"])
@@ -1269,6 +1279,15 @@ def _resolve_source_path(explicit: Optional[str], base: Path, *default_parts: st
     return from_root if from_root.exists() else candidate
 
 
+def _load_configured(label: str, target: Path, loader):
+    if not target.is_file():
+        raise ConfiguredSourceError(f"{label} could not be loaded: {target} does not exist")
+    try:
+        return loader(str(target))
+    except (OSError, ValueError) as error:
+        raise ConfiguredSourceError(f"{label} ({target}) could not be loaded: {error}") from error
+
+
 def sources_from_environment(root: str = ".") -> Dict[str, Any]:
     """The declaration file, OpenAPI spec and recorded inputs init should read, where present.
 
@@ -1284,21 +1303,35 @@ def sources_from_environment(root: str = ".") -> Dict[str, Any]:
     except OSError:
         pass
     sources: Dict[str, Any] = {}
-    declarations = _resolve_source_path(os.environ.get("AIWAF_INPUTS_FILE"), base, ".aiwaf", "inputs.json")
-    if declarations.is_file():
+    explicit_inputs = os.environ.get("AIWAF_INPUTS_FILE")
+    declarations = _resolve_source_path(explicit_inputs, base, ".aiwaf", "inputs.json")
+    if explicit_inputs:
+        sources["declarations"] = _load_configured("AIWAF_INPUTS_FILE", declarations, load_declarations)
+    elif declarations.is_file():
         sources["declarations"] = load_declarations(str(declarations))
     spec = os.environ.get("AIWAF_OPENAPI_SPEC")
     if spec:
-        sources["openapi"] = openapi_inputs(load_spec(str(_resolve_source_path(spec, base))))
-    observed = _resolve_source_path(os.environ.get("AIWAF_OBSERVED_INPUTS"), base, ".aiwaf", "observed_inputs.jsonl")
-    if observed.is_file():
+        sources["openapi"] = _load_configured(
+            "AIWAF_OPENAPI_SPEC",
+            _resolve_source_path(spec, base),
+            lambda file: openapi_inputs(load_spec(file)),
+        )
+    explicit_observed = os.environ.get("AIWAF_OBSERVED_INPUTS")
+    observed = _resolve_source_path(explicit_observed, base, ".aiwaf", "observed_inputs.jsonl")
+    if explicit_observed:
+        sources["observations"] = _load_configured(
+            "AIWAF_OBSERVED_INPUTS",
+            observed,
+            lambda file: load_observations(file, strict=True),
+        )
+    elif observed.is_file():
         sources["observations"] = load_observations(str(observed))
     return sources
 
 
 __all__ = [
-    "inputs", "declared_on", "class_fields", "finalize_without_code", "resolve_class", "django_inputs", "fastapi_inputs", "canonical",
-    "openapi_inputs", "load_spec", "load_observations", "load_declarations", "finalize", "describe",
-    "sources_from_environment", "WHOLE",
+    "ConfiguredSourceError", "inputs", "declared_on", "class_fields", "finalize_without_code", "resolve_class",
+    "django_inputs", "fastapi_inputs", "canonical", "openapi_inputs", "load_spec", "load_observations",
+    "load_declarations", "finalize", "describe", "sources_from_environment", "WHOLE",
 ]
 
