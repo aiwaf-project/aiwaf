@@ -547,6 +547,8 @@ public final class AiwafConsole {
         System.out.println("Routes: " + count);
         System.out.println("Context hash: " + manifest.getOrDefault("context_hash", ""));
         System.out.println("Policy hash: " + manifest.getOrDefault("policy_hash", ""));
+        String review = com.aiwaf.core.RouteRiskCore.describeReview(manifest);
+        if (!review.isEmpty()) System.out.println(review);
         if (routes instanceof Map<?, ?> listed) listed.forEach((route, value) -> {
             if (value instanceof Map<?, ?> data && data.get("inputs_unknown") instanceof List<?> unknown)
                 for (Object item : unknown) if (item instanceof Map<?, ?> gap) {

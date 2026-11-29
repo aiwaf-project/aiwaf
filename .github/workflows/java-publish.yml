@@ -60,6 +60,9 @@ jobs:
       - name: Test
         run: mvn -B test
 
+      - name: Verify packaged JAR in clean environment
+        run: python3 ../scripts/verify_release_artifacts.py --target java
+
       - name: Dependency vulnerability gate
         run: >
           mvn -B org.owasp:dependency-check-maven:12.2.2:check

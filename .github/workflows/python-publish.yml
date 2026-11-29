@@ -43,6 +43,9 @@ jobs:
           cd /tmp
           PYTHONPATH="$GITHUB_WORKSPACE" python -m unittest tests.core.test_sql_injection tests.django.test_sql_injection tests.flask.test_sql_injection tests.fast.test_sql_injection
 
+      - name: Verify packaged wheel in clean environment
+        run: python scripts/verify_release_artifacts.py --target python
+
       - name: Upload distributions
         uses: actions/upload-artifact@v6
         with:

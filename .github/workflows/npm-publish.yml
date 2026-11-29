@@ -47,6 +47,8 @@ jobs:
           npm run test:native
           npm run test:next-real
           npm run test:adonis-sails-real
+          npm run test:koa-hapi-nest-real
+          python3 ../scripts/verify_release_artifacts.py --target npm
 
       # Packages users install must have no known vulnerabilities. Optional install-time build
       # tools are left out: sqlite3's optional node-gyp compiles it only when no prebuilt binary

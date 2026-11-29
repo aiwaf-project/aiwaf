@@ -32,7 +32,8 @@
         "test:wasm-real": "node test/wasm-real.js",
         "test:native": "node test/native-pipeline-real.js && node test/native-frameworks-real.js",
         "test:next-real": "node test/next-app-router-real.js",
-        "test:adonis-sails-real": "node test/adonis-sails-real.js"
+        "test:adonis-sails-real": "node test/adonis-sails-real.js",
+        "test:koa-hapi-nest-real": "node test/koa-hapi-nest-real.js"
     },
     "allowScripts": {
         "sqlite3": true

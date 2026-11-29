@@ -616,4 +616,87 @@ public final class RouteRiskCore {
         return counts.unlinked() == 0 ? text
                 : text + " " + counts.unlinked() + " couldn't be tied to a route, so they get no route-specific checks.";
     }
+
+    private static String formatRouteList(List<String> items, int limit) {
+        if (items.size() <= limit) return String.join(", ", items);
+        return String.join(", ", items.subList(0, limit)) + " (+" + (items.size() - limit) + " more)";
+    }
+
+    /** Pre-strict-mode readiness summary across known names, open shapes/types, and routes needing declarations. */
+    @SuppressWarnings("unchecked")
+    public static String describeReview(Map<String, Object> manifest) {
+        Object rawRoutes = manifest == null ? null : manifest.get("routes");
+        if (!(rawRoutes instanceof Map<?, ?> map) || map.isEmpty()) return "";
+        List<Map.Entry<String, Map<?, ?>>> routes = new ArrayList<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() instanceof Map<?, ?> routeMap) {
+                routes.add(Map.entry(String.valueOf(entry.getKey()), routeMap));
+            }
+        }
+        if (routes.isEmpty()) return "";
+        routes.sort(Map.Entry.comparingByKey());
+        int knownNames = 0;
+        int strictReady = 0;
+        List<String> openTypeOrShape = new ArrayList<>();
+        List<String> openNamedOnly = new ArrayList<>();
+        List<String> needDeclaration = new ArrayList<>();
+        for (Map.Entry<String, Map<?, ?>> item : routes) {
+            String path = item.getKey();
+            Map<?, ?> entry = item.getValue();
+            boolean complete = Boolean.TRUE.equals(entry.get("inputs_complete"));
+            List<?> untyped = entry.get("inputs_untyped") instanceof List<?> list ? list : List.of();
+            List<?> unknown = entry.get("inputs_unknown") instanceof List<?> list ? list : List.of();
+            List<?> hints = entry.get("inputs_location_hints") instanceof List<?> list ? list : List.of();
+            List<?> reasons = entry.get("inputs_incomplete") instanceof List<?> list ? list : List.of();
+            boolean hasUnknown = !untyped.isEmpty() || !unknown.isEmpty() || !complete;
+            if (complete) knownNames++;
+            if (complete && !hasUnknown && hints.isEmpty()) strictReady++;
+            if (hasUnknown) {
+                Set<String> fields = new java.util.LinkedHashSet<>();
+                for (Object u : untyped) if (u != null) fields.add(String.valueOf(u));
+                if (fields.isEmpty()) {
+                    for (Object rawUnknown : unknown) {
+                        if (rawUnknown instanceof Map<?, ?> uMap && uMap.get("field") != null) {
+                            fields.add(String.valueOf(uMap.get("field")));
+                        }
+                    }
+                }
+                if (complete && !fields.isEmpty()) {
+                    String label = path + " (" + String.join(", ", fields) + ")";
+                    openTypeOrShape.add(label);
+                    openNamedOnly.add(label);
+                } else {
+                    openTypeOrShape.add(path);
+                }
+            }
+            if (!complete || !hints.isEmpty()) {
+                List<String> tags = new ArrayList<>();
+                for (Object rawReason : reasons) {
+                    if (rawReason instanceof Map<?, ?> rMap && rMap.get("code") != null) {
+                        String code = String.valueOf(rMap.get("code"));
+                        if (!tags.contains(code)) tags.add(code);
+                    }
+                }
+                for (Object rawHint : hints) {
+                    if (rawHint instanceof Map<?, ?> hMap && hMap.get("field") != null) {
+                        Object method = hMap.get("method");
+                        tags.add((method != null && !String.valueOf(method).isEmpty() ? method + "." : "")
+                                + hMap.get("field") + " location");
+                    }
+                }
+                needDeclaration.add(tags.isEmpty() ? path : path + " (" + String.join(", ", tags) + ")");
+            }
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add(String.format(Locale.ROOT,
+                "Strict-mode review: %d of %d routes have complete names and types; %d with known input names, %d with unknown types or nested shapes, %d need an explicit declaration",
+                strictReady, routes.size(), knownNames, openTypeOrShape.size(), needDeclaration.size()));
+        if (!openNamedOnly.isEmpty()) {
+            lines.add("Routes with known input names but unknown types or nested shapes: " + formatRouteList(openNamedOnly, 6));
+        }
+        if (!needDeclaration.isEmpty()) {
+            lines.add("Routes needing an explicit declaration before strict mode: " + formatRouteList(needDeclaration, 6));
+        }
+        return String.join(System.lineSeparator(), lines);
+    }
 }

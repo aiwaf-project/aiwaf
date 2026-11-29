@@ -281,6 +281,19 @@ def test_audit_into_manifest_saves_findings_and_survives_failures(tmp_path, capl
         assert audit_into_manifest({"routes": {}}, str(tmp_path / "empty")) is None
     assert "found no Python files" in caplog.text
 
+    from aiwaf.core.route_risks import describe_review
+
+    review = describe_review({
+        "routes": {
+            "/ready": {"inputs_complete": True, "inputs": {"q": "text"}},
+            "/raw": {"inputs_complete": True, "inputs": {"quantity": "text"}, "inputs_untyped": ["quantity"]},
+            "/open": {"inputs_complete": False, "inputs_incomplete": [{"code": "container_whole"}]},
+        }
+    })
+    assert "Strict-mode review: 1 of 3 routes have complete names and types; 2 with known input names, 2 with unknown types or nested shapes, 1 need an explicit declaration" in review
+    assert "Routes with known input names but unknown types or nested shapes: /raw (quantity)" in review
+    assert "Routes needing an explicit declaration before strict mode: /open (container_whole)" in review
+
 
 def test_audit_into_manifest_refuses_a_missing_or_failing_source(tmp_path, monkeypatch):
     from aiwaf.core import injection_analysis

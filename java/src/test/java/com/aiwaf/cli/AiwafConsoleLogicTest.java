@@ -436,6 +436,9 @@ class AiwafConsoleLogicTest {
         String stdout = out.toString();
         assertTrue(stdout.contains("/orders") && stdout.contains("POST") && stdout.contains("limit"), stdout);
         assertTrue(stdout.contains("\"locations\": {\"POST\": {\"query\": [\"limit\"]}}"), stdout);
+        assertTrue(stdout.contains("Strict-mode review: 0 of 1 routes have complete names and types; 1 with known input names, 1 with unknown types or nested shapes, 1 need an explicit declaration"), stdout);
+        assertTrue(stdout.contains("Routes with known input names but unknown types or nested shapes: /orders (limit)"), stdout);
+        assertTrue(stdout.contains("Routes needing an explicit declaration before strict mode: /orders (POST.limit location)"), stdout);
 
         // Once declared in .aiwaf/inputs.json, the advisory hint is suppressed and location type is resolved.
         java.nio.file.Files.createDirectories(directory.resolve(".aiwaf"));
@@ -453,6 +456,7 @@ class AiwafConsoleLogicTest {
         assertEquals(0, code);
         String afterStdout = afterOut.toString();
         assertTrue(!afterStdout.contains("Location hint:"), afterStdout);
+        assertTrue(afterStdout.contains("0 need an explicit declaration"), afterStdout);
         var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(manifest));
         assertEquals("int", json.at("/routes/~1orders/inputs_types_by_location/POST/query/limit").asText());
         assertTrue(json.at("/routes/~1orders/inputs_location_hints").isMissingNode());

@@ -103,5 +103,11 @@ jobs:
       - name: Check real AdonisJS and Sails enforcement and request values
         run: npm run test:adonis-sails-real --prefix js
 
+      - name: Check real Koa, Hapi, and NestJS enforcement and request values
+        run: npm run test:koa-hapi-nest-real --prefix js
+
+      - name: Verify clean-install release artifacts
+        run: python scripts/verify_release_artifacts.py --target all
+
       - name: Run monorepo test suite
         run: python aiwaf_test.py --coverage --no-rust-build

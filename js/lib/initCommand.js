@@ -115,12 +115,69 @@ async function engineProbe() {
   }
 }
 
+function formatRouteSummaryList(items, limit = 6) {
+  if (items.length <= limit) return items.join(', ');
+  return `${items.slice(0, limit).join(', ')} (+${items.length - limit} more)`;
+}
+
+/** Pre-strict-mode readiness summary across known names, open shapes/types, and routes needing declarations. */
+function describeReview(manifest) {
+  const routes = Object.entries((manifest && manifest.routes) || {})
+    .filter(([, entry]) => entry && typeof entry === 'object')
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (!routes.length) return '';
+  let knownNames = 0;
+  let strictReady = 0;
+  const openTypeOrShape = [];
+  const needDeclaration = [];
+  for (const [routePath, entry] of routes) {
+    const complete = entry.inputs_complete === true;
+    const untyped = Array.isArray(entry.inputs_untyped) ? entry.inputs_untyped : [];
+    const unknown = Array.isArray(entry.inputs_unknown) ? entry.inputs_unknown : [];
+    const hints = Array.isArray(entry.inputs_location_hints) ? entry.inputs_location_hints : [];
+    const incompleteReasons = Array.isArray(entry.inputs_incomplete) ? entry.inputs_incomplete : [];
+    const hasUnknownTypesOrShapes = untyped.length > 0 || unknown.length > 0 || !complete;
+    if (complete) knownNames += 1;
+    if (complete && !hasUnknownTypesOrShapes && !hints.length) strictReady += 1;
+    if (hasUnknownTypesOrShapes) {
+      const fields = untyped.length ? untyped : unknown.map(item => item && item.field).filter(Boolean);
+      const uniqueFields = [...new Set(fields)];
+      if (complete && uniqueFields.length) openTypeOrShape.push(`${routePath} (${uniqueFields.join(', ')})`);
+      else openTypeOrShape.push(routePath);
+    }
+    if (!complete || hints.length) {
+      const tags = [];
+      for (const reason of incompleteReasons) {
+        if (reason && reason.code && !tags.includes(reason.code)) tags.push(reason.code);
+      }
+      for (const hint of hints) {
+        if (hint && hint.field) tags.push(`${hint.method || ''}.${hint.field} location`.replace(/^\./, ''));
+      }
+      needDeclaration.push(tags.length ? `${routePath} (${tags.join(', ')})` : routePath);
+    }
+  }
+  const lines = [
+    `Strict-mode review: ${strictReady} of ${routes.length} routes have complete names and types; `
+    + `${knownNames} with known input names, ${openTypeOrShape.length} with unknown types or nested shapes, `
+    + `${needDeclaration.length} need an explicit declaration`
+  ];
+  const openNamedOnly = openTypeOrShape.filter(item => item.includes(' ('));
+  if (openNamedOnly.length) {
+    lines.push(`Routes with known input names but unknown types or nested shapes: ${formatRouteSummaryList(openNamedOnly)}`);
+  }
+  if (needDeclaration.length) {
+    lines.push(`Routes needing an explicit declaration before strict mode: ${formatRouteSummaryList(needDeclaration)}`);
+  }
+  return lines.join('\n');
+}
+
 function summary(manifest, output, extra = []) {
   const routes = Object.keys(manifest.routes || {});
   const api = routes.filter(name => {
     const entry = manifest.routes[name];
     return entry && (entry.response_type === 'json' || (entry.protections && entry.protections.api_rate_limit));
   }).length;
+  const review = describeReview(manifest);
   return [
     `Generated ${output}`,
     `Framework: ${manifest.framework}`,
@@ -128,7 +185,8 @@ function summary(manifest, output, extra = []) {
     `Routes: ${routes.length} (${api} API)`,
     `Context hash: ${manifest.context_hash}`,
     `Policy hash: ${manifest.policy_hash}`,
-    describeAudit(manifest)
+    describeAudit(manifest),
+    ...(review ? [review] : [])
   ].join('\n');
 }
 
@@ -247,4 +305,4 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
   }
 }
 
-module.exports = { runInit, runManifest, parseArgs, describeAudit, engineGaps, EmptyManifestError, INIT_HELP };
+module.exports = { runInit, runManifest, parseArgs, describeAudit, describeReview, engineGaps, EmptyManifestError, INIT_HELP };

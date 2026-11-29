@@ -221,7 +221,7 @@ def _handle_init(argv) -> None:
         raise SystemExit(1) from None
 
     from aiwaf.core.path_manifest import EmptyManifestError, write_found_manifest
-    from aiwaf.core.route_risks import describe_audit
+    from aiwaf.core.route_risks import describe_audit, describe_review
 
     where = args.app or args.settings or os.environ.get("DJANGO_SETTINGS_MODULE") or "the Django project"
     try:
@@ -236,6 +236,9 @@ def _handle_init(argv) -> None:
     print(f"Context hash: {manifest['context_hash']}")
     print(f"Policy hash: {manifest.get('policy_hash', '')}")
     print(describe_audit(manifest))
+    review_summary = describe_review(manifest)
+    if review_summary:
+        print(review_summary)
     from aiwaf.core.route_risks import engine_gaps
 
     gaps = engine_gaps(manifest)

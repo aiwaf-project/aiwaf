@@ -2,7 +2,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { runInit, runManifest, parseArgs, describeAudit, EmptyManifestError, INIT_HELP } = require('../lib/initCommand');
+const { runInit, runManifest, parseArgs, describeAudit, describeReview, EmptyManifestError, INIT_HELP } = require('../lib/initCommand');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'init');
 const CLI = path.join(__dirname, '..', 'bin', 'aiwaf.js');
@@ -547,6 +547,16 @@ describe('parseArgs and describeAudit', () => {
       injection_audit: { files_scanned: 3, routes_with_inputs: 2, routes_with_complete_inputs: 1, incomplete_input_reasons: { helper: 1, dynamic_key: 2 }, unlinked_findings: 4 }
     })).toBe('Injection checks: 1 routes from 3 files; inputs and types for 2 routes, complete for 1 (incomplete because of dynamic_key 2, helper 1) (4 findings couldn\'t be tied to a route)');
     expect(new EmptyManifestError('x', 'o.json').message).toMatch(/No routes found in x, so o\.json was not written/);
+    const review = describeReview({
+      routes: {
+        '/ready': { inputs_complete: true, inputs: { q: 'text' } },
+        '/raw': { inputs_complete: true, inputs: { quantity: 'text' }, inputs_untyped: ['quantity'], inputs_unknown: [{ field: 'quantity' }] },
+        '/open': { inputs_complete: false, inputs_incomplete: [{ code: 'container_whole' }] }
+      }
+    });
+    expect(review).toContain('Strict-mode review: 1 of 3 routes have complete names and types; 2 with known input names, 2 with unknown types or nested shapes, 1 need an explicit declaration');
+    expect(review).toContain('Routes with known input names but unknown types or nested shapes: /raw (quantity)');
+    expect(review).toContain('Routes needing an explicit declaration before strict mode: /open (container_whole)');
   });
 });
 

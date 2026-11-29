@@ -484,6 +484,72 @@ def engine_gaps(manifest: Mapping[str, Any], supports: Optional[Any] = None) -> 
     return [_ENGINE_FEATURES[feature] for feature in sorted(used) if not (supports and supports(feature))]
 
 
+def describe_review(manifest: Mapping[str, Any]) -> str:
+    """Summarize known names, unknown types/nested shapes, and routes needing explicit declarations."""
+    raw_routes = manifest.get("routes") if isinstance(manifest, Mapping) else None
+    if not isinstance(raw_routes, Mapping) or not raw_routes:
+        return ""
+    routes = sorted(
+        ((str(path), entry) for path, entry in raw_routes.items() if isinstance(entry, Mapping)),
+        key=lambda item: item[0],
+    )
+    if not routes:
+        return ""
+    known_names = 0
+    strict_ready = 0
+    open_type_or_shape: list[str] = []
+    need_declaration: list[str] = []
+    for route_path, entry in routes:
+        complete = entry.get("inputs_complete") is True
+        untyped = entry.get("inputs_untyped") if isinstance(entry.get("inputs_untyped"), list) else []
+        unknown = entry.get("inputs_unknown") if isinstance(entry.get("inputs_unknown"), list) else []
+        hints = entry.get("inputs_location_hints") if isinstance(entry.get("inputs_location_hints"), list) else []
+        incomplete_reasons = entry.get("inputs_incomplete") if isinstance(entry.get("inputs_incomplete"), list) else []
+        has_unknown = bool(untyped or unknown or not complete)
+        if complete:
+            known_names += 1
+        if complete and not has_unknown and not hints:
+            strict_ready += 1
+        if has_unknown:
+            fields = [str(item) for item in untyped] or [
+                str(item["field"]) for item in unknown if isinstance(item, Mapping) and item.get("field")
+            ]
+            unique_fields = list(dict.fromkeys(fields))
+            if complete and unique_fields:
+                open_type_or_shape.append(f"{route_path} ({', '.join(unique_fields)})")
+            else:
+                open_type_or_shape.append(route_path)
+        if not complete or hints:
+            tags: list[str] = []
+            for reason in incomplete_reasons:
+                if isinstance(reason, Mapping) and reason.get("code"):
+                    code = str(reason["code"])
+                    if code not in tags:
+                        tags.append(code)
+            for hint in hints:
+                if isinstance(hint, Mapping) and hint.get("field"):
+                    prefix = f"{hint['method']}." if hint.get("method") else ""
+                    tags.append(f"{prefix}{hint['field']} location")
+            need_declaration.append(f"{route_path} ({', '.join(tags)})" if tags else route_path)
+
+    def _fmt(items: list[str], limit: int = 6) -> str:
+        if len(items) <= limit:
+            return ", ".join(items)
+        return f"{', '.join(items[:limit])} (+{len(items) - limit} more)"
+
+    lines = [
+        f"Strict-mode review: {strict_ready} of {len(routes)} routes have complete names and types; "
+        f"{known_names} with known input names, {len(open_type_or_shape)} with unknown types or nested shapes, "
+        f"{len(need_declaration)} need an explicit declaration"
+    ]
+    open_named_only = [item for item in open_type_or_shape if " (" in item]
+    if open_named_only:
+        lines.append(f"Routes with known input names but unknown types or nested shapes: {_fmt(open_named_only)}")
+    if need_declaration:
+        lines.append(f"Routes needing an explicit declaration before strict mode: {_fmt(need_declaration)}")
+    return "\n".join(lines)
+
+
 def describe_audit(manifest: Mapping[str, Any]) -> str:
     """Describe a manifest's saved audit for init's summary."""
     audit = manifest.get("injection_audit")
