@@ -275,6 +275,10 @@ public final class AiwafConsole {
      * would replace one that works.
      */
     static int handleGenerateManifest(String[] args) {
+        return handleGenerateManifest(args, System.getenv());
+    }
+
+    static int handleGenerateManifest(String[] args, Map<String, String> env) {
         String outputOption = parseOption(args, "--output");
         String output = outputOption != null
                 ? outputOption
@@ -298,12 +302,12 @@ public final class AiwafConsole {
                         com.aiwaf.core.PathManifestCore.buildManifestFromSource("java-source", report.routes()));
                 if (!hasFlag(args, "--no-audit")) {
                     // The same parse found the routes and the injection findings.
-                    com.aiwaf.core.RouteRiskCore.applyReport(report, manifest, inputSources(List.of(), java.nio.file.Path.of(sourceRoot)));
+                    com.aiwaf.core.RouteRiskCore.applyReport(report, manifest, inputSources(List.of(), java.nio.file.Path.of(sourceRoot), env));
                 } else {
                     // The parse read the inputs; without its findings saved, they aren't a complete list.
                     com.aiwaf.core.JavaSourceAnalysisCore.Report inputsOnly = new com.aiwaf.core.JavaSourceAnalysisCore.Report(
                             report.filesScanned(), List.of(), report.errors(), report.routes(), 0, 0, report.inputs());
-                    com.aiwaf.core.RouteRiskCore.applyReport(inputsOnly, manifest, inputSources(List.of(), java.nio.file.Path.of(sourceRoot)));
+                    com.aiwaf.core.RouteRiskCore.applyReport(inputsOnly, manifest, inputSources(List.of(), java.nio.file.Path.of(sourceRoot), env));
                     manifest.remove("injection_audit");
                     @SuppressWarnings("unchecked")
                     Map<String, Object> routes = (Map<String, Object>) manifest.get("routes");
@@ -333,7 +337,7 @@ public final class AiwafConsole {
             }
             Map<String, Object> manifest = com.aiwaf.core.PathManifestCore.buildManifest("spring", routes);
             // The audit runs before anything is written, so a failed one leaves the old manifest.
-            String audit = auditInMemory(args, output, manifest, routes);
+            String audit = auditInMemory(args, output, manifest, routes, env);
             applyOverrides(args, manifest, output);
             manifest.put("policy_hash", com.aiwaf.core.PathManifestCore.computePolicyHash(manifest));
             writeFound(manifest, output, where);
@@ -409,14 +413,23 @@ public final class AiwafConsole {
      * What init combines with the source scan: .aiwaf/inputs.json, AIWAF_OPENAPI_SPEC and recorded
      * inputs, plus the framework's and @AiwafInputs declarations for the given live routes.
      */
-    static com.aiwaf.core.InputSourcesCore.Sources inputSources(java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes) {
-        return inputSources(routes, java.nio.file.Path.of("."));
+    static com.aiwaf.core.InputSourcesCore.Sources inputSources(java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes) throws IOException {
+        return inputSources(routes, java.nio.file.Path.of("."), System.getenv());
     }
 
-    static com.aiwaf.core.InputSourcesCore.Sources inputSources(java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes, java.nio.file.Path sourceRoot) {
+    static com.aiwaf.core.InputSourcesCore.Sources inputSources(java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes, java.nio.file.Path sourceRoot) throws IOException {
+        return inputSources(routes, sourceRoot, System.getenv());
+    }
+
+    static com.aiwaf.core.InputSourcesCore.Sources inputSources(
+            java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes,
+            java.nio.file.Path sourceRoot,
+            Map<String, String> env) throws IOException {
         com.aiwaf.core.InputSourcesCore.Sources base;
         try {
-            base = com.aiwaf.core.InputSourcesCore.sourcesFromEnvironment(sourceRoot == null ? java.nio.file.Path.of(".") : sourceRoot, System.getenv());
+            base = com.aiwaf.core.InputSourcesCore.sourcesFromEnvironment(sourceRoot == null ? java.nio.file.Path.of(".") : sourceRoot, env);
+        } catch (com.aiwaf.core.InputSourcesCore.ConfiguredSourceException ex) {
+            throw ex;
         } catch (IOException | RuntimeException ex) {
             System.err.println("Declared, OpenAPI or recorded inputs skipped: " + ex.getMessage());
             base = com.aiwaf.core.InputSourcesCore.Sources.none();
@@ -431,14 +444,20 @@ public final class AiwafConsole {
      * reaches no risky call. Throws when the source is missing or the scan fails, so init stops
      * without writing.
      */
-    @SuppressWarnings("unchecked")
     static String auditInMemory(String[] args, String output, Map<String, Object> manifest,
                                 java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes) throws IOException {
+        return auditInMemory(args, output, manifest, routes, System.getenv());
+    }
+
+    @SuppressWarnings("unchecked")
+    static String auditInMemory(String[] args, String output, Map<String, Object> manifest,
+                                java.util.Collection<com.aiwaf.core.PathManifestCore.RouteInfo> routes,
+                                Map<String, String> env) throws IOException {
         Map<String, Object> found = (Map<String, Object>) manifest.get("routes");
         String explicitSource = parseOption(args, "--audit-source");
         java.nio.file.Path sourceRoot = explicitSource != null ? java.nio.file.Path.of(explicitSource) : java.nio.file.Path.of(".");
         if (hasFlag(args, "--no-audit")) {
-            com.aiwaf.core.InputSourcesCore.finalizeWithoutCode(found, inputSources(routes, sourceRoot));
+            com.aiwaf.core.InputSourcesCore.finalizeWithoutCode(found, inputSources(routes, sourceRoot, env));
             return "Injection checks: not run (--no-audit)";
         }
         String source = explicitSource;
@@ -453,12 +472,12 @@ public final class AiwafConsole {
         com.aiwaf.core.JavaSourceAnalysisCore.Report report = com.aiwaf.core.JavaSourceAnalysisCore.analyze(root, false);
         if (report.filesScanned() == 0) {
             System.err.println("The injection audit found no Java files in " + source + ", so no route counts as audited.");
-            com.aiwaf.core.InputSourcesCore.finalizeWithoutCode(found, inputSources(routes, sourceRoot));
+            com.aiwaf.core.InputSourcesCore.finalizeWithoutCode(found, inputSources(routes, sourceRoot, env));
             return "Injection checks: not run (no Java files in " + source + ")";
         }
         report.errors().forEach(error -> System.err.println(error.get("file") + ": not analyzed: " + error.get("error")));
         return "Injection checks: " + com.aiwaf.core.RouteRiskCore.formatCounts(
-                com.aiwaf.core.RouteRiskCore.applyReport(report, manifest, inputSources(routes, sourceRoot)), output);
+                com.aiwaf.core.RouteRiskCore.applyReport(report, manifest, inputSources(routes, sourceRoot, env)), output);
     }
 
     /** Reports possible injection paths. Returns the exit status. */

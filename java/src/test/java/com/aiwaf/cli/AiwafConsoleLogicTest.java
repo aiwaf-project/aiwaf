@@ -332,4 +332,38 @@ class AiwafConsoleLogicTest {
         String text = java.nio.file.Files.readString(manifest);
         assertTrue(text.contains("unread_view") && text.contains("\"inputs_complete\" : false"), text);
     }
+
+    @Test
+    void init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs_fail(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        java.nio.file.Files.writeString(directory.resolve("App.java"), VULNERABLE);
+        java.nio.file.Path badJson = java.nio.file.Files.writeString(directory.resolve("bad.json"), "{bad json");
+        java.nio.file.Path badJsonl = java.nio.file.Files.writeString(directory.resolve("bad.jsonl"), "not json\n");
+        java.nio.file.Path manifest = directory.resolve("paths.json");
+        String previous = "{\"routes\": {\"/kept\": {\"methods\": [\"GET\"]}}}";
+
+        // Missing optional defaults still succeed.
+        int[] status = new int[1];
+        stderrOf(() -> status[0] = AiwafConsole.handleGenerateManifest(
+                new String[]{"init", "--source", directory.toString(), "--output", manifest.toString()}, java.util.Map.of()));
+        assertEquals(0, status[0]);
+
+        for (java.util.List<String> pair : java.util.List.of(
+                java.util.List.of("AIWAF_INPUTS_FILE", directory.resolve("missing.json").toString()),
+                java.util.List.of("AIWAF_INPUTS_FILE", badJson.toString()),
+                java.util.List.of("AIWAF_OPENAPI_SPEC", directory.resolve("missing-spec.json").toString()),
+                java.util.List.of("AIWAF_OPENAPI_SPEC", badJson.toString()),
+                java.util.List.of("AIWAF_OBSERVED_INPUTS", directory.resolve("missing.jsonl").toString()),
+                java.util.List.of("AIWAF_OBSERVED_INPUTS", badJsonl.toString())
+        )) {
+            java.nio.file.Files.writeString(manifest, previous);
+            String envVar = pair.get(0);
+            String value = pair.get(1);
+            String err = stderrOf(() -> status[0] = AiwafConsole.handleGenerateManifest(
+                    new String[]{"init", "--source", directory.toString(), "--output", manifest.toString()},
+                    java.util.Map.of(envVar, value)));
+            assertEquals(1, status[0], envVar + "=" + value);
+            assertTrue(err.contains(envVar), err);
+            assertEquals(previous, java.nio.file.Files.readString(manifest));
+        }
+    }
 }

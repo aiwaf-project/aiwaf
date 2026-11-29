@@ -55,6 +55,17 @@ public final class InputSourcesCore {
 
     private InputSourcesCore() {}
 
+    /** Error raised when an explicitly configured policy input file cannot be loaded or parsed. */
+    public static final class ConfiguredSourceException extends IOException {
+        public ConfiguredSourceException(String message) {
+            super(message);
+        }
+
+        public ConfiguredSourceException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     /** Every source init combines with what reading the code found. Empty maps where there's none. */
     public record Sources(Map<String, Map<String, Object>> framework, Map<String, Map<String, Object>> annotations,
                           Map<String, Map<String, Object>> declarations, Map<String, Map<String, Map<String, Object>>> openapi,
@@ -457,15 +468,25 @@ public final class InputSourcesCore {
 
     /** Recorded reads, by canonical route to {name: type}. */
     public static Map<String, Map<String, String>> loadObservations(Path file) throws IOException {
+        return loadObservations(file, false);
+    }
+
+    /** Recorded reads, throwing on malformed JSON lines when strict is true. */
+    public static Map<String, Map<String, String>> loadObservations(Path file, boolean strict) throws IOException {
         Map<String, Map<String, String>> found = new TreeMap<>();
         for (String line : Files.readAllLines(file)) {
+            if (line.isBlank()) continue;
             JsonNode item;
             try {
                 item = JSON.readTree(line);
-            } catch (IOException ignored) {
+            } catch (IOException ex) {
+                if (strict) throw ex;
                 continue;
             }
-            if (item == null || !item.isObject() || item.path("route").asText().isEmpty() || item.path("key").asText().isEmpty()) continue;
+            if (item == null || !item.isObject() || item.path("route").asText().isEmpty() || item.path("key").asText().isEmpty()) {
+                if (strict) throw new IOException("Malformed observation line in " + file + ": expected JSON object with route and key");
+                continue;
+            }
             Map<String, String> route = found.computeIfAbsent(canonical(item.get("route").asText()), key -> new LinkedHashMap<>());
             String key = item.get("key").asText();
             if (key.equals(WHOLE)) route.put(WHOLE, WHOLE);
@@ -482,6 +503,22 @@ public final class InputSourcesCore {
         return Files.exists(fromRoot) ? fromRoot : candidate;
     }
 
+    @FunctionalInterface
+    private interface SourceLoader<T> {
+        T load(Path path) throws IOException;
+    }
+
+    private static <T> T loadConfigured(String label, Path target, SourceLoader<T> loader) throws ConfiguredSourceException {
+        if (!Files.isRegularFile(target)) {
+            throw new ConfiguredSourceException(label + " could not be loaded: " + target + " does not exist");
+        }
+        try {
+            return loader.load(target);
+        } catch (IOException | RuntimeException ex) {
+            throw new ConfiguredSourceException(label + " (" + target + ") could not be loaded: " + ex.getMessage(), ex);
+        }
+    }
+
     /**
      * The declaration file, OpenAPI spec and recorded inputs init should read, where present:
      * AIWAF_INPUTS_FILE (default .aiwaf/inputs.json), AIWAF_OPENAPI_SPEC (no default) and
@@ -490,13 +527,21 @@ public final class InputSourcesCore {
     public static Sources sourcesFromEnvironment(Path root, Map<String, String> env) throws IOException {
         Path base = root == null ? Path.of(".") : root;
         if (Files.isRegularFile(base) && base.getParent() != null) base = base.getParent();
-        Path declarations = resolveSourcePath(env.get("AIWAF_INPUTS_FILE"), base, ".aiwaf/inputs.json");
-        Path observed = resolveSourcePath(env.get("AIWAF_OBSERVED_INPUTS"), base, ".aiwaf/observed_inputs.jsonl");
+        String explicitInputs = env.get("AIWAF_INPUTS_FILE");
+        Path declarations = resolveSourcePath(explicitInputs, base, ".aiwaf/inputs.json");
+        Map<String, Map<String, Object>> declarationMap = explicitInputs != null && !explicitInputs.isBlank()
+                ? loadConfigured("AIWAF_INPUTS_FILE", declarations, InputSourcesCore::loadDeclarations)
+                : (Files.isRegularFile(declarations) ? loadDeclarations(declarations) : Map.of());
         String spec = env.get("AIWAF_OPENAPI_SPEC");
-        return new Sources(Map.of(), Map.of(),
-                Files.isRegularFile(declarations) ? loadDeclarations(declarations) : Map.of(),
-                spec != null && !spec.isBlank() ? openapiInputs(loadSpec(resolveSourcePath(spec, base, ""))) : Map.of(),
-                Files.isRegularFile(observed) ? loadObservations(observed) : Map.of());
+        Map<String, Map<String, Map<String, Object>>> openapiMap = spec != null && !spec.isBlank()
+                ? loadConfigured("AIWAF_OPENAPI_SPEC", resolveSourcePath(spec, base, ""), file -> openapiInputs(loadSpec(file)))
+                : Map.of();
+        String explicitObserved = env.get("AIWAF_OBSERVED_INPUTS");
+        Path observed = resolveSourcePath(explicitObserved, base, ".aiwaf/observed_inputs.jsonl");
+        Map<String, Map<String, String>> observedMap = explicitObserved != null && !explicitObserved.isBlank()
+                ? loadConfigured("AIWAF_OBSERVED_INPUTS", observed, file -> loadObservations(file, true))
+                : (Files.isRegularFile(observed) ? loadObservations(observed) : Map.of());
+        return new Sources(Map.of(), Map.of(), declarationMap, openapiMap, observedMap);
     }
 
     /**

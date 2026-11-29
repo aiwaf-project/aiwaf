@@ -222,9 +222,20 @@ class InputSourcesCoreTest {
         assertFalse(sources.declarations().isEmpty());
         assertFalse(sources.observations().isEmpty());
         assertFalse(sources.openapi().isEmpty());
-        InputSourcesCore.Sources named = InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
-                "AIWAF_INPUTS_FILE", directory.resolve("none.json").toString(), "AIWAF_OBSERVED_INPUTS", directory.resolve("none").toString()));
-        assertTrue(named.declarations().isEmpty() && named.observations().isEmpty());
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_INPUTS_FILE", directory.resolve("none.json").toString())));
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_OBSERVED_INPUTS", directory.resolve("none").toString())));
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_OPENAPI_SPEC", directory.resolve("missing-spec.json").toString())));
+        Path badJson = Files.writeString(directory.resolve("bad.json"), "{bad json");
+        Path badJsonl = Files.writeString(directory.resolve("bad.jsonl"), "not json\n");
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_INPUTS_FILE", badJson.toString())));
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_OPENAPI_SPEC", badJson.toString())));
+        assertThrows(InputSourcesCore.ConfiguredSourceException.class, () -> InputSourcesCore.sourcesFromEnvironment(directory, Map.of(
+                "AIWAF_OBSERVED_INPUTS", badJsonl.toString())));
     }
 
     private static Map<String, Object> route(Object... pairs) {
