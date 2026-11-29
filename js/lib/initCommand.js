@@ -127,6 +127,7 @@ function summary(manifest, output, extra = []) {
     ...extra,
     `Routes: ${routes.length} (${api} API)`,
     `Context hash: ${manifest.context_hash}`,
+    `Policy hash: ${manifest.policy_hash}`,
     describeAudit(manifest)
   ].join('\n');
 }
@@ -224,7 +225,7 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
       for (const warning of discovered.warnings) io.err(warning);
     } else {
       const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs });
-      manifest = pathManifest.buildFrameworkManifest(options.framework || loaded.framework, loaded.app, { auditSource });
+      manifest = pathManifest.buildFrameworkManifest(options.framework || loaded.framework, loaded.app, { auditSource, handlerSource: options.source });
       where = path.relative(process.cwd(), loaded.file) || loaded.file;
     }
     writeFound(manifest, options.output, where);
@@ -233,6 +234,8 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
       ok: true,
       output: options.output,
       framework: manifest.framework,
+      context_hash: manifest.context_hash,
+      policy_hash: manifest.policy_hash,
       routes: Object.keys(manifest.routes || {}).length,
       injection_check_routes: Object.values(manifest.routes || {}).filter(entry => entry && entry.injection_risks).length,
       unlinked_findings: audit ? audit.unlinked_findings : null

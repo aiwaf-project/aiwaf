@@ -88,5 +88,6 @@ public final class ManifestOverridesCore {
         @SuppressWarnings("unchecked") Map<String,Object> target = (Map<String,Object>) routes;
         pending.forEach(target::put);
         manifest.put("schema_overrides", file.toAbsolutePath().normalize().toString());
+        manifest.put("policy_hash", PathManifestCore.computePolicyHash(manifest));
     }
 }

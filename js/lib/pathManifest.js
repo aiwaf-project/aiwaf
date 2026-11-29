@@ -18,15 +18,28 @@ const MIDDLEWARE_NAMES = new Set([
 ]);
 
 function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (Array.isArray(value)) return `[${value.map(item => (item === undefined ? 'null' : stableJson(item))).join(',')}]`;
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
   }
   return JSON.stringify(value);
 }
 
 function computeContextHash(value) {
   return crypto.createHash('sha256').update(stableJson(value)).digest('hex');
+}
+
+function computePolicyHash(manifest = {}) {
+  const routes = Object.fromEntries(
+    Object.entries((manifest && manifest.routes) || {})
+      .sort(([left], [right]) => normalizePath(left).localeCompare(normalizePath(right)))
+      .map(([routePath, data]) => [normalizePath(routePath), data])
+  );
+  return computeContextHash({
+    schema_version: (manifest && manifest.schema_version) || SCHEMA_VERSION,
+    framework: (manifest && manifest.framework) || '',
+    routes
+  });
 }
 
 function nowUtcIso() {
@@ -271,13 +284,15 @@ function buildManifest({ framework, routes, appContext = {} }) {
       .map(([routePath, data]) => [normalizePath(routePath), { ...data }])
   );
   const context = { framework, routes: normalizedRoutes, app_context: { ...appContext } };
-  return {
+  const manifest = {
     schema_version: SCHEMA_VERSION,
     framework,
     context_hash: computeContextHash(context),
     generated_at: nowUtcIso(),
     routes: normalizedRoutes
   };
+  manifest.policy_hash = computePolicyHash(manifest);
+  return manifest;
 }
 
 // Writes the manifest atomically: to a temporary file beside it, then renaming it over the old
@@ -408,6 +423,10 @@ function addRoute(routes, routeInfo) {
   if (!routeInfo || !routeInfo.routePath) return;
   const [normalized, entry] = routeEntryFor(routeInfo);
   if (routeInfo.preserveMethods) entry.methods = [...new Set(routeInfo.methods)].sort();
+  const implicitMethods = Array.from(new Set(
+    (routeInfo.implicitMethods || []).map(method => String(method).toUpperCase()).filter(Boolean)
+  )).sort();
+  if (implicitMethods.length) entry.implicit_methods = implicitMethods;
   if (routeInfo.sourceFile) entry.source_file = path.resolve(routeInfo.sourceFile);
   const declared = require('./inputSources').declaredOn(routeInfo.handlers || [], routeInfo.handler);
   if (declared) entry.input_declaration = declared;
@@ -468,11 +487,21 @@ function addRoute(routes, routeInfo) {
     const views = [...new Set([...(routes[normalized].views || [routes[normalized].view]), entry.view].filter(Boolean))].sort();
     // Taken before the entry replaces the route, so an earlier method's locations stay.
     const earlierLocations = routes[normalized].declared_locations;
+    const explicitMethods = new Set([
+      ...(routes[normalized].methods || []).filter(method => !(routes[normalized].implicit_methods || []).includes(method)),
+      ...(entry.methods || []).filter(method => !(entry.implicit_methods || []).includes(method))
+    ]);
+    const mergedImplicit = Array.from(new Set([
+      ...(routes[normalized].implicit_methods || []),
+      ...(entry.implicit_methods || [])
+    ])).filter(method => !explicitMethods.has(method)).sort();
     routes[normalized] = {
       ...routes[normalized],
       ...entry,
       methods: mergedMethods
     };
+    if (mergedImplicit.length) routes[normalized].implicit_methods = mergedImplicit;
+    else delete routes[normalized].implicit_methods;
     if (views.length > 1) routes[normalized].views = views;
     if (combined) routes[normalized].declared_inputs = combined;
     if (Object.keys(declaredMethods).length) routes[normalized].declared_methods = declaredMethods;
@@ -705,6 +734,7 @@ function normalizeRouteList(routesInput = []) {
       handlerMethods: route.handlerMethods || handlerMethodsOf(route),
       sourceFile: route.sourceFile,
       preserveMethods: route.preserveMethods,
+      implicitMethods: [].concat(route.implicitMethods || route.implicit_methods || []).map(method => String(method).toUpperCase()).filter(Boolean),
       inputGap: route.inputGap,
       schemaUnreadable: Boolean(route.schemaUnreadable)
     }))
@@ -938,11 +968,12 @@ class AuditError extends Error {
 // audit (no source, or a scan that read no files) the framework's and declared inputs are still
 // saved, but not as complete. Throws AuditError when the source is missing or the scan fails, so
 // init stops without replacing a good manifest.
-function auditIntoManifest(manifest, source) {
+function auditIntoManifest(manifest, source, options = {}) {
+  const sourceRoot = options.sourceRoot || source || '.';
   let sources = {};
   const loadSources = () => {
     try {
-      sources = require('./inputSources').sourcesFromEnvironment();
+      sources = require('./inputSources').sourcesFromEnvironment(sourceRoot);
     } catch (error) {
       console.warn(`Declared, OpenAPI or recorded inputs skipped: ${error.message || error}`);
     }
@@ -992,6 +1023,9 @@ function auditIntoManifest(manifest, source) {
         delete entry._flat;
         delete entry.handler_methods;
       }
+    }
+    if (manifest && typeof manifest === 'object' && manifest.routes) {
+      manifest.policy_hash = computePolicyHash(manifest);
     }
   }
 }
@@ -1098,7 +1132,7 @@ function buildFrameworkManifest(framework, app, options = {}) {
     routes: extractor(),
     appContext: options.appContext || {}
   });
-  auditIntoManifest(manifest, options.auditSource);
+  auditIntoManifest(manifest, options.auditSource, { sourceRoot: handlerSource });
   return manifest;
 }
 
@@ -1108,6 +1142,7 @@ module.exports = {
   auditIntoManifest,
   SCHEMA_VERSION,
   computeContextHash,
+  computePolicyHash,
   classifyRoute,
   buildRouteEntry,
   buildManifest,

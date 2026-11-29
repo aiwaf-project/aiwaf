@@ -125,4 +125,30 @@ class PathManifestCoreTest {
             org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of("paths.json"), files.map(path -> path.getFileName().toString()).toList());
         }
     }
+
+    @Test
+    void policyHashChangesAfterSchemasAndOverridesWhileContextHashStaysDiscoveryBased() throws Exception {
+        List<PathManifestCore.RouteInfo> routes = PathManifestCore.discoverControllerRoutes(AccountController.class);
+        Map<String, Object> first = PathManifestCore.buildManifest("spring", routes);
+        Map<String, Object> second = PathManifestCore.buildManifest("spring", routes);
+
+        assertEquals(first.get("context_hash"), second.get("context_hash"));
+        assertEquals(first.get("policy_hash"), second.get("policy_hash"));
+
+        Path overrides = tempDir.resolve("overrides.json");
+        Files.writeString(overrides, """
+                {
+                  "routes": {
+                    "/api/accounts/{uuid}": {
+                      "inputs": { "page": "int" },
+                      "inputs_complete": true
+                    }
+                  }
+                }
+                """);
+        ManifestOverridesCore.apply(second, overrides, true);
+
+        assertEquals(first.get("context_hash"), second.get("context_hash"));
+        org.junit.jupiter.api.Assertions.assertNotEquals(first.get("policy_hash"), second.get("policy_hash"));
+    }
 }

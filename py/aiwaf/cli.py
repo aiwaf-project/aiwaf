@@ -234,6 +234,7 @@ def _handle_init(argv) -> None:
     print(f"Framework: {manifest['framework']}")
     print(f"Routes: {len(manifest.get('routes', {}))}")
     print(f"Context hash: {manifest['context_hash']}")
+    print(f"Policy hash: {manifest.get('policy_hash', '')}")
     print(describe_audit(manifest))
     from aiwaf.core.route_risks import engine_gaps
 

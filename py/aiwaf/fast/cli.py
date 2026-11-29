@@ -50,6 +50,7 @@ def _init(argv) -> None:
     print(f"Framework: {manifest['framework']}")
     print(f"Routes: {len(manifest.get('routes', {}))}")
     print(f"Context hash: {manifest['context_hash']}")
+    print(f"Policy hash: {manifest.get('policy_hash', '')}")
 
 
 def _migrate_blocklist(argv) -> None:

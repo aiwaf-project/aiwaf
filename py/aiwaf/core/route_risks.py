@@ -15,7 +15,7 @@ import os
 import re
 from typing import Any, Iterable, Mapping, Optional
 
-from .path_manifest import DEFAULT_MANIFEST_PATH, load_manifest, now_utc_iso, write_manifest
+from .path_manifest import DEFAULT_MANIFEST_PATH, compute_policy_hash, load_manifest, now_utc_iso, write_manifest
 from .input_schema import merge_into
 from . import input_sources
 from .sql_injection import Finding, _as_bytes, rust
@@ -441,6 +441,8 @@ def audit_into_manifest(manifest: dict, source: Optional[str]) -> Optional[dict[
                 data.pop("input_declaration", None)
                 data.pop("declared_types", None)
                 data.pop("declared_locations", None)
+        if isinstance(manifest, dict) and isinstance(manifest.get("routes"), Mapping):
+            manifest["policy_hash"] = compute_policy_hash(manifest)
 
 
 # What each newer manifest entry needs from the engine, by the engine's feature name.
@@ -504,6 +506,7 @@ def update_manifest(report: Mapping[str, Any], manifest_path: str) -> dict[str, 
     if manifest is None:
         raise FileNotFoundError(f"Manifest not found or unreadable: {manifest_path}. Generate it first with init.")
     counts = apply_report(report, manifest)
+    manifest["policy_hash"] = compute_policy_hash(manifest)
     write_manifest(manifest, manifest_path)
     return counts
 

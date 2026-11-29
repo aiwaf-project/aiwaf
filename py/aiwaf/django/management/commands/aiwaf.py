@@ -32,3 +32,4 @@ class Command(BaseCommand):
         self.stdout.write(f"Framework: {manifest['framework']}")
         self.stdout.write(f"Routes: {len(manifest.get('routes', {}))}")
         self.stdout.write(f"Context hash: {manifest['context_hash']}")
+        self.stdout.write(f"Policy hash: {manifest.get('policy_hash', '')}")

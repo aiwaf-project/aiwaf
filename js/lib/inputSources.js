@@ -101,6 +101,7 @@ function openapiKind(schema) {
 }
 
 const reason = (code, detail) => ({ code, detail });
+const OPENAPI_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
 /** Each operation's query and body inputs in an OpenAPI 3 spec, by canonical path and method. */
 function openapiInputs(spec) {
@@ -142,7 +143,7 @@ function openapiInputs(spec) {
     const item = resolve(rawItem) || {};
     const common = item.parameters || [];
     for (const [method, operation] of Object.entries(item)) {
-      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase()) || !operation || typeof operation !== 'object') continue;
+      if (!OPENAPI_METHODS.has(method.toUpperCase()) || !operation || typeof operation !== 'object') continue;
       const found = {};
       const reasons = [];
       for (const rawParameter of [...common, ...(operation.parameters || [])]) {
@@ -159,6 +160,9 @@ function openapiInputs(spec) {
         }
         found[String(parameter.name)] = openapiKind(schema);
       }
+      // Keep the query-only contract non-enumerably so implicit HEAD can inherit GET's query inputs
+      // without changing the shape of parsed OpenAPI entries.
+      const query = { inputs: { ...found }, complete: reasons.length === 0, reasons: [...reasons] };
       const body = resolve(operation.requestBody);
       for (const [media, content] of Object.entries((body && body.content) || {})) {
         const type = media.split(';')[0].trim();
@@ -170,7 +174,9 @@ function openapiInputs(spec) {
       }
       const key = canonical(route);
       result[key] = result[key] || {};
-      result[key][method.toUpperCase()] = { inputs: found, complete: reasons.length === 0, reasons };
+      const entry = { inputs: found, complete: reasons.length === 0, reasons };
+      Object.defineProperty(entry, 'query', { value: query, enumerable: false });
+      result[key][method.toUpperCase()] = entry;
     }
   }
   return result;
@@ -312,19 +318,35 @@ function finalize(routes, sources = {}) {
       counts.declared += 1;
     }
     const operations = (sources.openapi || {})[key];
+    const implicit = new Set((data.implicit_methods || []).map(method => String(method).toUpperCase()));
     // Each method's OpenAPI types, which weaken that method's code types like any other reading.
     const openapiTypes = {};
     if (operations) {
-      const methods = data.methods && data.methods.length ? data.methods : Object.keys(operations);
-      const listed = methods.filter(method => operations[method]).map(method => operations[method]);
-      for (const method of methods.filter(item => operations[item])) {
-        for (const [name, kind] of Object.entries(operations[method].inputs)) {
+      const methods = (data.methods && data.methods.length ? data.methods : Object.keys(operations))
+        .map(method => String(method).toUpperCase());
+      const resolved = [];
+      let matchedAny = false;
+      for (const method of methods) {
+        let operation = operations[method];
+        if (operation) {
+          matchedAny = true;
+        } else if (method === 'HEAD' && implicit.has('HEAD') && operations.GET) {
+          operation = operations.GET.query || operations.GET;
+          matchedAny = true;
+        } else if (method === 'OPTIONS' && implicit.has('OPTIONS')) {
+          // Framework-generated OPTIONS accepts no query or body contract of its own.
+          resolved.push({ complete: true });
+          continue;
+        }
+        if (!operation) continue;
+        resolved.push(operation);
+        for (const [name, kind] of Object.entries(operation.inputs || {})) {
           merge(found, name, kind);
           merge((openapiTypes[method] = openapiTypes[method] || {}), name, kind);
           claims[method] = new Set([...(claims[method] || []), name]);
         }
       }
-      if (listed.length && listed.length === methods.length && listed.every(operation => operation.complete)) authoritative = true;
+      if (matchedAny && resolved.length === methods.length && resolved.every(operation => operation.complete)) authoritative = true;
       read = true;
       counts.openapi += 1;
     }
@@ -390,6 +412,14 @@ function finalize(routes, sources = {}) {
         (ownTypes[method] = ownTypes[method] || {})[name] = kind;
       }
     }
+    for (const [method, types] of Object.entries(openapiTypes)) {
+      for (const [name, kind] of Object.entries(types)) {
+        if (!codeOnly(name) || (declaredTypes[method] && name in declaredTypes[method])) continue;
+        if (codeTypes[method] && name in codeTypes[method]) continue;
+        if (kind === 'text' || found[name] === kind) continue;
+        (ownTypes[method] = ownTypes[method] || {})[name] = kind;
+      }
+    }
     if (Object.keys(ownTypes).length) data.inputs_types_by_method = ownTypes;
     else delete data.inputs_types_by_method;
     // A location's type for a name, where it isn't what the method checks otherwise (a query
@@ -449,17 +479,28 @@ function byMethod(found, methods, claims, shared) {
   return Object.values(result).some(names => names.length < Object.keys(found).length) ? result : null;
 }
 
+function resolveSourcePath(explicit, root, defaultParts) {
+  if (!explicit) return path.join(root, ...defaultParts);
+  if (path.isAbsolute(explicit) || fs.existsSync(explicit)) return explicit;
+  const fromRoot = path.join(root, explicit);
+  return fs.existsSync(fromRoot) ? fromRoot : explicit;
+}
+
 /**
  * The declaration file, OpenAPI spec and recorded inputs init should read, where present:
  * AIWAF_INPUTS_FILE (default .aiwaf/inputs.json), AIWAF_OPENAPI_SPEC (no default) and
  * AIWAF_OBSERVED_INPUTS (default .aiwaf/observed_inputs.jsonl, which the recorder writes).
  */
 function sourcesFromEnvironment(root = '.', env = process.env) {
+  let base = root || '.';
+  try {
+    if (fs.existsSync(base) && fs.statSync(base).isFile()) base = path.dirname(base);
+  } catch (_) { /* keep base as given */ }
   const sources = {};
-  const declarations = env.AIWAF_INPUTS_FILE || path.join(root, '.aiwaf', 'inputs.json');
+  const declarations = resolveSourcePath(env.AIWAF_INPUTS_FILE, base, ['.aiwaf', 'inputs.json']);
   if (fs.existsSync(declarations)) sources.declarations = loadDeclarations(declarations);
-  if (env.AIWAF_OPENAPI_SPEC) sources.openapi = openapiInputs(loadSpec(env.AIWAF_OPENAPI_SPEC));
-  const observed = env.AIWAF_OBSERVED_INPUTS || path.join(root, '.aiwaf', 'observed_inputs.jsonl');
+  if (env.AIWAF_OPENAPI_SPEC) sources.openapi = openapiInputs(loadSpec(resolveSourcePath(env.AIWAF_OPENAPI_SPEC, base, [])));
+  const observed = resolveSourcePath(env.AIWAF_OBSERVED_INPUTS, base, ['.aiwaf', 'observed_inputs.jsonl']);
   if (fs.existsSync(observed)) sources.observations = loadObservations(observed);
   return sources;
 }

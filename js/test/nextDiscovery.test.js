@@ -33,6 +33,7 @@ test('App Router discovers named HTTP exports and excludes layout/private files 
   const { routes } = await init(['--framework', 'next']);
   expect(Object.keys(routes).sort()).toEqual(['/api/items', '/products/:id']);
   expect(routes['/api/items'].methods).toEqual(['GET','HEAD','OPTIONS','POST']);
+  expect(routes['/api/items'].implicit_methods).toEqual(['HEAD','OPTIONS']);
   expect(routes['/api/items'].inputs_complete).toBe(false);
   expect(routes['/api/items'].inputs_incomplete).toEqual(expect.arrayContaining([expect.objectContaining({code:'fetch_request'})]));
 });
@@ -44,4 +45,150 @@ test.each(['pages', 'app'])('%s build output supplies paths without pretending t
   expect(Object.keys(manifest.routes).sort()).toEqual(['/about', '/api/items']);
   expect(manifest.routes['/api/items'].inputs_complete).not.toBe(true);
   expect(manifest.discovery_warnings).toEqual([expect.stringContaining('HTTP methods and inputs need source')]);
+});
+
+test('init loads .aiwaf/inputs.json relative to --source and computes distinct policy_hash', async () => {
+  save('package.json', JSON.stringify({ dependencies: { next: '*' } }));
+  save('app/api/items/route.ts', 'export async function GET(request) { return Response.json({ ok: true }); }\n');
+
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-next-outside-'));
+  const previousCwd = process.cwd();
+  try {
+    const captureInit = async (cwd, args) => {
+      const out = [], err = [];
+      const output = path.join(outside, `paths-${Math.random().toString(36).slice(2)}.json`);
+      process.chdir(cwd);
+      const status = await runInit([...args, '--output', output], { out: msg => out.push(msg), err: msg => err.push(msg) });
+      expect([status, err]).toEqual([0, []]);
+      return { manifest: JSON.parse(fs.readFileSync(output, 'utf8')), text: out.join('\n') };
+    };
+
+    const withoutInputs = await captureInit(outside, ['--source', root]);
+    expect(withoutInputs.manifest.routes['/api/items'].inputs_complete).toBe(false);
+    expect(withoutInputs.manifest.context_hash).toBeTruthy();
+    expect(withoutInputs.manifest.policy_hash).toBeTruthy();
+    expect(withoutInputs.text).toContain(`Context hash: ${withoutInputs.manifest.context_hash}`);
+    expect(withoutInputs.text).toContain(`Policy hash: ${withoutInputs.manifest.policy_hash}`);
+
+    save('.aiwaf/inputs.json', JSON.stringify({ '/api/items': { inputs: { page: 'int' }, complete: true } }));
+    const fromInside = await captureInit(root, ['--source', '.']);
+    const fromOutside = await captureInit(outside, ['--source', root]);
+
+    expect(fromInside.manifest.routes['/api/items']).toMatchObject({ inputs: { page: 'int' }, inputs_complete: true });
+    expect(fromOutside.manifest.routes['/api/items']).toMatchObject({ inputs: { page: 'int' }, inputs_complete: true });
+    expect(fromOutside.manifest.context_hash).toBe(fromInside.manifest.context_hash);
+    expect(fromOutside.manifest.policy_hash).toBe(fromInside.manifest.policy_hash);
+    expect(fromOutside.manifest.context_hash).toBe(withoutInputs.manifest.context_hash);
+    expect(fromOutside.manifest.policy_hash).not.toBe(withoutInputs.manifest.policy_hash);
+
+    const noAuditOutside = await captureInit(outside, ['--source', root, '--no-audit']);
+    expect(noAuditOutside.manifest.routes['/api/items'].inputs).toEqual({ page: 'int' });
+    expect(noAuditOutside.manifest.policy_hash).not.toBe(withoutInputs.manifest.policy_hash);
+  } finally {
+    process.chdir(previousCwd);
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('App Router OpenAPI merging handles implicit and explicit HEAD and OPTIONS', async () => {
+  save('package.json', JSON.stringify({ dependencies: { next: '*' } }));
+  save('app/api/implicit/route.ts', [
+    'export async function GET(request) { return Response.json({ ok: true }); }',
+    'export async function POST(request) { return Response.json({ ok: true }); }'
+  ].join('\n'));
+  save('app/api/explicit/route.ts', [
+    'export async function GET(request) { return Response.json({ ok: true }); }',
+    'export async function HEAD(request) { return new Response(null, { status: 200 }); }',
+    'export async function OPTIONS(request) { return new Response(null, { status: 204 }); }'
+  ].join('\n'));
+  save('app/api/explicit-head/route.ts', [
+    'export async function GET(request) { return Response.json({ ok: true }); }',
+    'export async function HEAD(request) { return new Response(null, { status: 200 }); }'
+  ].join('\n'));
+  save('app/api/explicit-options/route.ts', [
+    'export async function GET(request) { return Response.json({ ok: true }); }',
+    'export async function OPTIONS(request) { return new Response(null, { status: 204 }); }'
+  ].join('\n'));
+
+  const specPath = path.join(root, 'openapi.json');
+  const runWithSpec = async spec => {
+    fs.writeFileSync(specPath, JSON.stringify(spec));
+    const prev = process.env.AIWAF_OPENAPI_SPEC;
+    process.env.AIWAF_OPENAPI_SPEC = specPath;
+    try {
+      return await init();
+    } finally {
+      if (prev === undefined) delete process.env.AIWAF_OPENAPI_SPEC;
+      else process.env.AIWAF_OPENAPI_SPEC = prev;
+    }
+  };
+
+  // Spec omits HEAD and OPTIONS everywhere:
+  // - /api/implicit completes because HEAD inherits GET's query and OPTIONS is framework-generated
+  // - /api/explicit, /api/explicit-head, /api/explicit-options stay incomplete because explicit handlers need own contracts
+  const partial = await runWithSpec({
+    paths: {
+      '/api/implicit': {
+        get: { parameters: [{ name: 'page', in: 'query', schema: { type: 'integer' } }] },
+        post: { requestBody: { content: { 'application/json': { schema: {
+          type: 'object', additionalProperties: false, properties: { page: { type: 'string' }, title: { type: 'string' } }
+        } } } } }
+      },
+      '/api/explicit': { get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] } },
+      '/api/explicit-head': { get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] } },
+      '/api/explicit-options': { get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] } }
+    }
+  });
+
+  expect(partial.routes['/api/implicit'].implicit_methods).toEqual(['HEAD', 'OPTIONS']);
+  expect(partial.routes['/api/implicit'].inputs_complete).toBe(true);
+  expect(partial.routes['/api/implicit'].inputs).toEqual({ page: 'text', title: 'text' });
+  expect(partial.routes['/api/implicit'].inputs_by_method).toEqual({
+    GET: ['page'],
+    HEAD: ['page'],
+    OPTIONS: [],
+    POST: ['page', 'title']
+  });
+  expect(partial.routes['/api/implicit'].inputs_types_by_method).toEqual({
+    GET: { page: 'int' },
+    HEAD: { page: 'int' }
+  });
+  expect(partial.routes['/api/explicit'].implicit_methods).toBeUndefined();
+  expect(partial.routes['/api/explicit'].inputs_complete).toBe(false);
+  expect(partial.routes['/api/explicit-head'].implicit_methods).toEqual(['OPTIONS']);
+  expect(partial.routes['/api/explicit-head'].inputs_complete).toBe(false);
+  expect(partial.routes['/api/explicit-options'].implicit_methods).toEqual(['HEAD']);
+  expect(partial.routes['/api/explicit-options'].inputs_complete).toBe(false);
+
+  // Spec supplies explicit HEAD and OPTIONS contracts:
+  const complete = await runWithSpec({
+    paths: {
+      '/api/implicit': {
+        get: { parameters: [{ name: 'page', in: 'query', schema: { type: 'integer' } }] },
+        post: { requestBody: { content: { 'application/json': { schema: {
+          type: 'object', additionalProperties: false, properties: { title: { type: 'string' } }
+        } } } } }
+      },
+      '/api/explicit': {
+        get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] },
+        head: { parameters: [{ name: 'probe', in: 'query', schema: { type: 'boolean' } }] },
+        options: { parameters: [{ name: 'origin', in: 'query', schema: { type: 'string' } }] }
+      },
+      '/api/explicit-head': {
+        get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] },
+        head: { parameters: [{ name: 'probe', in: 'query', schema: { type: 'boolean' } }] }
+      },
+      '/api/explicit-options': {
+        get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] },
+        options: { parameters: [{ name: 'origin', in: 'query', schema: { type: 'string' } }] }
+      }
+    }
+  });
+
+  expect(complete.routes['/api/explicit'].inputs_complete).toBe(true);
+  expect(complete.routes['/api/explicit'].inputs_by_method).toEqual({ GET: ['q'], HEAD: ['probe'], OPTIONS: ['origin'] });
+  expect(complete.routes['/api/explicit-head'].inputs_complete).toBe(true);
+  expect(complete.routes['/api/explicit-head'].inputs_by_method).toEqual({ GET: ['q'], HEAD: ['probe'], OPTIONS: [] });
+  expect(complete.routes['/api/explicit-options'].inputs_complete).toBe(true);
+  expect(complete.routes['/api/explicit-options'].inputs_by_method).toEqual({ GET: ['q'], HEAD: ['q'], OPTIONS: ['origin'] });
 });

@@ -1464,6 +1464,7 @@ def main():
         print(f"Framework: {manifest['framework']}")
         print(f"Routes: {len(manifest.get('routes', {}))}")
         print(f"Context hash: {manifest['context_hash']}")
+        print(f"Policy hash: {manifest.get('policy_hash', '')}")
 
     elif args.command == 'whois':
         manager.whois_lookup(args.target)

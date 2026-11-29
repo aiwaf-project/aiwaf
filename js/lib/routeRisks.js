@@ -3,7 +3,7 @@
 // Uses audit findings to check risky routes' inputs on live requests. The checks run in
 // aiwaf-wasm. Matches are logged and, in block mode (the default), blocked. Log events never
 // include request values.
-const { loadManifest, writeManifest } = require('./pathManifest');
+const { computePolicyHash, loadManifest, writeManifest } = require('./pathManifest');
 const { bodyBytes } = require('./sqlInjection');
 const wasmChecks = require('./wasmChecks');
 const inputSchema = require('./inputSchema');
@@ -407,6 +407,7 @@ function updateManifest(report, manifestPath) {
   const manifest = loadManifest(manifestPath);
   if (!manifest) throw new Error(`Manifest not found or unreadable: ${manifestPath}. Generate it first with init.`);
   const counts = applyReport(report, manifest);
+  if (typeof computePolicyHash === 'function') manifest.policy_hash = computePolicyHash(manifest);
   writeManifest(manifest, manifestPath);
   return counts;
 }

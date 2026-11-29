@@ -310,6 +310,7 @@ public final class AiwafConsole {
                     com.aiwaf.core.InputSourcesCore.markNotAudited(routes);
                 }
                 applyOverrides(args, manifest, output);
+                manifest.put("policy_hash", com.aiwaf.core.PathManifestCore.computePolicyHash(manifest));
                 writeFound(manifest, output, sourceRoot + " (java-source)");
                 printManifestSummary(output, manifest);
                 return 0;
@@ -334,6 +335,7 @@ public final class AiwafConsole {
             // The audit runs before anything is written, so a failed one leaves the old manifest.
             String audit = auditInMemory(args, output, manifest, routes);
             applyOverrides(args, manifest, output);
+            manifest.put("policy_hash", com.aiwaf.core.PathManifestCore.computePolicyHash(manifest));
             writeFound(manifest, output, where);
             printManifestSummary(output, manifest);
             System.out.println(audit);
@@ -519,6 +521,7 @@ public final class AiwafConsole {
         System.out.println("Framework: " + manifest.getOrDefault("framework", "spring"));
         System.out.println("Routes: " + count);
         System.out.println("Context hash: " + manifest.getOrDefault("context_hash", ""));
+        System.out.println("Policy hash: " + manifest.getOrDefault("policy_hash", ""));
         if (routes instanceof Map<?, ?> listed) listed.forEach((route, value) -> {
             if (value instanceof Map<?, ?> data && data.get("inputs_unknown") instanceof List<?> unknown)
                 for (Object item : unknown) if (item instanceof Map<?, ?> gap) {

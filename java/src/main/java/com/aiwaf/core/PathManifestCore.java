@@ -88,6 +88,7 @@ public final class PathManifestCore {
         manifest.put("context_hash", sha256(stableJson(context)));
         manifest.put("generated_at", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());
         manifest.put("routes", routeMap);
+        manifest.put("policy_hash", computePolicyHash(manifest));
         return manifest;
     }
 
@@ -125,7 +126,28 @@ public final class PathManifestCore {
         manifest.put("context_hash", sha256(stableJson(context)));
         manifest.put("generated_at", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());
         manifest.put("routes", routeMap);
+        manifest.put("policy_hash", computePolicyHash(manifest));
         return manifest;
+    }
+
+    /** Computes a deterministic hash of the final policy after schemas and overrides are applied. */
+    public static String computePolicyHash(Map<String, Object> manifest) {
+        Map<String, Object> routes = new TreeMap<>();
+        Object rawRoutes = manifest == null ? null : manifest.get("routes");
+        if (rawRoutes instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() != null) {
+                    routes.put(normalizePath(String.valueOf(entry.getKey())), entry.getValue());
+                }
+            }
+        }
+        Object schema = manifest == null ? null : manifest.get("schema_version");
+        Object framework = manifest == null ? null : manifest.get("framework");
+        Map<String, Object> policy = new TreeMap<>();
+        policy.put("schema_version", schema == null ? SCHEMA_VERSION : String.valueOf(schema));
+        policy.put("framework", framework == null ? "" : String.valueOf(framework));
+        policy.put("routes", routes);
+        return sha256(stableJson(policy));
     }
 
     public static Path writeManifest(Map<String, Object> manifest, Path outputPath) {

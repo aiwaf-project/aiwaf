@@ -38,6 +38,19 @@ def compute_context_hash(routes: Mapping[str, Any] | Iterable[Mapping[str, Any]]
     return hashlib.sha256(stable_json(routes).encode("utf-8")).hexdigest()
 
 
+def compute_policy_hash(manifest: Mapping[str, Any]) -> str:
+    raw_routes = manifest.get("routes") if isinstance(manifest, Mapping) else {}
+    routes = {
+        normalize_path(path, trailing_slash=None): data
+        for path, data in sorted((raw_routes or {}).items(), key=lambda item: normalize_path(item[0], trailing_slash=None))
+    }
+    return compute_context_hash({
+        "schema_version": (manifest.get("schema_version") if isinstance(manifest, Mapping) else None) or SCHEMA_VERSION,
+        "framework": (manifest.get("framework") if isinstance(manifest, Mapping) else None) or "",
+        "routes": routes,
+    })
+
+
 def is_internal_aiwaf_path(path: str) -> bool:
     normalized = normalize_path(path, trailing_slash=False)
     return any(normalized == prefix or normalized.startswith(prefix + "/") for prefix in INTERNAL_AIWAF_PATH_PREFIXES)
@@ -170,13 +183,15 @@ def build_manifest(*, framework: str, routes: Mapping[str, Any], app_context: Ma
         "routes": normalized_routes,
         "app_context": dict(app_context or {}),
     }
-    return {
+    manifest = {
         "schema_version": SCHEMA_VERSION,
         "framework": framework,
         "context_hash": compute_context_hash(context),
         "generated_at": now_utc_iso(),
         "routes": normalized_routes,
     }
+    manifest["policy_hash"] = compute_policy_hash(manifest)
+    return manifest
 
 
 def write_manifest(manifest: Mapping[str, Any], output_path: str | Path = DEFAULT_MANIFEST_PATH) -> Path:

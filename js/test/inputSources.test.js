@@ -253,3 +253,72 @@ test('a closed nested schema object gives its keys', () => {
   expect(routes['/orders'].inputs_nested).toEqual({ customer: ['email'] });
 });
 
+test('OpenAPI imports HEAD and OPTIONS, and respects implicit vs explicit methods', () => {
+  const spec = {
+    paths: {
+      '/auto': {
+        get: {
+          parameters: [{ name: 'page', in: 'query', schema: { type: 'integer' } }],
+          requestBody: { content: { 'application/json': { schema: { type: 'object', additionalProperties: false, properties: { bodyOnly: { type: 'string' } } } } } }
+        },
+        post: { requestBody: { content: { 'application/json': { schema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string' } } } } } } }
+      },
+      '/explicit': {
+        get: { parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }] },
+        head: { parameters: [{ name: 'probe', in: 'query', schema: { type: 'boolean' } }] },
+        options: { parameters: [{ name: 'origin', in: 'query', schema: { type: 'string' } }] }
+      },
+      '/empty-op': {}
+    }
+  };
+  const parsed = sources.openapiInputs(spec);
+  expect(parsed['/explicit'].HEAD).toEqual({ inputs: { probe: 'bool' }, complete: true, reasons: [] });
+  expect(parsed['/explicit'].OPTIONS).toEqual({ inputs: { origin: 'text' }, complete: true, reasons: [] });
+
+  const routes = {
+    '/auto': { methods: ['GET', 'HEAD', 'OPTIONS', 'POST'], implicit_methods: ['HEAD', 'OPTIONS'], inputs: {}, inputs_complete: false, inputs_incomplete: [{ code: 'fetch_request', detail: 'x' }] },
+    '/explicit': { methods: ['GET', 'HEAD', 'OPTIONS'], inputs: {}, inputs_complete: false, inputs_incomplete: [{ code: 'fetch_request', detail: 'x' }] },
+    '/missing-explicit': { methods: ['GET', 'HEAD', 'OPTIONS'], implicit_methods: ['HEAD'], inputs: {}, inputs_complete: false, inputs_incomplete: [{ code: 'fetch_request', detail: 'x' }] },
+    '/empty-op': { methods: ['GET', 'HEAD', 'OPTIONS'], implicit_methods: ['HEAD', 'OPTIONS'], inputs: {}, inputs_complete: false, inputs_incomplete: [{ code: 'fetch_request', detail: 'x' }] }
+  };
+  // Reuse /explicit spec entry for /missing-explicit by mapping it in openapi:
+  const openapi = { ...parsed, '/missing-explicit': { GET: parsed['/explicit'].GET } };
+  sources.finalize(routes, { openapi });
+
+  expect(routes['/auto'].inputs_complete).toBe(true);
+  expect(routes['/auto'].inputs).toEqual({ page: 'int', bodyOnly: 'text', title: 'text' });
+  expect(routes['/auto'].inputs_by_method).toEqual({
+    GET: ['bodyOnly', 'page'],
+    HEAD: ['page'],
+    OPTIONS: [],
+    POST: ['title']
+  });
+
+  expect(routes['/explicit'].inputs_complete).toBe(true);
+  expect(routes['/explicit'].inputs_by_method).toEqual({
+    GET: ['q'],
+    HEAD: ['probe'],
+    OPTIONS: ['origin']
+  });
+
+  expect(routes['/missing-explicit'].inputs_complete).toBe(false);
+  expect(routes['/empty-op'].inputs_complete).toBe(false);
+});
+
+test('sourcesFromEnvironment resolves relative env overrides against source root and file roots', () => {
+  const folder = temp();
+  fs.mkdirSync(path.join(folder, '.aiwaf'), { recursive: true });
+  fs.writeFileSync(path.join(folder, '.aiwaf', 'custom-inputs.json'), JSON.stringify({ '/a': { inputs: { n: 'int' } } }));
+  fs.writeFileSync(path.join(folder, '.aiwaf', 'custom-seen.jsonl'), JSON.stringify({ route: '/a', key: 'n', type: 'int' }));
+  fs.writeFileSync(path.join(folder, 'openapi.json'), JSON.stringify(SPEC));
+  fs.writeFileSync(path.join(folder, 'app.js'), '');
+
+  const found = sources.sourcesFromEnvironment(path.join(folder, 'app.js'), {
+    AIWAF_INPUTS_FILE: path.join('.aiwaf', 'custom-inputs.json'),
+    AIWAF_OBSERVED_INPUTS: path.join('.aiwaf', 'custom-seen.jsonl'),
+    AIWAF_OPENAPI_SPEC: 'openapi.json'
+  });
+  expect(Object.keys(found).sort()).toEqual(['declarations', 'observations', 'openapi']);
+  expect(found.declarations['/a']).toEqual({ inputs: { n: 'int' }, complete: true });
+});
+

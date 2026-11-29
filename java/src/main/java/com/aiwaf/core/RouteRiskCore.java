@@ -560,6 +560,7 @@ public final class RouteRiskCore {
         audit.put("routes_with_complete_inputs", completeness.complete());
         if (!completeness.reasons().isEmpty()) audit.put("incomplete_input_reasons", completeness.reasons());
         manifest.put("injection_audit", audit);
+        manifest.put("policy_hash", PathManifestCore.computePolicyHash(manifest));
         return new Counts(collected.size(), linked, unlinked, typed);
     }
 

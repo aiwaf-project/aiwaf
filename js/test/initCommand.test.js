@@ -38,6 +38,8 @@ describe('aiwaf init', () => {
     expect(text).toMatch(/Framework: express/);
     expect(text).toMatch(/App: .*app\.js/);
     expect(text).toMatch(/Routes: 7 \(5 API\)/);
+    expect(text).toMatch(/Context hash: [a-f0-9]{64}/);
+    expect(text).toMatch(/Policy hash: [a-f0-9]{64}/);
     expect(text).toMatch(/Injection checks: 0 routes from \d+ files; inputs and types for 7 routes, complete for 7/);
   });
 
@@ -503,7 +505,14 @@ describe('aiwaf manifest', () => {
     const output = path.join(dir, 'paths.json');
     const { lines, io } = capture();
     expect(await runManifest(['--app', fixture('express', 'app.js'), '--output', output, '--no-audit'], io)).toBe(0);
-    expect(JSON.parse(lines.out[0])).toMatchObject({ ok: true, framework: 'express', routes: 7, unlinked_findings: null });
+    expect(JSON.parse(lines.out[0])).toMatchObject({
+      ok: true,
+      framework: 'express',
+      context_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      policy_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      routes: 7,
+      unlinked_findings: null
+    });
   });
 
   test('with a route list, refuses an empty one', async () => {

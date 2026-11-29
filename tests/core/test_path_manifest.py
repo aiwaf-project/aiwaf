@@ -194,3 +194,27 @@ def test_write_manifest_is_atomic(tmp_path):
         write_manifest({"routes": {"/b": object()}}, output)
     assert json.loads(output.read_text(encoding="utf-8")) == {"routes": {"/a": {}}}
     assert [path.name for path in tmp_path.iterdir()] == ["paths.json"]
+
+
+def test_policy_hash_tracks_post_audit_inputs_while_preserving_context_hash(tmp_path, monkeypatch):
+    from aiwaf.core.route_risks import audit_into_manifest
+
+    source = tmp_path / "app.py"
+    source.write_text("def search(request):\n    return request.args.get('q')\n", encoding="utf-8")
+
+    routes = {"/search": {"methods": ["GET"], "view": "search"}}
+    without_inputs = build_manifest(framework="flask", routes=routes)
+    with_inputs = build_manifest(framework="flask", routes=routes)
+
+    monkeypatch.delenv("AIWAF_INPUTS_FILE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    audit_into_manifest(without_inputs, str(tmp_path))
+
+    inputs_file = tmp_path / ".aiwaf" / "inputs.json"
+    inputs_file.parent.mkdir(parents=True, exist_ok=True)
+    inputs_file.write_text('{"/search": {"inputs": {"page": "int"}, "complete": true}}', encoding="utf-8")
+    audit_into_manifest(with_inputs, str(tmp_path))
+
+    assert without_inputs["context_hash"] == with_inputs["context_hash"]
+    assert without_inputs["policy_hash"] != with_inputs["policy_hash"]
+    assert with_inputs["routes"]["/search"]["inputs"] == {"q": "text", "page": "int"}

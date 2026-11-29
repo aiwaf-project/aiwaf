@@ -53,8 +53,9 @@ function discover(root = '.') {
   root = path.resolve(root);
   const routes = [], warnings = [];
   const sourceKinds = new Set();
-  const add = (url, methods, handler, file, inputGap = null) => {
+  const add = (url, methods, handler, file, inputGap = null, implicitMethods = []) => {
     for (const route of pathsFor(url)) routes.push({ path: route, methods, handler, sourceFile: file, inputGap, preserveMethods: true,
+      implicitMethods,
       handlerMethods: handler ? [[handler.name, methods]] : [] });
   };
   for (const kind of ['pages', 'app']) {
@@ -79,9 +80,27 @@ function discover(root = '.') {
             warnings.push(`${file}: HTTP exports could not be resolved; methods and inputs remain unknown`);
             add(url, VERBS, null, file);
           }
-          if (methods.includes('GET') && !exported.has('HEAD')) { methods.push('HEAD'); exported.set('HEAD', exported.get('GET')); }
-          if (!exported.has('OPTIONS') && methods.length) methods.push('OPTIONS');
-          for (const method of methods) add(url, [method], exported.get(method), file, {code: "fetch_request", detail: "Next.js App Router Fetch Request inputs require an explicit input schema; route discovery does not prove their names or types"});
+          const implicit = new Set();
+          if (methods.includes('GET') && !exported.has('HEAD')) {
+            methods.push('HEAD');
+            exported.set('HEAD', exported.get('GET'));
+            implicit.add('HEAD');
+          }
+          if (!exported.has('OPTIONS') && methods.length) {
+            methods.push('OPTIONS');
+            implicit.add('OPTIONS');
+          }
+          const fetchGap = { code: 'fetch_request', detail: 'Next.js App Router Fetch Request inputs require an explicit input schema; route discovery does not prove their names or types' };
+          for (const method of methods) {
+            add(
+              url,
+              [method],
+              exported.get(method),
+              file,
+              method === 'OPTIONS' && implicit.has('OPTIONS') ? null : fetchGap,
+              implicit.has(method) ? [method] : []
+            );
+          }
         } else {
           const handler = exported.get('default');
           const methods = api && handler ? require('./sourceAst').analyzeHandlerAst(handler).methods : [];
