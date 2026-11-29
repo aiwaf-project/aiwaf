@@ -186,6 +186,73 @@ class JavaInputSchemaCoreTest {
     }
 
     @Test
+    void jakartaRawJacksonDtoReadersSubtreeLocalsAndOpaqueHelpers() throws Exception {
+        Map<String, JavaInputSchemaCore.Inputs> found = inputs(HEADER + """
+                class BufferedDto extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        java.io.BufferedReader reader = req.getReader();
+                        Packet packet = mapper.readValue(reader, Packet.class);
+                    }
+                }
+                class ReaderForDto extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        Packet packet = mapper.readerFor(Packet.class).readValue(req.getInputStream());
+                    }
+                }
+                class SubtreeLocals extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(req.getInputStream());
+                        com.fasterxml.jackson.databind.JsonNode order = node.get("order");
+                        if (order != null && !order.isMissingNode()) {
+                            save(order.get("qty").asInt(), order.path("customer").get("email").asText());
+                        }
+                        com.fasterxml.jackson.databind.JsonNode lines = node.path("lines");
+                        for (int i = 0; i < lines.size(); i++) {
+                            com.fasterxml.jackson.databind.JsonNode line = lines.get(i);
+                            save(line.get("sku").asText(), line.path("qty").asInt());
+                        }
+                    }
+                }
+                class InlineChain extends HttpServlet {
+                    protected void doPatch(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        save(mapper.readTree(req.getReader()).get("note").asText());
+                    }
+                }
+                class OpaqueHelper extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(req.getInputStream());
+                        OtherHelper.save(node);
+                    }
+                }
+                class Packet { String title; java.util.List<ItemLine> lines; }
+                class ItemLine { String sku; int qty; }
+                """);
+
+        for (String name : java.util.List.of("BufferedDto.doPost", "ReaderForDto.doPost")) {
+            var dto = found.get(name);
+            assertTrue(dto.complete(), name);
+            assertEquals(Map.of("title", "text", "lines", "text"), dto.inputs(), name);
+            assertEquals(Map.of("lines[]", java.util.List.of("qty", "sku")), dto.nested(), name);
+        }
+
+        var subtrees = found.get("SubtreeLocals.doPost");
+        assertTrue(subtrees.complete());
+        assertEquals(Map.of("order", "text", "lines", "text"), subtrees.inputs());
+        assertEquals(Map.of("order", java.util.List.of("customer", "qty"), "order.customer", java.util.List.of("email"),
+                "lines[]", java.util.List.of("qty", "sku")), subtrees.nested());
+
+        var inline = found.get("InlineChain.doPatch");
+        assertTrue(inline.complete());
+        assertEquals(Map.of("note", "text"), inline.inputs());
+
+        var opaque = found.get("OpaqueHelper.doPost");
+        assertFalse(opaque.complete());
+        assertEquals(java.util.List.of("raw_body"), codes(opaque));
+        assertFalse(opaque.unknown().isEmpty());
+        assertEquals("unknown_jackson_value", opaque.unknown().get(0).get("code"));
+    }
+
+    @Test
     void theRequestIsFollowedIntoTheClassesOwnMethodsAndConstantKeysAreKnown() throws Exception {
         Map<String, JavaInputSchemaCore.Inputs> found = inputs(HEADER + """
                 @RestController

@@ -304,26 +304,61 @@ public final class InputSourcesCore {
         return out;
     }
 
+    private static final Set<String> DECLARATION_TYPES = Set.of(
+            "int", "integer", "long", "bigint", "float", "number", "double", "decimal",
+            "bool", "boolean", "uuid", "text", "string");
+
     /** .aiwaf/inputs.json: {"/route": {"inputs": {...}, "complete": true}}, optionally under "routes". */
     public static Map<String, Map<String, Object>> loadDeclarations(Path file) throws IOException {
         JsonNode loaded = JSON.readTree(Files.readString(file));
-        JsonNode routes = loaded != null && loaded.has("routes") ? loaded.get("routes") : loaded;
+        if (loaded == null || !loaded.isObject()) {
+            throw new IOException(file + " must be a JSON object");
+        }
+        JsonNode routes = loaded.has("routes") ? loaded.get("routes") : loaded;
+        if (routes == null || !routes.isObject()) {
+            throw new IOException(file + " \"routes\" must be a JSON object");
+        }
         Map<String, Map<String, Object>> declared = new TreeMap<>();
-        if (routes == null || !routes.isObject()) return declared;
         for (Iterator<Map.Entry<String, JsonNode>> it = routes.fields(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> route = it.next();
+            String routeKey = route.getKey();
+            if (routeKey == null || routeKey.isBlank()) {
+                throw new IOException(file + " contains an empty route key");
+            }
             JsonNode spec = route.getValue();
-            if (!spec.isObject()) continue;
+            if (spec == null || !spec.isObject()) {
+                throw new IOException(file + " route \"" + routeKey + "\" must be a JSON object");
+            }
+            if (spec.has("complete") && !spec.get("complete").isBoolean()) {
+                throw new IOException(file + " route \"" + routeKey + "\" field \"complete\" must be a boolean");
+            }
             Map<String, String> inputs = new LinkedHashMap<>();
-            JsonNode given = spec.path("inputs");
-            for (Iterator<Map.Entry<String, JsonNode>> fields = given.fields(); fields.hasNext(); ) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                inputs.put(field.getKey(), kind(field.getValue().asText()));
+            if (spec.has("inputs")) {
+                JsonNode given = spec.get("inputs");
+                if (given == null || !given.isObject()) {
+                    throw new IOException(file + " route \"" + routeKey + "\" field \"inputs\" must be a JSON object");
+                }
+                for (Iterator<Map.Entry<String, JsonNode>> fields = given.fields(); fields.hasNext(); ) {
+                    Map.Entry<String, JsonNode> field = fields.next();
+                    String fieldName = field.getKey();
+                    if (fieldName == null || fieldName.isBlank()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" contains an empty input field name");
+                    }
+                    JsonNode fieldValue = field.getValue();
+                    if (fieldValue == null || !fieldValue.isTextual()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" must have a type string");
+                    }
+                    String normalized = fieldValue.asText().trim().toLowerCase(Locale.ROOT);
+                    if (!DECLARATION_TYPES.contains(normalized)) {
+                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fieldName + "\" has invalid type: " + fieldValue.asText());
+                    }
+                    inputs.put(fieldName, kind(normalized));
+                }
             }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("inputs", inputs);
             out.put("complete", !spec.has("complete") || spec.get("complete").asBoolean(true));
-            declared.put(canonical(route.getKey()), out);
+            declared.put(canonical(routeKey), out);
         }
         return declared;
     }
@@ -444,7 +479,7 @@ public final class InputSourcesCore {
             return found;
         }
         JsonNode extra = schema.get("additionalProperties");
-        if (extra != null && !extra.isNull() && !(extra.isBoolean() && !extra.asBoolean())) {
+        if (extra == null || !(extra.isBoolean() && !extra.asBoolean())) {
             reasons.add(reason("container_whole", "the body schema allows properties it doesn't name"));
         }
         for (Iterator<Map.Entry<String, JsonNode>> it = schema.path("properties").fields(); it.hasNext(); ) {
@@ -812,6 +847,18 @@ public final class InputSourcesCore {
                         merge(openapiTypes.computeIfAbsent(method, item -> new TreeMap<>()), name, kind);
                         claims.computeIfAbsent(method, item -> new TreeSet<>()).add(name);
                     });
+                    if (operation.get("reasons") instanceof Collection<?> opReasons) {
+                        for (Object rawItem : opReasons) {
+                            if (rawItem instanceof Map<?, ?> item) {
+                                Map<String, Object> copy = new LinkedHashMap<>();
+                                item.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                                boolean duplicate = reasons.stream().anyMatch(existing ->
+                                        java.util.Objects.equals(existing.get("code"), copy.get("code"))
+                                                && java.util.Objects.equals(existing.get("detail"), copy.get("detail")));
+                                if (!duplicate) reasons.add(copy);
+                            }
+                        }
+                    }
                 }
                 if (matchedAny && matched.size() == methods.size() && matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")))) {
                     authoritative = true;

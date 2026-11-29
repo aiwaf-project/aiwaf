@@ -132,7 +132,7 @@ function openapiInputs(spec) {
       reasons.push(reason('container_whole', "the body isn't an object with named properties"));
       return found;
     }
-    if (![false, null, undefined].includes(schema.additionalProperties)) {
+    if (schema.additionalProperties !== false) {
       reasons.push(reason('container_whole', "the body schema allows properties it doesn't name"));
     }
     for (const [name, value] of Object.entries(schema.properties || {})) found[name] = openapiKind(resolve(value) || {});
@@ -237,15 +237,50 @@ function loadObservations(file, options = {}) {
   return found;
 }
 
+const DECLARATION_TYPES = new Set([
+  'int', 'integer', 'long', 'bigint', 'float', 'number', 'double', 'decimal',
+  'bool', 'boolean', 'uuid', 'text', 'string'
+]);
+const isPlainObject = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
 /** .aiwaf/inputs.json: { "/route": { "inputs": {...}, "complete": true } }, optionally under "routes". */
 function loadDeclarations(file) {
   const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const routes = loaded && typeof loaded === 'object' ? (loaded.routes || loaded) : {};
+  if (!isPlainObject(loaded)) {
+    throw new Error(`${file} must be a JSON object`);
+  }
+  const hasRoutesKey = Object.prototype.hasOwnProperty.call(loaded, 'routes');
+  const routes = hasRoutesKey ? loaded.routes : loaded;
+  if (!isPlainObject(routes)) {
+    throw new Error(`${file} "routes" must be a JSON object`);
+  }
   const declared = {};
   for (const [route, spec] of Object.entries(routes)) {
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue;
+    if (!String(route || '').trim()) {
+      throw new Error(`${file} contains an empty route key`);
+    }
+    if (!isPlainObject(spec)) {
+      throw new Error(`${file} route "${route}" must be a JSON object`);
+    }
+    if (Object.prototype.hasOwnProperty.call(spec, 'complete') && typeof spec.complete !== 'boolean') {
+      throw new Error(`${file} route "${route}" field "complete" must be a boolean`);
+    }
+    const rawInputs = Object.prototype.hasOwnProperty.call(spec, 'inputs') ? spec.inputs : {};
+    if (!isPlainObject(rawInputs)) {
+      throw new Error(`${file} route "${route}" field "inputs" must be a JSON object`);
+    }
+    const normalized = {};
+    for (const [name, kind] of Object.entries(rawInputs)) {
+      if (!String(name || '').trim()) {
+        throw new Error(`${file} route "${route}" contains an empty input field name`);
+      }
+      if (typeof kind !== 'string' || !DECLARATION_TYPES.has(kind.trim().toLowerCase())) {
+        throw new Error(`${file} route "${route}" input "${name}" has invalid type ${JSON.stringify(kind)}`);
+      }
+      normalized[name] = kindOf(kind);
+    }
     declared[canonical(route)] = {
-      inputs: Object.fromEntries(Object.entries(spec.inputs || {}).map(([name, kind]) => [name, kindOf(kind)])),
+      inputs: normalized,
       complete: spec.complete !== false
     };
   }
@@ -360,6 +395,9 @@ function finalize(routes, sources = {}) {
           merge(found, name, kind);
           merge((openapiTypes[method] = openapiTypes[method] || {}), name, kind);
           claims[method] = new Set([...(claims[method] || []), name]);
+        }
+        for (const item of operation.reasons || []) {
+          if (!reasons.some(existing => existing.code === item.code && existing.detail === item.detail)) reasons.push(item);
         }
       }
       if (matchedAny && resolved.length === methods.length && resolved.every(operation => operation.complete)) authoritative = true;

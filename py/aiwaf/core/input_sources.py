@@ -852,8 +852,7 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
         if schema.get("type", "object") != "object":
             reasons.append(_reason("container_whole", "the body isn't an object with named properties"))
             return found
-        extra = schema.get("additionalProperties", False)
-        if extra not in (False, None):
+        if schema.get("additionalProperties", True) is not False:
             reasons.append(_reason("container_whole", "the body schema allows properties it doesn't name"))
         for name, value in (schema.get("properties") or {}).items():
             found[name] = _openapi_kind(resolve(value) or {})
@@ -944,15 +943,42 @@ def load_observations(path: str, *, strict: bool = False) -> Dict[str, Dict[str,
     return found
 
 
+_DECLARATION_TYPES = {
+    "int", "integer", "long", "bigint", "float", "number", "double", "decimal",
+    "bool", "boolean", "uuid", "text", "string",
+}
+
+
 def load_declarations(path: str) -> Dict[str, dict]:
     """.aiwaf/inputs.json: {"/route": {"inputs": {...}, "complete": true}}, optionally under "routes"."""
     loaded = json.loads(Path(path).read_text(encoding="utf-8"))
-    routes = loaded.get("routes", loaded) if isinstance(loaded, dict) else {}
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path} must be a JSON object")
+    routes = loaded["routes"] if "routes" in loaded else loaded
+    if not isinstance(routes, dict):
+        raise ValueError(f'{path} "routes" must be a JSON object')
     declared: Dict[str, dict] = {}
     for route, spec in routes.items():
-        if isinstance(spec, dict) and isinstance(spec.get("inputs", {}), dict):
-            declared[canonical(route)] = {"inputs": {name: _kind(kind) for name, kind in spec.get("inputs", {}).items()},
-                                          "complete": bool(spec.get("complete", True))}
+        if not isinstance(route, str) or not route.strip():
+            raise ValueError(f"{path} contains an empty route key")
+        if not isinstance(spec, dict):
+            raise ValueError(f'{path} route "{route}" must be a JSON object')
+        if "complete" in spec and not isinstance(spec["complete"], bool):
+            raise ValueError(f'{path} route "{route}" field "complete" must be a boolean')
+        raw_inputs = spec["inputs"] if "inputs" in spec else {}
+        if not isinstance(raw_inputs, dict):
+            raise ValueError(f'{path} route "{route}" field "inputs" must be a JSON object')
+        normalized: Dict[str, str] = {}
+        for name, kind in raw_inputs.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f'{path} route "{route}" contains an empty input field name')
+            if not isinstance(kind, str) or kind.strip().lower() not in _DECLARATION_TYPES:
+                raise ValueError(f'{path} route "{route}" input "{name}" has invalid type {kind!r}')
+            normalized[name] = _kind(kind)
+        declared[canonical(route)] = {
+            "inputs": normalized,
+            "complete": spec["complete"] if "complete" in spec else True,
+        }
     return declared
 
 
@@ -1116,6 +1142,9 @@ def finalize(
                     _merge(found, name, kind)
                     _merge(openapi_types.setdefault(method, {}), name, kind)
                     claims.setdefault(method, set()).add(name)
+                for item in operation.get("reasons") or ():
+                    if not any(existing.get("code") == item.get("code") and existing.get("detail") == item.get("detail") for existing in reasons):
+                        reasons.append(item)
             if matched_any and len(resolved) == len(methods) and all(op.get("complete") for op in resolved):
                 authoritative = True
             read = True

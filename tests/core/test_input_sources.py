@@ -190,14 +190,14 @@ SPEC = {
             }},
         }},
         "/union": {"post": {"requestBody": {"content": {"application/x-www-form-urlencoded": {"schema": {
-            "oneOf": [{"type": "object", "properties": {"x": {"type": "boolean"}}}, {"$ref": "#/components/schemas/Item"}],
+            "oneOf": [{"type": "object", "additionalProperties": False, "properties": {"x": {"type": "boolean"}}}, {"$ref": "#/components/schemas/Item"}],
         }}, "application/merge-patch+json": {"schema": {"type": "array"}}}}}},
         "/broken": {"post": {"requestBody": {"content": {"application/json": {"schema": {"$ref": "other.json#/X"}}}}}},
     },
     "components": {
         "parameters": {"Verbose": {"name": "verbose", "in": "query", "schema": {"type": "boolean"}}},
-        "schemas": {"Item": {"allOf": [{"type": "object", "properties": {"name": {"type": "string"}}},
-                                       {"properties": {"qty": {"type": "integer"}}}]}},
+        "schemas": {"Item": {"allOf": [{"type": "object", "additionalProperties": False, "properties": {"name": {"type": "string"}}},
+                                       {"additionalProperties": False, "properties": {"qty": {"type": "integer"}}}]}},
     },
 }
 
@@ -246,10 +246,23 @@ def test_observations_and_declarations_files(tmp_path):
     ]), encoding="utf-8")
     assert load_observations(str(seen)) == {"/search": {"q": "text", "*": "*"}, "/posts/{}": {"page": "int"}}
     declared = tmp_path / "inputs.json"
-    declared.write_text(json.dumps({"routes": {"/a/{id}": {"inputs": {"n": "int"}}, "/b": {"inputs": {}, "complete": False},
-                                               "/c": "skipped"}}), encoding="utf-8")
+    declared.write_text(json.dumps({"routes": {"/a/{id}": {"inputs": {"n": "int"}}, "/b": {"inputs": {}, "complete": False}}}), encoding="utf-8")
     assert load_declarations(str(declared)) == {"/a/{}": {"inputs": {"n": "int"}, "complete": True},
                                                 "/b": {"inputs": {}, "complete": False}}
+    for invalid in (
+        "[]",
+        "null",
+        "3",
+        json.dumps({"routes": []}),
+        json.dumps({"/c": "skipped"}),
+        json.dumps({"/c": {"inputs": []}}),
+        json.dumps({"/c": {"inputs": {"n": 123}}}),
+        json.dumps({"/c": {"inputs": {"n": "unknown"}}}),
+        json.dumps({"/c": {"complete": "yes"}}),
+    ):
+        declared.write_text(invalid, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_declarations(str(declared))
 
 
 def test_finalize_combines_every_source():
@@ -621,6 +634,9 @@ def test_configured_policy_files_fail_clearly_when_missing_or_malformed(tmp_path
     for env_var, value in (
         ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json")),
         ("AIWAF_INPUTS_FILE", str(bad_json)),
+        ("AIWAF_INPUTS_FILE", str(_write_text(tmp_path / "array.json", "[]"))),
+        ("AIWAF_INPUTS_FILE", str(_write_text(tmp_path / "bad-route.json", json.dumps({"/a": "bad"})))),
+        ("AIWAF_INPUTS_FILE", str(_write_text(tmp_path / "bad-type.json", json.dumps({"/a": {"inputs": {"q": 123}}})))),
         ("AIWAF_OPENAPI_SPEC", str(tmp_path / "missing-spec.json")),
         ("AIWAF_OPENAPI_SPEC", str(bad_json)),
         ("AIWAF_OPENAPI_SPEC", str(empty_spec)),
@@ -632,3 +648,66 @@ def test_configured_policy_files_fail_clearly_when_missing_or_malformed(tmp_path
         monkeypatch.setenv(env_var, value)
         with pytest.raises(input_sources.ConfiguredSourceError, match=env_var):
             sources_from_environment(str(tmp_path))
+
+
+def _write_text(path, text):
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_openapi_open_by_default_objects_in_flask_manifest_and_requests(tmp_path, monkeypatch):
+    pytest.importorskip("flask")
+    import importlib
+    from unittest.mock import MagicMock, patch
+    from aiwaf.flask.ip_and_keyword_block_middleware import IPAndKeywordBlockMiddleware
+    from aiwaf.flask.path_manifest import generate_flask_manifest
+
+    for label, extra_prop, expected_complete, expected_status in (
+        ("omitted", None, False, 200),
+        ("true", True, False, 200),
+        ("false", False, True, 403),
+    ):
+        case_dir = tmp_path / label
+        case_dir.mkdir(parents=True, exist_ok=True)
+        mod_name = f"webhook_flask_{label}"
+        (case_dir / f"{mod_name}.py").write_text(
+            "from flask import Flask, request\n"
+            "app = Flask(__name__)\n"
+            "@app.post('/webhook')\n"
+            "def webhook():\n"
+            "    data = request.get_json()\n"
+            "    return {'event': data.get('event')}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(case_dir))
+        sys.modules.pop(mod_name, None)
+        app = importlib.import_module(mod_name).app
+
+        schema = {"type": "object", "properties": {"event": {"type": "string"}}}
+        if extra_prop is not None:
+            schema["additionalProperties"] = extra_prop
+        spec = case_dir / "openapi.json"
+        spec.write_text(
+            json.dumps({"openapi": "3.0.3", "paths": {"/webhook": {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}}}),
+            encoding="utf-8",
+        )
+        manifest_path = case_dir / "paths.json"
+        monkeypatch.setenv("AIWAF_OPENAPI_SPEC", str(spec))
+        manifest = generate_flask_manifest(app, str(manifest_path), audit_source=str(case_dir))
+        assert manifest["routes"]["/webhook"]["inputs_complete"] is expected_complete
+
+        app.config.update(
+            TESTING=True,
+            AIWAF_ENABLE_KEYWORD_LEARNING=False,
+            AIWAF_PATH_MANIFEST=str(manifest_path),
+            AIWAF_ROUTE_SCHEMA_MODE="enforce",
+            AIWAF_STRICT_INPUTS=True,
+        )
+        module = "aiwaf.flask.ip_and_keyword_block_middleware."
+        store = MagicMock()
+        store.get_top_keywords.return_value = []
+        with patch(module + "is_exempt", return_value=False), patch(module + "should_apply_middleware", return_value=True), \
+                patch(module + "BlocklistManager.is_blocked", return_value=False), patch(module + "get_keyword_store", return_value=store):
+            IPAndKeywordBlockMiddleware(app)
+            response = app.test_client().post("/webhook", json={"event": "invoice.paid", "region": "us-east-1"})
+            assert response.status_code == expected_status

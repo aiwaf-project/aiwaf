@@ -26,14 +26,14 @@ const SPEC = {
       } }
     } },
     '/union': { post: { requestBody: { content: {
-      'application/x-www-form-urlencoded': { schema: { oneOf: [{ type: 'object', properties: { x: { type: 'boolean' } } }, { $ref: '#/components/schemas/Item' }] } },
+      'application/x-www-form-urlencoded': { schema: { oneOf: [{ type: 'object', additionalProperties: false, properties: { x: { type: 'boolean' } } }, { $ref: '#/components/schemas/Item' }] } },
       'application/merge-patch+json': { schema: { type: 'array' } }
     } } } },
     '/broken': { post: { requestBody: { content: { 'application/json': { schema: { $ref: 'other.json#/X' } } } } } }
   },
   components: {
     parameters: { Verbose: { name: 'verbose', in: 'query', schema: { type: 'boolean' } } },
-    schemas: { Item: { allOf: [{ type: 'object', properties: { name: { type: 'string' } } }, { properties: { qty: { type: 'integer' } } }] } }
+    schemas: { Item: { allOf: [{ type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } }, { additionalProperties: false, properties: { qty: { type: 'integer' } } }] } }
   }
 };
 
@@ -91,10 +91,12 @@ test('specs, recordings and declaration files load', () => {
   ].join('\n'));
   expect(sources.loadObservations(seen)).toEqual({ '/search': { q: 'text', '*': '*' }, '/posts/{}': { page: 'int' } });
   const declared = path.join(folder, 'inputs.json');
-  fs.writeFileSync(declared, JSON.stringify({ routes: { '/a/:id': { inputs: { n: 'int' } }, '/b': { complete: false }, '/c': 'skipped' } }));
+  fs.writeFileSync(declared, JSON.stringify({ routes: { '/a/:id': { inputs: { n: 'int' } }, '/b': { complete: false } } }));
   expect(sources.loadDeclarations(declared)).toEqual({ '/a/{}': { inputs: { n: 'int' }, complete: true }, '/b': { inputs: {}, complete: false } });
-  fs.writeFileSync(declared, 'null');
-  expect(sources.loadDeclarations(declared)).toEqual({});
+  for (const invalid of ['[]', 'null', '3', JSON.stringify({ routes: [] }), JSON.stringify({ '/c': 'skipped' }), JSON.stringify({ '/c': { inputs: [] } }), JSON.stringify({ '/c': { inputs: { n: 123 } } }), JSON.stringify({ '/c': { inputs: { n: 'unknown' } } }), JSON.stringify({ '/c': { complete: 'yes' } })]) {
+    fs.writeFileSync(declared, invalid);
+    expect(() => sources.loadDeclarations(declared)).toThrow();
+  }
 });
 
 test('finalize combines every source', () => {
@@ -330,6 +332,13 @@ test('explicitly configured policy files fail clearly when missing or malformed 
   fs.writeFileSync(path.join(folder, 'bad.json'), '{bad json');
   fs.writeFileSync(path.join(folder, 'bad.jsonl'), 'not json\n');
 
+  const badShapeArray = path.join(folder, 'array.json');
+  fs.writeFileSync(badShapeArray, '[]');
+  const badShapeRoute = path.join(folder, 'bad-route.json');
+  fs.writeFileSync(badShapeRoute, JSON.stringify({ '/api/items': 'invalid' }));
+  const badShapeType = path.join(folder, 'bad-type.json');
+  fs.writeFileSync(badShapeType, JSON.stringify({ '/api/items': { inputs: { page: 123 } } }));
+
   const { runInit } = require('../lib/initCommand');
   const output = path.join(folder, 'paths.json');
   const previousManifest = JSON.stringify({ schema_version: '1.0', routes: { '/kept': { methods: ['GET'] } } });
@@ -340,6 +349,9 @@ test('explicitly configured policy files fail clearly when missing or malformed 
   for (const [envVar, value] of [
     ['AIWAF_INPUTS_FILE', path.join(folder, 'missing.json')],
     ['AIWAF_INPUTS_FILE', path.join(folder, 'bad.json')],
+    ['AIWAF_INPUTS_FILE', badShapeArray],
+    ['AIWAF_INPUTS_FILE', badShapeRoute],
+    ['AIWAF_INPUTS_FILE', badShapeType],
     ['AIWAF_OPENAPI_SPEC', path.join(folder, 'missing-spec.json')],
     ['AIWAF_OPENAPI_SPEC', path.join(folder, 'bad.json')],
     ['AIWAF_OBSERVED_INPUTS', path.join(folder, 'missing.jsonl')],
@@ -359,5 +371,68 @@ test('explicitly configured policy files fail clearly when missing or malformed 
       else process.env[envVar] = saved;
     }
   }
+});
+
+test('OpenAPI open-by-default objects treat omitted and true additionalProperties alike in Express manifest and requests', async () => {
+  const request = require('supertest');
+  const folder = temp();
+  const { runInit } = require('../lib/initCommand');
+
+  const cases = [
+    ['omitted', undefined, false, 200],
+    ['true', true, false, 200],
+    ['false', false, true, 403]
+  ];
+  for (const [label, extraProp, expectedComplete, expectedStatus] of cases) {
+    const caseDir = path.join(folder, label);
+    fs.mkdirSync(caseDir, { recursive: true });
+    fs.writeFileSync(path.join(caseDir, 'app.js'), [
+      `const express = require(${JSON.stringify(require.resolve('express'))});`,
+      'const app = express();',
+      'app.use(express.json());',
+      "app.post('/webhook', (req, res) => res.json({ event: req.body.event }));",
+      'module.exports = app;'
+    ].join('\n'));
+    const schema = { type: 'object', properties: { event: { type: 'string' } } };
+    if (extraProp !== undefined) schema.additionalProperties = extraProp;
+    const specFile = path.join(caseDir, 'openapi.json');
+    fs.writeFileSync(specFile, JSON.stringify({
+      openapi: '3.0.3',
+      paths: { '/webhook': { post: { requestBody: { content: { 'application/json': { schema } } } } } }
+    }));
+    const manifestPath = path.join(caseDir, 'paths.json');
+    const saved = process.env.AIWAF_OPENAPI_SPEC;
+    process.env.AIWAF_OPENAPI_SPEC = specFile;
+    try {
+      const code = await runInit(['--app', path.join(caseDir, 'app.js'), '--source', caseDir, '--output', manifestPath], { out() {}, err() {} });
+      expect(code).toBe(0);
+    } finally {
+      if (saved === undefined) delete process.env.AIWAF_OPENAPI_SPEC;
+      else process.env.AIWAF_OPENAPI_SPEC = saved;
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    expect(manifest.routes['/webhook'].inputs_complete).toBe(expectedComplete);
+
+    const app = express();
+    app.set('trust proxy', true);
+    app.use(express.json());
+    app.use(aiwaf({
+      AIWAF_NATIVE_PIPELINE: false,
+      AIWAF_PATH_MANIFEST: manifestPath,
+      AIWAF_ROUTE_SCHEMA_MODE: 'enforce',
+      AIWAF_STRICT_INPUTS: true,
+      AIWAF_MIDDLEWARES: ['ip_keyword_block'],
+      WINDOW_SEC: 60,
+      MAX_REQ: 1000,
+      logger: { warn() {}, info() {}, error() {} }
+    }));
+    app.post('/webhook', (req, res) => res.json({ event: req.body.event, region: req.body.region }));
+    const res = await request(app)
+      .post('/webhook')
+      .set('X-Forwarded-For', `198.51.100.${label.length + 30}`)
+      .send({ event: 'invoice.paid', region: 'us-east-1' });
+    expect(res.status).toBe(expectedStatus);
+  }
+  fs.rmSync(folder, { recursive: true, force: true });
 });
 

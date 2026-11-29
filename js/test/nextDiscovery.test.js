@@ -218,3 +218,39 @@ test('policy_hash stays portable when moving checkouts and changes when a rule c
   expect(moved.policy_hash).toBe(first.policy_hash);
   expect(changed.policy_hash).not.toBe(first.policy_hash);
 });
+
+test('init reads Next.js basePath from build metadata and refuses to guess from config alone', async () => {
+  save('package.json', JSON.stringify({ dependencies: { next: '*' } }));
+  save('pages/index.tsx', 'export default function Page() { return null; }');
+  save('app/api/reports/route.ts', 'export async function GET(request) { return Response.json({ ok: true }); }\n');
+  save('next.config.mjs', '// comment about basePath\nexport default { basePath: "/portal" };\n');
+
+  const previousManifest = JSON.stringify({ schema_version: '1.0', routes: { '/kept': { methods: ['GET'] } } });
+  const output = path.join(root, 'paths.json');
+  fs.writeFileSync(output, previousManifest);
+
+  const errors = [];
+  const failedCode = await runInit(['--source', root, '--output', output], { out() {}, err: msg => errors.push(msg) });
+  expect(failedCode).toBe(1);
+  expect(errors.join('\n')).toMatch(/basePath/);
+  expect(fs.readFileSync(output, 'utf8')).toBe(previousManifest);
+
+  const explicitRoutes = path.join(root, 'effective-routes.json');
+  fs.writeFileSync(explicitRoutes, JSON.stringify([{ path: '/portal/api/reports', methods: ['GET'], view: 'GET' }]));
+  expect(await runInit(['--framework', 'next', '--routes', explicitRoutes, '--source', root, '--output', output], { out() {}, err() {} })).toBe(0);
+  expect(Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).routes)).toEqual(['/portal/api/reports']);
+
+  save('.next/routes-manifest.json', JSON.stringify({ basePath: '/portal' }));
+  save('.aiwaf/inputs.json', JSON.stringify({ '/portal/api/reports': { inputs: { page: 'int' }, complete: true } }));
+  const built = await init();
+  expect(Object.keys(built.routes).sort()).toEqual(['/portal', '/portal/api/reports']);
+  expect(built.routes['/portal/api/reports']).toMatchObject({ inputs: { page: 'int' }, inputs_complete: true });
+});
+
+test('Next.js config with basePath only in comments does not require build metadata', async () => {
+  save('package.json', JSON.stringify({ dependencies: { next: '*' } }));
+  save('next.config.mjs', '// basePath: "/portal"\nexport default { reactStrictMode: true };\n');
+  save('app/api/reports/route.ts', 'export async function GET(request) { return Response.json({ ok: true }); }\n');
+  const manifest = await init();
+  expect(Object.keys(manifest.routes)).toEqual(['/api/reports']);
+});

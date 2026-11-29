@@ -6,6 +6,80 @@ const path = require('path');
 const { HandlerSource } = require('./sourceRoutes');
 const VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const EXT = /\.(?:js|jsx|ts|tsx|mjs|cjs)$/;
+const NEXT_CONFIG_FILES = ['next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts', 'next.config.mts', 'next.config.cts'];
+
+function normalizeBasePath(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed === '/') return '';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function applyBasePath(routePath, basePath) {
+  if (!basePath) return routePath;
+  return routePath === '/' ? basePath : `${basePath}${routePath}`;
+}
+
+function resolvedBasePath(root) {
+  for (const [parts, read] of [
+    [['.next', 'routes-manifest.json'], data => data?.basePath],
+    [['.next', 'dev', 'routes-manifest.json'], data => data?.basePath],
+    [['.next', 'required-server-files.json'], data => data?.config?.basePath]
+  ]) {
+    const file = path.join(root, ...parts);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const value = read(data);
+      if (typeof value === 'string') return { found: true, basePath: normalizeBasePath(value) };
+    } catch (_) { /* ignore unreadable build metadata and try the next candidate */ }
+  }
+  return { found: false, basePath: '' };
+}
+
+function hasBasePathProperty(ast) {
+  let found = false;
+  const seen = new WeakSet();
+  const visit = node => {
+    if (found || !node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if ((node.type === 'ObjectProperty' || node.type === 'Property' || node.type === 'ClassProperty') && !node.computed) {
+      const key = node.key?.name ?? node.key?.value;
+      if (key === 'basePath') { found = true; return; }
+    }
+    if (node.type === 'AssignmentExpression' && node.left?.type === 'MemberExpression' && !node.left.computed
+        && node.left.property?.name === 'basePath') {
+      found = true;
+      return;
+    }
+    for (const [prop, value] of Object.entries(node)) {
+      if (prop === 'comments' || prop === 'tokens' || prop === 'loc' || prop === 'start' || prop === 'end') continue;
+      if (value && typeof value === 'object') visit(value);
+    }
+  };
+  visit(ast);
+  return found;
+}
+
+function configuredBasePathFile(root) {
+  for (const name of NEXT_CONFIG_FILES) {
+    const file = path.join(root, name);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+    const source = fs.readFileSync(file, 'utf8');
+    try {
+      const ast = require('@babel/parser').parse(source, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+      if (hasBasePathProperty(ast)) return name;
+    } catch (_) {
+      const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      if (/\bbasePath\s*(?::|=)/.test(stripped)) return name;
+    }
+  }
+  return null;
+}
 
 function isProject(root) {
   try { const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); return Boolean(pkg.dependencies?.next || pkg.devDependencies?.next); }
@@ -53,8 +127,15 @@ function discover(root = '.') {
   root = path.resolve(root);
   const routes = [], warnings = [];
   const sourceKinds = new Set();
+  const metadata = resolvedBasePath(root);
+  if (!metadata.found) {
+    const configFile = configuredBasePathFile(root);
+    if (configFile) {
+      throw new Error(`Next.js ${configFile} configures basePath without resolved build metadata (.next/routes-manifest.json); run next build or pass effective deployed paths with --routes instead of guessing`);
+    }
+  }
   const add = (url, methods, handler, file, inputGap = null, implicitMethods = []) => {
-    for (const route of pathsFor(url)) routes.push({ path: route, methods, handler, sourceFile: file, inputGap, preserveMethods: true,
+    for (const route of pathsFor(url)) routes.push({ path: applyBasePath(route, metadata.basePath), methods, handler, sourceFile: file, inputGap, preserveMethods: true,
       implicitMethods,
       handlerMethods: handler ? [[handler.name, methods]] : [] });
   };

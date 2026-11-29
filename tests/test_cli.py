@@ -546,6 +546,12 @@ def test_init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs
     empty_spec.write_text("{}", encoding="utf-8")
     bad_jsonl = tmp_path / "bad.jsonl"
     bad_jsonl.write_text("not json\n", encoding="utf-8")
+    array_json = tmp_path / "array.json"
+    array_json.write_text("[]", encoding="utf-8")
+    bad_route_json = tmp_path / "bad-route.json"
+    bad_route_json.write_text(json.dumps({"/health/": "bad"}), encoding="utf-8")
+    bad_type_json = tmp_path / "bad-type.json"
+    bad_type_json.write_text(json.dumps({"/health/": {"inputs": {"q": 123}}}), encoding="utf-8")
     previous = json.dumps({"schema_version": "1.0", "routes": {"/kept": {"methods": ["GET"]}}})
 
     for env_var, value in (
@@ -554,6 +560,9 @@ def test_init_fails_clearly_and_preserves_manifest_when_configured_policy_inputs
         ("AIWAF_OPENAPI_SPEC", str(empty_spec)),
         ("AIWAF_INPUTS_FILE", str(tmp_path / "missing.json")),
         ("AIWAF_INPUTS_FILE", str(bad_json)),
+        ("AIWAF_INPUTS_FILE", str(array_json)),
+        ("AIWAF_INPUTS_FILE", str(bad_route_json)),
+        ("AIWAF_INPUTS_FILE", str(bad_type_json)),
         ("AIWAF_OBSERVED_INPUTS", str(tmp_path / "missing.jsonl")),
         ("AIWAF_OBSERVED_INPUTS", str(bad_jsonl)),
     ):

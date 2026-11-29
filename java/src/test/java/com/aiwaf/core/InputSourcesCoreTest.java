@@ -169,12 +169,12 @@ class InputSourcesCoreTest {
                   "application/json": {"schema": {"type": "object", "additionalProperties": true, "properties": {"a": {"type": ["number", "null"]}}}},
                   "text/plain": {"schema": {"type": "string"}}}}}},
               "/union": {"post": {"requestBody": {"content": {
-                "application/x-www-form-urlencoded": {"schema": {"oneOf": [{"type": "object", "properties": {"x": {"type": "boolean"}}}, {"$ref": "#/components/schemas/Item"}]}},
+                "application/x-www-form-urlencoded": {"schema": {"oneOf": [{"type": "object", "additionalProperties": false, "properties": {"x": {"type": "boolean"}}}, {"$ref": "#/components/schemas/Item"}]}},
                 "application/merge-patch+json": {"schema": {"type": "array"}}}}}},
               "/broken": {"post": {"requestBody": {"content": {"application/json": {"schema": {"$ref": "other.json#/X"}}}}}}},
              "components": {
               "parameters": {"Verbose": {"name": "verbose", "in": "query", "schema": {"type": "boolean"}}},
-              "schemas": {"Item": {"allOf": [{"type": "object", "properties": {"name": {"type": "string"}}}, {"properties": {"qty": {"type": "integer"}}}]}}}}
+              "schemas": {"Item": {"allOf": [{"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}}}, {"additionalProperties": false, "properties": {"qty": {"type": "integer"}}}]}}}}
             """;
 
     @Test
@@ -203,12 +203,63 @@ class InputSourcesCoreTest {
         assertEquals(Map.of("q", "text", "*", "*"), observed.get("/search"));
         assertEquals(Map.of("page", "int"), observed.get("/posts/{}"));
         Path declared = Files.writeString(directory.resolve("inputs.json"),
-                "{\"routes\": {\"/a/{id}\": {\"inputs\": {\"n\": \"int\"}}, \"/b\": {\"complete\": false}, \"/c\": \"skipped\"}}");
+                "{\"routes\": {\"/a/{id}\": {\"inputs\": {\"n\": \"int\"}}, \"/b\": {\"complete\": false}}}");
         Map<String, Map<String, Object>> declarations = InputSourcesCore.loadDeclarations(declared);
         assertEquals(Map.of("inputs", Map.of("n", "int"), "complete", true), declarations.get("/a/{}"));
         assertEquals(false, declarations.get("/b").get("complete"));
         assertEquals(2, declarations.size());
-        assertTrue(InputSourcesCore.loadDeclarations(Files.writeString(directory.resolve("null.json"), "3")).isEmpty());
+        for (String invalid : List.of("[]", "null", "3", "{\"routes\": []}", "{\"c\": \"skipped\"}",
+                "{\"/c\": {\"inputs\": []}}", "{\"/c\": {\"inputs\": {\"n\": 123}}}",
+                "{\"/c\": {\"inputs\": {\"n\": \"unknown\"}}}", "{\"/c\": {\"complete\": \"yes\"}}")) {
+            Path invalidFile = Files.writeString(directory.resolve("invalid-inputs.json"), invalid);
+            assertThrows(java.io.IOException.class, () -> InputSourcesCore.loadDeclarations(invalidFile), invalid);
+        }
+    }
+
+    @Test
+    void openapiOpenByDefaultObjectsMatchOmittedAndTrueInManifestAndReview() throws Exception {
+        for (String mode : List.of("omitted", "true", "false")) {
+            String extra = mode.equals("omitted") ? "" : "\"additionalProperties\": " + mode + ", ";
+            String spec = """
+                    {"openapi": "3.0.3", "paths": {"/webhook": {"post": {"requestBody": {"content": {
+                      "application/json": {"schema": {"type": "object", %s"properties": {"event": {"type": "string"}}}}}}}}}}
+                    """.formatted(extra);
+            Map<String, Object> routes = new LinkedHashMap<>();
+            Map<String, Object> route = new LinkedHashMap<>();
+            route.put("methods", List.of("POST"));
+            routes.put("/webhook", route);
+            InputSourcesCore.finalize(routes, new InputSourcesCore.Sources(Map.of(), Map.of(), Map.of(), InputSourcesCore.openapiInputs(JSON.readTree(spec)), Map.of()));
+            boolean expectedComplete = mode.equals("false");
+            assertEquals(expectedComplete, route.get("inputs_complete"), mode);
+            Path manifestFile = Files.writeString(directory.resolve("webhook-" + mode + ".json"), JSON.writeValueAsString(Map.of("routes", routes)));
+            AiwafConfig config = new AiwafConfig();
+            config.privateIpsExempted = false;
+            config.headerValidationEnabled = false;
+            config.rateLimitEnabled = false;
+            config.loggingEnabled = false;
+            config.aiEnabled = false;
+            config.pathManifestPath = manifestFile.toString();
+            config.routeSchemaMode = "enforce";
+            config.strictInputs = true;
+            AiwafRequest request = new AiwafRequest(
+                    "POST",
+                    "/webhook",
+                    "198.51.100.77",
+                    "US",
+                    Map.of("content-type", "application/json"),
+                    Map.of(),
+                    System.currentTimeMillis(),
+                    java.util.Set.of(),
+                    "{\"event\":\"invoice.paid\",\"region\":\"us-east-1\"}"
+            );
+            var decision = new AiwafEngine(config).evaluate(request);
+            if (expectedComplete) {
+                assertFalse(decision.allowed(), mode);
+                assertEquals("schema_unexpected_input", decision.reason(), mode);
+            } else {
+                assertTrue(decision.allowed(), mode);
+            }
+        }
     }
 
     @Test

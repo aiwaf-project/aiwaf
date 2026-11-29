@@ -338,6 +338,9 @@ class AiwafConsoleLogicTest {
         java.nio.file.Files.writeString(directory.resolve("App.java"), VULNERABLE);
         java.nio.file.Path badJson = java.nio.file.Files.writeString(directory.resolve("bad.json"), "{bad json");
         java.nio.file.Path badJsonl = java.nio.file.Files.writeString(directory.resolve("bad.jsonl"), "not json\n");
+        java.nio.file.Path arrayJson = java.nio.file.Files.writeString(directory.resolve("array.json"), "[]");
+        java.nio.file.Path badRouteJson = java.nio.file.Files.writeString(directory.resolve("bad-route.json"), "{\"/orders\": \"bad\"}");
+        java.nio.file.Path badTypeJson = java.nio.file.Files.writeString(directory.resolve("bad-type.json"), "{\"/orders\": {\"inputs\": {\"q\": 123}}}");
         java.nio.file.Path manifest = directory.resolve("paths.json");
         String previous = "{\"routes\": {\"/kept\": {\"methods\": [\"GET\"]}}}";
 
@@ -350,6 +353,9 @@ class AiwafConsoleLogicTest {
         for (java.util.List<String> pair : java.util.List.of(
                 java.util.List.of("AIWAF_INPUTS_FILE", directory.resolve("missing.json").toString()),
                 java.util.List.of("AIWAF_INPUTS_FILE", badJson.toString()),
+                java.util.List.of("AIWAF_INPUTS_FILE", arrayJson.toString()),
+                java.util.List.of("AIWAF_INPUTS_FILE", badRouteJson.toString()),
+                java.util.List.of("AIWAF_INPUTS_FILE", badTypeJson.toString()),
                 java.util.List.of("AIWAF_OPENAPI_SPEC", directory.resolve("missing-spec.json").toString()),
                 java.util.List.of("AIWAF_OPENAPI_SPEC", badJson.toString()),
                 java.util.List.of("AIWAF_OBSERVED_INPUTS", directory.resolve("missing.jsonl").toString()),

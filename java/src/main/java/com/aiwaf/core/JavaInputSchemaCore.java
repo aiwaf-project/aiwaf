@@ -467,41 +467,105 @@ public final class JavaInputSchemaCore {
             Map.entry("asDouble", "float"), Map.entry("doubleValue", "float"), Map.entry("asBoolean", "bool"),
             Map.entry("booleanValue", "bool"), Map.entry("asText", "text"), Map.entry("textValue", "text"));
     private static final Set<String> NODE_KEYS = Set.of("get", "path", "has", "hasNonNull", "findValue");
+    private static final Set<String> NODE_PREDICATES = Set.of(
+            "has", "hasNonNull", "isNull", "isMissingNode", "isObject", "isArray",
+            "isTextual", "isNumber", "isInt", "isBoolean", "isEmpty", "size");
+
+    private static boolean applyDtoClass(CompilationUnitTree unit, ExpressionTree classExpr, Tree at,
+                                         Map<String, String> inputs, Gaps gaps, Dtos dtos) {
+        if (!(classExpr instanceof MemberSelectTree literal) || !literal.getIdentifier().contentEquals("class")) {
+            return false;
+        }
+        Map<String, String> fields = dtos.fields(literal.getExpression(), 0);
+        if (fields == null) {
+            String[] why = dtos.why(literal.getExpression());
+            gaps.add(unit, why[0], why[1], at);
+            return true;
+        }
+        fields.forEach((name, kind) -> merge(inputs, name, kind));
+        fields.forEach((name, kind) -> merge(gaps.body, name, kind));
+        gaps.nested.putAll(dtos.nested(literal.getExpression()));
+        return true;
+    }
+
+    private static boolean isReaderForDtoRead(MethodInvocationTree parse) {
+        return parse.getMethodSelect() instanceof MemberSelectTree parser
+                && parser.getIdentifier().contentEquals("readValue")
+                && parse.getArguments().size() == 1
+                && parser.getExpression() instanceof MethodInvocationTree readerCall
+                && readerCall.getMethodSelect() instanceof MemberSelectTree readerSel
+                && readerSel.getIdentifier().contentEquals("readerFor")
+                && readerCall.getArguments().size() == 1;
+    }
+
+    /**
+     * If a request reader/stream local variable is only passed straight to a Jackson parser call,
+     * returns the TreePath of that use so Jackson inference can analyze it cleanly.
+     */
+    private static TreePath singleReaderParse(CompilationUnitTree unit, MethodTree method, VariableTree local) {
+        if (method.getBody() == null) return null;
+        String varName = local.getName().toString();
+        List<TreePath> uses = new ArrayList<>();
+        new TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitIdentifier(IdentifierTree node, Void unused) {
+                if (!node.getName().contentEquals(varName)) return null;
+                TreePath path = getCurrentPath();
+                Tree parent = path.getParentPath() == null ? null : path.getParentPath().getLeaf();
+                if (parent == local) return null;
+                if (parent instanceof BinaryTree binary
+                        && (binary.getKind() == Tree.Kind.EQUAL_TO || binary.getKind() == Tree.Kind.NOT_EQUAL_TO)
+                        && (binary.getLeftOperand().getKind() == Tree.Kind.NULL_LITERAL || binary.getRightOperand().getKind() == Tree.Kind.NULL_LITERAL)) {
+                    return null;
+                }
+                uses.add(path);
+                return null;
+            }
+        }.scan(TreePath.getPath(unit, method.getBody()), null);
+        if (uses.size() != 1) return null;
+        TreePath usePath = uses.get(0);
+        Tree parent = usePath.getParentPath() == null ? null : usePath.getParentPath().getLeaf();
+        if (!(parent instanceof MethodInvocationTree parse) || parse.getArguments().isEmpty()
+                || parse.getArguments().get(0) != usePath.getLeaf()
+                || !(parse.getMethodSelect() instanceof MemberSelectTree parser)) {
+            return null;
+        }
+        String how = parser.getIdentifier().toString();
+        return how.equals("readValue") || how.equals("readTree") ? usePath : null;
+    }
 
     /**
      * The raw body parsed with Jackson, when what it gives can be followed: readValue(body,
-     * Dto.class) gives the class's fields; readTree(body) into a local whose every use reads a
-     * constant key (node.get("sku").asText(), node.path("qty").asInt()) gives those keys. Whether
-     * it was; anything else stays a raw body read.
+     * Dto.class) gives the class's fields; readTree(body) into a local or direct chain whose reads
+     * use constant keys (node.get("sku").asText(), node.path("qty").asInt()) gives those keys.
      */
-    private static boolean parsedBody(CompilationUnitTree unit, MethodTree method, TreePath streamPath, MethodInvocationTree stream,
+    private static boolean parsedBody(CompilationUnitTree unit, MethodTree method, TreePath streamPath, ExpressionTree stream,
                                       Map<String, String> inputs, Gaps gaps, Dtos dtos) {
         TreePath parsePath = streamPath.getParentPath();
         if (parsePath == null || !(parsePath.getLeaf() instanceof MethodInvocationTree parse) || parse.getArguments().isEmpty()
                 || parse.getArguments().get(0) != stream || !(parse.getMethodSelect() instanceof MemberSelectTree parser)) return false;
         String how = parser.getIdentifier().toString();
-        if (how.equals("readValue") && parse.getArguments().size() == 2
-                && parse.getArguments().get(1) instanceof MemberSelectTree literal && literal.getIdentifier().contentEquals("class")) {
-            Map<String, String> fields = dtos.fields(literal.getExpression(), 0);
-            if (fields == null) {
-                String[] why = dtos.why(literal.getExpression());
-                gaps.add(unit, why[0], why[1], parse);
-                return true;
-            }
-            fields.forEach((name, kind) -> merge(inputs, name, kind));
-            fields.forEach((name, kind) -> merge(gaps.body, name, kind));
-            gaps.nested.putAll(dtos.nested(literal.getExpression()));
-            return true;
+        if (how.equals("readValue") && parse.getArguments().size() == 2) {
+            return applyDtoClass(unit, parse.getArguments().get(1), parse, inputs, gaps, dtos);
+        }
+        if (isReaderForDtoRead(parse)) {
+            MethodInvocationTree readerCall = (MethodInvocationTree) parser.getExpression();
+            return applyDtoClass(unit, readerCall.getArguments().get(0), parse, inputs, gaps, dtos);
         }
         if (!how.equals("readTree")) return false;
-        if (parsePath.getParentPath() == null
-                || !(parsePath.getParentPath().getLeaf() instanceof VariableTree local) || local.getInitializer() != parse) {
-            unknownTree(unit, parse, "$body", gaps);
-            return false;
-        }
         Map<String, Set<String>> nested = new java.util.TreeMap<>();
         Set<String> open = new java.util.TreeSet<>();
-        Map<String, String> keys = nodeKeys(unit, method, local.getName().toString(), "", nested, open);
+        Map<String, String> keys;
+        if (parsePath.getParentPath() != null
+                && parsePath.getParentPath().getLeaf() instanceof VariableTree local && local.getInitializer() == parse) {
+            Set<String> activeVars = new java.util.HashSet<>();
+            keys = nodeKeys(unit, method, local.getName().toString(), "", nested, open, activeVars, dtos);
+        } else {
+            keys = new LinkedHashMap<>();
+            if (!inspectChain(unit, method, parsePath, "", nested, open, keys, new java.util.HashSet<>(), dtos)) {
+                keys = null;
+            }
+        }
         if (keys == null) {
             unknownTree(unit, parse, "$body", gaps);
             return false;
@@ -532,62 +596,178 @@ public final class JavaInputSchemaCore {
         gaps.unknown.add(item);
     }
 
+    private static boolean inspectChain(CompilationUnitTree unit, MethodTree method, TreePath rootPath, String prefix,
+                                        Map<String, Set<String>> nested, Set<String> open, Map<String, String> keys,
+                                        Set<String> activeVars, Dtos dtos) {
+        TreePath call = keyCall(rootPath);
+        String key = call == null ? null : keyOf(call);
+        if (key == null) return false;
+        String path = prefix + key;
+        String kind = "text";
+        // Down a chain of constant keys (or array element index .get(i) / .path(0)): each level records nested keys.
+        while (true) {
+            TreePath next = keyCall(call);
+            if (next == null) break;
+            String deeper = keyOf(next);
+            if (deeper != null) {
+                nested.computeIfAbsent(path, item -> new java.util.TreeSet<>()).add(deeper);
+                path = path + "." + deeper;
+                call = next;
+                continue;
+            }
+            if (isIndexCall(next)) {
+                path = path + "[]";
+                call = next;
+                continue;
+            }
+            break;
+        }
+        TreePath outer = call.getParentPath();
+        if (outer != null && outer.getLeaf() instanceof MemberSelectTree accessor
+                && outer.getParentPath() != null && outer.getParentPath().getLeaf() instanceof MethodInvocationTree outerCall) {
+            String accessorName = accessor.getIdentifier().toString();
+            if (NODE_KINDS.containsKey(accessorName)) {
+                if (path.equals(prefix + key)) kind = NODE_KINDS.get(accessorName);
+            } else if (!NODE_PREDICATES.contains(accessorName) || !outerCall.getArguments().isEmpty()) {
+                open.add(path);
+            }
+        } else if (outer != null && outer.getLeaf() instanceof BinaryTree binary
+                && (binary.getKind() == Tree.Kind.EQUAL_TO || binary.getKind() == Tree.Kind.NOT_EQUAL_TO)
+                && (binary.getLeftOperand().getKind() == Tree.Kind.NULL_LITERAL || binary.getRightOperand().getKind() == Tree.Kind.NULL_LITERAL)) {
+            // Null guard on a subtree (node.get("order") != null) doesn't expose extra properties.
+        } else if (outer != null && outer.getLeaf() instanceof com.sun.source.tree.EnhancedForLoopTree loop && loop.getExpression() == call.getLeaf()) {
+            String loopPrefix = path.endsWith("[]") ? path + "." : path + "[].";
+            Map<String, Set<String>> inner = new java.util.TreeMap<>();
+            Map<String, String> element = nodeKeys(unit, method, loop.getVariable().getName().toString(), loopPrefix, inner, open, activeVars, dtos);
+            if (element == null || element.isEmpty()) open.add(path);
+            else {
+                String containerKey = path.endsWith("[]") ? path : path + "[]";
+                nested.computeIfAbsent(containerKey, item -> new java.util.TreeSet<>()).addAll(element.keySet());
+                inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
+            }
+        } else if (outer != null && outer.getLeaf() instanceof VariableTree subVar && subVar.getInitializer() == call.getLeaf()) {
+            String subPrefix = path.endsWith("[]") ? path + "." : path + ".";
+            Map<String, Set<String>> inner = new java.util.TreeMap<>();
+            Map<String, String> subKeys = nodeKeys(unit, method, subVar.getName().toString(), subPrefix, inner, open, activeVars, dtos);
+            if (subKeys == null) {
+                open.add(path);
+            } else {
+                String parentKey = path.endsWith("[]") ? path : path;
+                if (!subKeys.isEmpty()) nested.computeIfAbsent(parentKey, item -> new java.util.TreeSet<>()).addAll(subKeys.keySet());
+                inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
+            }
+        } else if (outer != null && outer.getLeaf() instanceof MethodInvocationTree treeCall
+                && treeCall.getMethodSelect() instanceof MemberSelectTree treeSelect
+                && treeSelect.getIdentifier().contentEquals("treeToValue")
+                && treeCall.getArguments().size() == 2 && treeCall.getArguments().get(0) == call.getLeaf()
+                && treeCall.getArguments().get(1) instanceof MemberSelectTree dtoLiteral && dtoLiteral.getIdentifier().contentEquals("class")) {
+            Map<String, String> dtoFields = dtos.fields(dtoLiteral.getExpression(), 0);
+            if (dtoFields == null) open.add(path);
+            else {
+                String containerKey = path.endsWith("[]") ? path : path;
+                nested.computeIfAbsent(containerKey, item -> new java.util.TreeSet<>()).addAll(dtoFields.keySet());
+                dtos.nested(dtoLiteral.getExpression()).forEach((subPath, subKeys) ->
+                        nested.computeIfAbsent(containerKey + "." + subPath, item -> new java.util.TreeSet<>()).addAll(subKeys));
+            }
+        } else if (!(call.getLeaf() instanceof MethodInvocationTree mCall
+                && mCall.getMethodSelect() instanceof MemberSelectTree mSel
+                && Set.of("has", "hasNonNull").contains(mSel.getIdentifier().toString()))) {
+            open.add(path);
+        }
+        if (!prefix.isEmpty() || !path.equals(key)) merge(keys, key, "text");
+        else merge(keys, key, kind);
+        return true;
+    }
+
     /**
      * The constant keys a JsonNode local is read with, and their types, or null when it's used any
-     * other way. Keys read further down a chain (node.get("order").get("qty").asInt()) go in nested
-     * by path (order: [qty]), and an array subtree iterated with a for-each loop gives its
-     * elements' keys (lines[]: [sku]). A subtree used any other way (passed on, stored) has its path
-     * in open, so its shape is left unknown.
+     * other way. Keys read further down a chain (node.get("order").get("qty").asInt()), through
+     * subtree locals (JsonNode order = node.get("order")), or iterated with for-each/indexed loops
+     * go in nested by path.
      */
     private static Map<String, String> nodeKeys(CompilationUnitTree unit, MethodTree method, String name, String prefix,
-                                                Map<String, Set<String>> nested, Set<String> open) {
-        Map<String, String> keys = new LinkedHashMap<>();
-        boolean[] other = {false};
-        new TreePathScanner<Void, Void>() {
-            @Override
-            public Void visitIdentifier(IdentifierTree node, Void unused) {
-                if (!node.getName().contentEquals(name)) return null;
-                TreePath call = keyCall(getCurrentPath());
-                String key = call == null ? null : keyOf(call);
-                if (key == null) {
-                    other[0] = true;
+                                                Map<String, Set<String>> nested, Set<String> open, Set<String> activeVars, Dtos dtos) {
+        if (!activeVars.add(name)) return null;
+        try {
+            Map<String, String> keys = new LinkedHashMap<>();
+            boolean[] other = {false};
+            new TreePathScanner<Void, Void>() {
+                @Override
+                public Void visitIdentifier(IdentifierTree node, Void unused) {
+                    if (!node.getName().contentEquals(name)) return null;
+                    TreePath current = getCurrentPath();
+                    Tree parent = current.getParentPath() == null ? null : current.getParentPath().getLeaf();
+                    if (parent instanceof VariableTree varDecl && varDecl.getName().contentEquals(name)
+                            && current.getParentPath() != null && current.getParentPath().getLeaf() == varDecl) {
+                        // Declaration site itself isn't a read use (except when inside an EnhancedForLoopTree variable).
+                        Tree grand = current.getParentPath().getParentPath() == null ? null : current.getParentPath().getParentPath().getLeaf();
+                        if (!(grand instanceof com.sun.source.tree.EnhancedForLoopTree)) return null;
+                    }
+                    // Direct for-each over a subtree JsonNode local: for (JsonNode line : lines)
+                    if (!prefix.isEmpty() && parent instanceof com.sun.source.tree.EnhancedForLoopTree loop && loop.getExpression() == node) {
+                        String containerKey = prefix.endsWith(".") ? prefix.substring(0, prefix.length() - 1) + "[]" : prefix + "[]";
+                        Map<String, Set<String>> inner = new java.util.TreeMap<>();
+                        Map<String, String> element = nodeKeys(unit, method, loop.getVariable().getName().toString(),
+                                containerKey + ".", inner, open, activeVars, dtos);
+                        if (element == null || element.isEmpty()) {
+                            other[0] = true;
+                        } else {
+                            nested.computeIfAbsent(containerKey, item -> new java.util.TreeSet<>()).addAll(element.keySet());
+                            inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
+                        }
+                        return null;
+                    }
+                    // Indexed array read on a subtree local: lines.get(i).get("sku") or JsonNode line = lines.get(i)
+                    if (!prefix.isEmpty()) {
+                        TreePath indexed = indexCall(current);
+                        if (indexed != null) {
+                            String containerKey = prefix.endsWith(".") ? prefix.substring(0, prefix.length() - 1) + "[]" : prefix + "[]";
+                            TreePath outer = indexed.getParentPath();
+                            if (outer != null && outer.getLeaf() instanceof VariableTree itemVar && itemVar.getInitializer() == indexed.getLeaf()) {
+                                Map<String, Set<String>> inner = new java.util.TreeMap<>();
+                                Map<String, String> element = nodeKeys(unit, method, itemVar.getName().toString(),
+                                        containerKey + ".", inner, open, activeVars, dtos);
+                                if (element == null || element.isEmpty()) other[0] = true;
+                                else {
+                                    nested.computeIfAbsent(containerKey, item -> new java.util.TreeSet<>()).addAll(element.keySet());
+                                    inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
+                                }
+                                return null;
+                            }
+                            Map<String, String> element = new LinkedHashMap<>();
+                            if (inspectChain(unit, method, indexed, containerKey + ".", nested, open, element, activeVars, dtos)) {
+                                if (!element.isEmpty()) {
+                                    nested.computeIfAbsent(containerKey, item -> new java.util.TreeSet<>()).addAll(element.keySet());
+                                }
+                                return null;
+                            }
+                        }
+                    }
+                    // Pure inspection/predicate checks on a subtree variable (lines.size(), order.isMissingNode(), order != null).
+                    if (!prefix.isEmpty()) {
+                        if (parent instanceof MemberSelectTree select && select.getExpression() == node
+                                && NODE_PREDICATES.contains(select.getIdentifier().toString())
+                                && current.getParentPath().getParentPath() != null
+                                && current.getParentPath().getParentPath().getLeaf() instanceof MethodInvocationTree call
+                                && call.getArguments().isEmpty()) {
+                            return null;
+                        }
+                        if (parent instanceof BinaryTree binary
+                                && (binary.getKind() == Tree.Kind.EQUAL_TO || binary.getKind() == Tree.Kind.NOT_EQUAL_TO)
+                                && (binary.getLeftOperand().getKind() == Tree.Kind.NULL_LITERAL || binary.getRightOperand().getKind() == Tree.Kind.NULL_LITERAL)) {
+                            return null;
+                        }
+                    }
+                    if (!inspectChain(unit, method, current, prefix, nested, open, keys, activeVars, dtos)) {
+                        other[0] = true;
+                    }
                     return null;
                 }
-                String path = prefix + key;
-                String kind = "text";
-                // Down a chain of constant keys: each level's keys are the path's nested keys.
-                while (true) {
-                    TreePath next = keyCall(call);
-                    String deeper = next == null ? null : keyOf(next);
-                    if (deeper == null) break;
-                    nested.computeIfAbsent(path, item -> new java.util.TreeSet<>()).add(deeper);
-                    path = path + "." + deeper;
-                    call = next;
-                }
-                TreePath outer = call.getParentPath();
-                if (outer != null && outer.getLeaf() instanceof MemberSelectTree accessor && NODE_KINDS.containsKey(accessor.getIdentifier().toString())
-                        && outer.getParentPath() != null && outer.getParentPath().getLeaf() instanceof MethodInvocationTree) {
-                    // The accessor types the last key: the input's own type when it's the input.
-                    if (path.equals(prefix + key)) kind = NODE_KINDS.get(accessor.getIdentifier().toString());
-                } else if (outer != null && outer.getLeaf() instanceof com.sun.source.tree.EnhancedForLoopTree loop && loop.getExpression() == call.getLeaf()) {
-                    // for (JsonNode line : node.get("lines")): each element's keys.
-                    Map<String, Set<String>> inner = new java.util.TreeMap<>();
-                    Map<String, String> element = nodeKeys(unit, method, loop.getVariable().getName().toString(), path + "[].", inner, open);
-                    if (element == null || element.isEmpty()) open.add(path);
-                    else {
-                        nested.computeIfAbsent(path + "[]", item -> new java.util.TreeSet<>()).addAll(element.keySet());
-                        inner.forEach((at, sub) -> nested.computeIfAbsent(at, item -> new java.util.TreeSet<>()).addAll(sub));
-                    }
-                } else if (!Set.of("has", "hasNonNull").contains(((MemberSelectTree) ((MethodInvocationTree) call.getLeaf()).getMethodSelect()).getIdentifier().toString())) {
-                    // The subtree used whole (passed on, stored): its shape isn't known. has() only tests it.
-                    open.add(path);
-                }
-                if (!prefix.isEmpty() || !path.equals(key)) merge(keys, key, "text");
-                else merge(keys, key, kind);
-                return null;
-            }
-        }.scan(TreePath.getPath(unit, method.getBody()), null);
-        return other[0] ? null : keys;
+            }.scan(TreePath.getPath(unit, method.getBody()), null);
+            return other[0] ? null : keys;
+        } finally {
+            activeVars.remove(name);
+        }
     }
 
     /** The call reading a constant key off what path leads to, as node.get("sku"), or null. */
@@ -597,6 +777,23 @@ public final class JavaInputSchemaCore {
         return up != null && up.getLeaf() instanceof MemberSelectTree select && select.getExpression() == path.getLeaf()
                 && NODE_KEYS.contains(select.getIdentifier().toString())
                 && call != null && call.getLeaf() instanceof MethodInvocationTree read && read.getArguments().size() == 1 ? call : null;
+    }
+
+    private static TreePath indexCall(TreePath path) {
+        TreePath up = path.getParentPath();
+        TreePath call = up == null ? null : up.getParentPath();
+        return up != null && up.getLeaf() instanceof MemberSelectTree select && select.getExpression() == path.getLeaf()
+                && Set.of("get", "path").contains(select.getIdentifier().toString())
+                && call != null && call.getLeaf() instanceof MethodInvocationTree read && read.getArguments().size() == 1
+                && isIndexCall(call) ? call : null;
+    }
+
+    private static boolean isIndexCall(TreePath call) {
+        MethodInvocationTree read = (MethodInvocationTree) call.getLeaf();
+        ExpressionTree arg = read.getArguments().get(0);
+        return (read.getMethodSelect() instanceof MemberSelectTree select && Set.of("get", "path").contains(select.getIdentifier().toString()))
+                && ((arg instanceof LiteralTree literal && literal.getValue() instanceof Number)
+                    || (arg instanceof IdentifierTree));
     }
 
     private static String keyOf(TreePath call) {
@@ -685,9 +882,18 @@ public final class JavaInputSchemaCore {
                     } else {
                         gaps.add(unit, "dynamic_key", "request." + called + " is called with a key that isn't a constant", call);
                     }
-                } else if (("getInputStream".equals(called) || "getReader".equals(called)) && call instanceof MethodInvocationTree stream
-                        && parsedBody(unit, method, callPath, stream, inputs, gaps, dtos)) {
-                    return null;  // Parsed with Jackson, and every read of what it parsed followed.
+                } else if (("getInputStream".equals(called) || "getReader".equals(called)) && call instanceof MethodInvocationTree stream) {
+                    if (parsedBody(unit, method, callPath, stream, inputs, gaps, dtos)) {
+                        return null;  // Parsed with Jackson, and every read of what it parsed followed.
+                    }
+                    Tree outer = callPath.getParentPath() == null ? null : callPath.getParentPath().getLeaf();
+                    if (outer instanceof VariableTree local && local.getInitializer() == stream) {
+                        TreePath usePath = singleReaderParse(unit, method, local);
+                        if (usePath != null && parsedBody(unit, method, usePath, (IdentifierTree) usePath.getLeaf(), inputs, gaps, dtos)) {
+                            return null;
+                        }
+                    }
+                    gaps.add(unit, "raw_body", "request." + called + "() reads the raw body or URL", call);
                 } else if (RAW_READS.contains(called)) {
                     String code = Set.of("getParameterMap", "getParameterNames").contains(called) ? "container_whole"
                             : called.equals("getAttribute") ? "helper" : "raw_body";
