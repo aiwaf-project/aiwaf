@@ -100,5 +100,8 @@ jobs:
       - name: Check real Next.js App Router methods
         run: npm run test:next-real --prefix js
 
+      - name: Check real AdonisJS and Sails enforcement and request values
+        run: npm run test:adonis-sails-real --prefix js
+
       - name: Run monorepo test suite
         run: python aiwaf_test.py --coverage --no-rust-build

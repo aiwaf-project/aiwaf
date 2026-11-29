@@ -51,7 +51,9 @@ describe('AdonisJS route lists', () => {
         { pattern: '/f', methods: ['GET'], handler: '#controllers/single_action_controller.js' },
         { pattern: '/g', methods: ['GET'], handler: { type: 'closure', name: 'closure' } },
         { pattern: '/h', methods: ['GET'], handler: 'ReportsController' },
-        { pattern: '/i', methods: ['GET'], handler: { reference: 'StatsController.daily' } }
+        { pattern: '/i', methods: ['GET'], handler: { reference: 'StatsController.daily' } },
+        { pattern: '/j', methods: ['GET'], handler: { method: 'search', reference: [null, 'search'], importExpression: '() => import("./items_controller.js")', name: 'ItemsController' } },
+        { pattern: '/k', methods: ['POST'], handler: { method: 'submit', reference: [null, 'submit'], importExpression: null, name: 'DirectController.submit' } }
       ] },
       null,
       'not a route'
@@ -60,7 +62,8 @@ describe('AdonisJS route lists', () => {
       ['/a', ['GET'], 'UsersController.index'], ['/b', ['POST'], 'UsersController.store'],
       ['/c', ['PUT'], 'PostsController.update'], ['/d', ['GET'], 'OrdersController.show'],
       ['/e', ['GET'], 'Plain.handle'], ['/f', ['GET'], 'SingleActionController.handle'], ['/g', ['GET'], ''],
-      ['/h', ['GET'], 'ReportsController.handle'], ['/i', ['GET'], 'StatsController.daily']
+      ['/h', ['GET'], 'ReportsController.handle'], ['/i', ['GET'], 'StatsController.daily'],
+      ['/j', ['GET'], 'ItemsController.search'], ['/k', ['POST'], 'DirectController.submit']
     ]);
     expect(routes[0].handlerMethods).toEqual([['index', ['GET']]]);
     expect(routes[6].handlerMethods).toBeUndefined();

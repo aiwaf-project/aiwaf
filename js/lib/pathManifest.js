@@ -720,7 +720,10 @@ function adonisView(handler) {
     // The router's own: { method: 'index', reference: '#controllers/users_controller.index',
     // importExpression: '#controllers/users_controller' }; list:routes' { moduleNameOrPath, method }.
     method = handler.method ? String(handler.method) : '';
-    reference = String(handler.importExpression || handler.moduleNameOrPath || handler.reference || handler.name || '');
+    const expr = typeof handler.importExpression === 'string' && !/^(?:function\b|\(|async\b)/.test(handler.importExpression.trim())
+      ? handler.importExpression : '';
+    const ref = typeof handler.reference === 'string' ? handler.reference : '';
+    reference = String(expr || handler.moduleNameOrPath || ref || handler.name || '');
     if (method && reference.endsWith(`.${method}`)) reference = reference.slice(0, -(method.length + 1));
   }
   if (!reference || reference === 'closure') return '';
