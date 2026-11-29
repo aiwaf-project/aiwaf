@@ -297,7 +297,12 @@ async function main() {
     await runSails(root);
     console.log('PASS: real AdonisJS and Sails apps preserve paths, repeated query order, JSON/form bodies, and enforce generated schemas across off, regular, and WASM modes.');
   } finally {
-    await require('../utils/db').destroy();
+    try {
+      const db = require('../utils/db');
+      if (db.available()) await db.destroy();
+    } catch (error) {
+      if (error?.code !== 'AIWAF_SQLITE_UNAVAILABLE' && error?.code !== 'MODULE_NOT_FOUND') throw error;
+    }
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
