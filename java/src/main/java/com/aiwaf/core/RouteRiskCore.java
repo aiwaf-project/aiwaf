@@ -382,7 +382,9 @@ public final class RouteRiskCore {
         for (Object entry : routes.values()) {
             if (entry instanceof Map<?, ?> data) {
                 for (String key : List.of("injection_risks", "inputs", "inputs_complete", "inputs_incomplete", "inputs_by_method", "inputs_nested",
-                        "inputs_types_by_method", "inputs_types_by_location", "inputs_unknown")) ((Map<String, Object>) data).remove(key);
+                        "inputs_types_by_method", "inputs_types_by_location", "inputs_unknown", "inputs_proven", "inputs_untyped")) {
+                    ((Map<String, Object>) data).remove(key);
+                }
             }
         }
         int linked = 0;
@@ -429,6 +431,8 @@ public final class RouteRiskCore {
                             ? (Map<String, Object>) saved : new TreeMap<>();
                     Map<String, Object> codeUnlocated = target.get("_input_unlocated") instanceof Map<?, ?> saved
                             ? (Map<String, Object>) saved : new TreeMap<>();
+                    Map<String, Object> codeUnlocatedTypes = target.get("_input_unlocated_types") instanceof Map<?, ?> saved
+                            ? (Map<String, Object>) saved : new TreeMap<>();
                     for (String view : matched) {
                         Object methods = viewMethods.getOrDefault(view, target.getOrDefault("methods", List.of()));
                         List<String> serves = new ArrayList<>();
@@ -452,12 +456,21 @@ public final class RouteRiskCore {
                             Set<String> unlocated = new TreeSet<>((java.util.Collection<String>) codeUnlocated.getOrDefault(upper, List.of()));
                             unlocated.addAll(entry.unlocated());
                             codeUnlocated.put(upper, List.copyOf(unlocated));
+                            Map<String, String> unlocatedTyped = (Map<String, String>) codeUnlocatedTypes.computeIfAbsent(upper, key -> new TreeMap<String, String>());
+                            entry.unlocatedTypes().forEach((name, kind) -> unlocatedTyped.merge(name, kind, (old, now) -> old.equals(now) ? old : "text"));
                         }
                     }
                     target.put("_input_methods", claims);
                     target.put("_input_types", codeTypes);
                     target.put("_input_locations", codeLocations);
                     target.put("_input_unlocated", codeUnlocated);
+                    target.put("_input_unlocated_types", codeUnlocatedTypes);
+                    if (!entry.unproven().isEmpty()) {
+                        Set<String> unproven = target.get("_input_unproven") instanceof java.util.Collection<?> saved
+                                ? new TreeSet<>((java.util.Collection<String>) saved) : new TreeSet<>();
+                        unproven.addAll(entry.unproven());
+                        target.put("_input_unproven", unproven);
+                    }
                     // An input's inner keys are only known when every handler reading it has them.
                     Map<String, Object> nested = target.get("_nested") instanceof Map<?, ?> saved ? (Map<String, Object>) saved : new TreeMap<>();
                     Set<String> flat = target.get("_flat") instanceof Set<?> saved ? (Set<String>) saved : new TreeSet<>();

@@ -308,6 +308,62 @@ public final class InputSourcesCore {
             "int", "integer", "long", "bigint", "float", "number", "double", "decimal",
             "bool", "boolean", "uuid", "text", "string");
 
+    private static void parseLocationFields(Path file, String routeKey, String scope, JsonNode whereNode,
+                                            Map<String, String> inputs,
+                                            Map<String, Map<String, Map<String, String>>> typedLocations,
+                                            Map<String, Map<String, Set<String>>> resolvedLocations) throws IOException {
+        if (whereNode == null || !whereNode.isObject()) {
+            throw new IOException(file + " route \"" + routeKey + "\" locations must be a JSON object");
+        }
+        for (Iterator<Map.Entry<String, JsonNode>> locs = whereNode.fields(); locs.hasNext(); ) {
+            Map.Entry<String, JsonNode> locEntry = locs.next();
+            String where = locEntry.getKey();
+            if (!Set.of("query", "body").contains(where)) {
+                throw new IOException(file + " route \"" + routeKey + "\" unknown location \"" + where + "\"");
+            }
+            JsonNode fieldsNode = locEntry.getValue();
+            if (fieldsNode != null && fieldsNode.isArray()) {
+                Set<String> names = resolvedLocations
+                        .computeIfAbsent(scope, key -> new TreeMap<>())
+                        .computeIfAbsent(where, key -> new TreeSet<>());
+                for (JsonNode item : fieldsNode) {
+                    if (item == null || !item.isTextual() || item.asText().isBlank()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" location \"" + where + "\" must contain field name strings");
+                    }
+                    names.add(item.asText());
+                }
+            } else if (fieldsNode != null && fieldsNode.isObject()) {
+                Map<String, String> into = typedLocations
+                        .computeIfAbsent(scope, key -> new TreeMap<>())
+                        .computeIfAbsent(where, key -> new TreeMap<>());
+                Set<String> names = resolvedLocations
+                        .computeIfAbsent(scope, key -> new TreeMap<>())
+                        .computeIfAbsent(where, key -> new TreeSet<>());
+                for (Iterator<Map.Entry<String, JsonNode>> fIt = fieldsNode.fields(); fIt.hasNext(); ) {
+                    Map.Entry<String, JsonNode> f = fIt.next();
+                    String fName = f.getKey();
+                    if (fName == null || fName.isBlank()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" contains an empty input field name");
+                    }
+                    JsonNode fVal = f.getValue();
+                    if (fVal == null || !fVal.isTextual()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fName + "\" must have a type string");
+                    }
+                    String normalized = fVal.asText().trim().toLowerCase(Locale.ROOT);
+                    if (!DECLARATION_TYPES.contains(normalized)) {
+                        throw new IOException(file + " route \"" + routeKey + "\" input \"" + fName + "\" has invalid type: " + fVal.asText());
+                    }
+                    String mapped = kind(normalized);
+                    into.put(fName, mapped);
+                    merge(inputs, fName, mapped);
+                    names.add(fName);
+                }
+            } else {
+                throw new IOException(file + " route \"" + routeKey + "\" location \"" + where + "\" must be a JSON object or array");
+            }
+        }
+    }
+
     /** .aiwaf/inputs.json: {"/route": {"inputs": {...}, "complete": true}}, optionally under "routes". */
     public static Map<String, Map<String, Object>> loadDeclarations(Path file) throws IOException {
         JsonNode loaded = JSON.readTree(Files.readString(file));
@@ -355,9 +411,56 @@ public final class InputSourcesCore {
                     inputs.put(fieldName, kind(normalized));
                 }
             }
+            Map<String, Map<String, Map<String, String>>> typedLocations = new TreeMap<>();
+            Map<String, Map<String, Set<String>>> resolvedLocations = new TreeMap<>();
+            for (String locKey : List.of("locations", "inputs_types_by_location")) {
+                if (!spec.has(locKey)) continue;
+                JsonNode locNode = spec.get(locKey);
+                if (locNode == null || !locNode.isObject()) {
+                    throw new IOException(file + " route \"" + routeKey + "\" field \"" + locKey + "\" must be a JSON object");
+                }
+                boolean hasDirectLocation = locNode.has("query") || locNode.has("body");
+                if (hasDirectLocation && locKey.equals("locations")) {
+                    parseLocationFields(file, routeKey, "*", locNode, inputs, typedLocations, resolvedLocations);
+                } else {
+                    for (Iterator<Map.Entry<String, JsonNode>> methods = locNode.fields(); methods.hasNext(); ) {
+                        Map.Entry<String, JsonNode> mEntry = methods.next();
+                        String verb = mEntry.getKey() == null ? "" : mEntry.getKey().trim().toUpperCase(Locale.ROOT);
+                        if (!OPENAPI_METHODS.contains(verb)) {
+                            throw new IOException(file + " route \"" + routeKey + "\" unknown HTTP method \"" + mEntry.getKey() + "\"");
+                        }
+                        parseLocationFields(file, routeKey, verb, mEntry.getValue(), inputs, typedLocations, resolvedLocations);
+                    }
+                }
+            }
+            Map<String, List<String>> nested = new TreeMap<>();
+            if (spec.has("inputs_nested")) {
+                JsonNode nestedNode = spec.get("inputs_nested");
+                if (nestedNode == null || !nestedNode.isObject()) {
+                    throw new IOException(file + " route \"" + routeKey + "\" field \"inputs_nested\" must be a JSON object");
+                }
+                for (Iterator<Map.Entry<String, JsonNode>> nIt = nestedNode.fields(); nIt.hasNext(); ) {
+                    Map.Entry<String, JsonNode> nEntry = nIt.next();
+                    String pathKey = nEntry.getKey();
+                    if (pathKey == null || pathKey.isBlank() || nEntry.getValue() == null || !nEntry.getValue().isArray()) {
+                        throw new IOException(file + " route \"" + routeKey + "\" inputs_nested entry \"" + pathKey + "\" must be an array of field names");
+                    }
+                    Set<String> childNames = new TreeSet<>();
+                    for (JsonNode child : nEntry.getValue()) {
+                        if (child == null || !child.isTextual() || child.asText().isBlank()) {
+                            throw new IOException(file + " route \"" + routeKey + "\" inputs_nested \"" + pathKey + "\" must contain field name strings");
+                        }
+                        childNames.add(child.asText());
+                    }
+                    nested.put(pathKey, List.copyOf(childNames));
+                }
+            }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("inputs", inputs);
             out.put("complete", !spec.has("complete") || spec.get("complete").asBoolean(true));
+            if (!typedLocations.isEmpty()) out.put("locations", typedLocations);
+            if (!resolvedLocations.isEmpty()) out.put("resolved_locations", resolvedLocations);
+            if (!nested.isEmpty()) out.put("nested", nested);
             declared.put(canonical(routeKey), out);
         }
         return declared;
@@ -398,6 +501,8 @@ public final class InputSourcesCore {
                 if (!OPENAPI_METHODS.contains(method) || !entry.getValue().isObject()) continue;
                 JsonNode operation = entry.getValue();
                 Map<String, String> found = new LinkedHashMap<>();
+                Map<String, String> queryTypes = new LinkedHashMap<>();
+                Map<String, String> bodyTypes = new LinkedHashMap<>();
                 List<Map<String, Object>> reasons = new ArrayList<>();
                 List<JsonNode> parameters = new ArrayList<>();
                 item.path("parameters").forEach(parameters::add);
@@ -414,12 +519,16 @@ public final class InputSourcesCore {
                         reasons.add(reason("container_whole", "query parameter " + parameter.path("name").asText() + " is a free-form object"));
                         continue;
                     }
-                    found.put(parameter.path("name").asText(), openapiKind(schema));
+                    String paramName = parameter.path("name").asText();
+                    String paramKind = openapiKind(schema);
+                    found.put(paramName, paramKind);
+                    queryTypes.put(paramName, paramKind);
                 }
                 Map<String, Object> queryContract = new LinkedHashMap<>();
                 queryContract.put("inputs", new LinkedHashMap<>(found));
                 queryContract.put("complete", reasons.isEmpty());
                 queryContract.put("reasons", new ArrayList<>(reasons));
+                if (!queryTypes.isEmpty()) queryContract.put("locations", Map.of("query", new LinkedHashMap<>(queryTypes)));
                 JsonNode body = resolve(spec, operation.path("requestBody"));
                 if (body != null) {
                     for (Iterator<Map.Entry<String, JsonNode>> contents = body.path("content").fields(); contents.hasNext(); ) {
@@ -427,7 +536,10 @@ public final class InputSourcesCore {
                         String media = content.getKey().split(";")[0].trim();
                         if (Set.of("application/json", "application/x-www-form-urlencoded", "multipart/form-data").contains(media)
                                 || media.endsWith("+json")) {
-                            properties(spec, content.getValue().path("schema"), reasons, 0).forEach((name, kind) -> merge(found, name, kind));
+                            properties(spec, content.getValue().path("schema"), reasons, 0).forEach((name, kind) -> {
+                                merge(found, name, kind);
+                                merge(bodyTypes, name, kind);
+                            });
                         } else {
                             reasons.add(reason("raw_body", "the body is " + content.getKey()));
                         }
@@ -437,6 +549,10 @@ public final class InputSourcesCore {
                 out.put("inputs", found);
                 out.put("complete", reasons.isEmpty());
                 out.put("reasons", reasons);
+                Map<String, Map<String, String>> locations = new TreeMap<>();
+                if (!queryTypes.isEmpty()) locations.put("query", queryTypes);
+                if (!bodyTypes.isEmpty()) locations.put("body", bodyTypes);
+                if (!locations.isEmpty()) out.put("locations", locations);
                 OPENAPI_QUERY_CONTRACTS.put(out, queryContract);
                 result.computeIfAbsent(canonical(path.getKey()), key -> new TreeMap<>()).put(method, out);
             }
@@ -765,8 +881,15 @@ public final class InputSourcesCore {
                     ? (Map<String, Map<String, Map<String, String>>>) savedLocations : Map.of();
             Map<String, Collection<String>> codeUnlocated = data.remove("_input_unlocated") instanceof Map<?, ?> savedUnlocated
                     ? (Map<String, Collection<String>>) savedUnlocated : Map.of();
+            Map<String, Map<String, String>> codeUnlocatedTypes = data.remove("_input_unlocated_types") instanceof Map<?, ?> savedUnlocatedTypes
+                    ? (Map<String, Map<String, String>>) savedUnlocatedTypes : Map.of();
+            Set<String> unprovenFields = new TreeSet<>();
+            if (data.remove("_input_unproven") instanceof Collection<?> savedUnproven) {
+                savedUnproven.forEach(item -> unprovenFields.add(String.valueOf(item)));
+            }
             Set<String> shared = new TreeSet<>();
-            Map<String, Object> nested = data.remove("_nested") instanceof Map<?, ?> savedNested ? (Map<String, Object>) savedNested : Map.of();
+            Map<String, Object> nested = data.remove("_nested") instanceof Map<?, ?> savedNested
+                    ? new TreeMap<>((Map<String, Object>) savedNested) : new TreeMap<>();
             Set<String> flat = new TreeSet<>();
             if (data.remove("_flat") instanceof Collection<?> savedFlat) savedFlat.forEach(name -> flat.add(String.valueOf(name)));
             boolean read = data.containsKey("inputs_complete");
@@ -808,16 +931,88 @@ public final class InputSourcesCore {
             }
             String key = canonical(route.getKey());
             boolean authoritative = false;
+            List<String> routeVerbs = data.get("methods") instanceof List<?> listedVerbs && !listedVerbs.isEmpty()
+                    ? listedVerbs.stream().map(value -> String.valueOf(value).toUpperCase(Locale.ROOT)).toList()
+                    : List.of("GET", "POST", "PUT", "PATCH", "DELETE");
+            Map<String, Map<String, Map<String, String>>> declaredFileLocations = new TreeMap<>();
+            Map<String, Map<String, Set<String>>> resolvedLocationNames = new TreeMap<>();
             for (Map<String, Object> declared : Arrays.asList(sources.annotations().get(route.getKey()), sources.declarations().get(key))) {
                 if (declared == null) continue;
-                found.putAll((Map<String, String>) declared.getOrDefault("inputs", Map.of()));
-                shared.addAll(((Map<String, String>) declared.getOrDefault("inputs", Map.of())).keySet());
-                flat.addAll(((Map<String, String>) declared.getOrDefault("inputs", Map.of())).keySet());
+                Map<String, String> declaredInputs = (Map<String, String>) declared.getOrDefault("inputs", Map.of());
+                if (declared.containsKey("locations")) {
+                    declaredInputs.forEach((name, kind) -> merge(found, name, kind));
+                } else {
+                    found.putAll(declaredInputs);
+                }
+                if (!declaredInputs.isEmpty() && !declared.containsKey("locations")) {
+                    shared.addAll(declaredInputs.keySet());
+                    flat.addAll(declaredInputs.keySet());
+                }
+                if (declared.get("locations") instanceof Map<?, ?> locs) {
+                    locs.forEach((scopeObj, whereObj) -> {
+                        String scope = String.valueOf(scopeObj);
+                        List<String> targets = "*".equals(scope) ? routeVerbs : List.of(scope.toUpperCase(Locale.ROOT));
+                        if (whereObj instanceof Map<?, ?> whereMap) {
+                            whereMap.forEach((placeObj, fieldsObj) -> {
+                                String place = String.valueOf(placeObj);
+                                if (fieldsObj instanceof Map<?, ?> fieldsMap) {
+                                    for (String verb : targets) {
+                                        Map<String, String> into = declaredFileLocations
+                                                .computeIfAbsent(verb, item -> new TreeMap<>())
+                                                .computeIfAbsent(place, item -> new TreeMap<>());
+                                        fieldsMap.forEach((fName, fKind) -> merge(into, String.valueOf(fName), String.valueOf(fKind)));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                if (declared.get("resolved_locations") instanceof Map<?, ?> resolvedMap) {
+                    resolvedMap.forEach((scopeObj, whereObj) -> {
+                        String scope = String.valueOf(scopeObj);
+                        List<String> targets = "*".equals(scope) ? routeVerbs : List.of(scope.toUpperCase(Locale.ROOT));
+                        if (whereObj instanceof Map<?, ?> whereMap) {
+                            whereMap.forEach((placeObj, namesObj) -> {
+                                String place = String.valueOf(placeObj);
+                                if (namesObj instanceof Collection<?> names) {
+                                    for (String verb : targets) {
+                                        Set<String> into = resolvedLocationNames
+                                                .computeIfAbsent(verb, item -> new TreeMap<>())
+                                                .computeIfAbsent(place, item -> new TreeSet<>());
+                                        names.forEach(n -> into.add(String.valueOf(n)));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                if (declared.get("nested") instanceof Map<?, ?> nestedMap) {
+                    nestedMap.forEach((pathKey, children) -> {
+                        if (children instanceof Collection<?> list) {
+                            String pathStr = String.valueOf(pathKey);
+                            Set<String> merged = new TreeSet<>(nested.get(pathStr) instanceof Collection<?> old
+                                    ? old.stream().map(String::valueOf).toList() : List.of());
+                            list.forEach(item -> merged.add(String.valueOf(item)));
+                            nested.put(pathStr, List.copyOf(merged));
+                            flat.remove(topOf(pathStr));
+                        }
+                    });
+                }
                 authoritative = !Boolean.FALSE.equals(declared.get("complete")) || authoritative;
                 read = true;
             }
+            resolvedLocationNames.forEach((verb, whereMap) -> whereMap.forEach((place, names) -> names.forEach(name -> {
+                String codeKind = codeUnlocatedTypes.getOrDefault(verb, Map.of()).get(name);
+                if (codeKind != null) {
+                    declaredFileLocations
+                            .computeIfAbsent(verb, item -> new TreeMap<>())
+                            .computeIfAbsent(place, item -> new TreeMap<>())
+                            .putIfAbsent(name, codeKind);
+                }
+            })));
             Map<String, Map<String, Object>> operations = sources.openapi().get(key);
             Map<String, Map<String, String>> openapiTypes = new TreeMap<>();
+            Map<String, Map<String, Map<String, String>>> openapiLocations = new TreeMap<>();
             Set<String> implicit = new HashSet<>();
             if (data.get("implicit_methods") instanceof Collection<?> implicitList) {
                 implicitList.forEach(item -> implicit.add(String.valueOf(item).toUpperCase(Locale.ROOT)));
@@ -847,6 +1042,17 @@ public final class InputSourcesCore {
                         merge(openapiTypes.computeIfAbsent(method, item -> new TreeMap<>()), name, kind);
                         claims.computeIfAbsent(method, item -> new TreeSet<>()).add(name);
                     });
+                    if (operation.get("locations") instanceof Map<?, ?> opLocations) {
+                        opLocations.forEach((whereObj, typesObj) -> {
+                            String where = String.valueOf(whereObj);
+                            if (typesObj instanceof Map<?, ?> types) {
+                                Map<String, String> into = openapiLocations
+                                        .computeIfAbsent(method, item -> new TreeMap<>())
+                                        .computeIfAbsent(where, item -> new TreeMap<>());
+                                types.forEach((nameObj, kindObj) -> merge(into, String.valueOf(nameObj), String.valueOf(kindObj)));
+                            }
+                        });
+                    }
                     if (operation.get("reasons") instanceof Collection<?> opReasons) {
                         for (Object rawItem : opReasons) {
                             if (rawItem instanceof Map<?, ?> item) {
@@ -865,7 +1071,12 @@ public final class InputSourcesCore {
                 }
                 read = true;
             }
-            if (authoritative) reasons.clear();
+            if (authoritative) {
+                reasons.clear();
+                data.remove("inputs_unknown");
+                data.remove("inputs_proven");
+                data.remove("inputs_untyped");
+            }
             for (Map.Entry<String, String> seen : sources.observations().getOrDefault(key, Map.of()).entrySet()) {
                 if (seen.getKey().equals(WHOLE)) {
                     reasons.add(reason("container_whole", "the code was seen reading a query or body container whole"));
@@ -929,13 +1140,26 @@ public final class InputSourcesCore {
             // never for a name the method also reads where the location isn't known.
             Map<String, Map<String, Map<String, String>>> byLocation = new TreeMap<>();
             codeLocations.forEach((verb, where) -> where.forEach((place, types) -> types.forEach((name, kind) -> {
-                if (!found.containsKey(name) || shared.contains(name) || codeUnlocated.getOrDefault(verb, List.of()).contains(name)) return;
+                boolean resolvedByDecl = resolvedLocationNames.getOrDefault(verb, Map.of()).values().stream().anyMatch(set -> set.contains(name))
+                        || openapiLocations.getOrDefault(verb, Map.of()).values().stream().anyMatch(map -> map.containsKey(name));
+                if (!found.containsKey(name) || shared.contains(name)
+                        || (codeUnlocated.getOrDefault(verb, List.of()).contains(name) && !resolvedByDecl)) return;
                 Map<String, Map<String, String>> declaredHere = declaredLocations.getOrDefault(verb, Map.of());
                 if (!declaredHere.isEmpty() ? declaredHere.getOrDefault(place, Map.of()).containsKey(name)
                         : declaredTypes.getOrDefault(verb, Map.of()).containsKey(name)) return;
+                if (declaredFileLocations.getOrDefault(verb, Map.of()).getOrDefault(place, Map.of()).containsKey(name)) return;
+                if (openapiLocations.getOrDefault(verb, Map.of()).getOrDefault(place, Map.of()).containsKey(name)) return;
                 String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(name, found.get(name));
                 if (!kind.equals(otherwise)) byLocation.computeIfAbsent(verb, item -> new TreeMap<>()).computeIfAbsent(place, item -> new TreeMap<>()).put(name, kind);
             })));
+            for (Map<String, Map<String, Map<String, String>>> locatedSource : Arrays.asList(openapiLocations, declaredFileLocations)) {
+                locatedSource.forEach((verb, where) -> where.forEach((place, types) -> types.forEach((name, kind) -> {
+                    String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(name, found.get(name));
+                    if (found.containsKey(name) && !kind.equals(otherwise)) {
+                        byLocation.computeIfAbsent(verb, item -> new TreeMap<>()).computeIfAbsent(place, item -> new TreeMap<>()).put(name, kind);
+                    }
+                })));
+            }
             if (framework != null && framework.get("byLocation") instanceof Map<?, ?> located) {
                 ((Map<String, Map<String, Map<String, String>>>) located).forEach((verb, where) -> where.forEach((place, types) -> types.forEach((name, kind) -> {
                     String otherwise = ownTypes.getOrDefault(verb, Map.of()).getOrDefault(name, found.get(name));
@@ -946,6 +1170,30 @@ public final class InputSourcesCore {
             }
             if (!byLocation.isEmpty()) data.put("inputs_types_by_location", byLocation);
             else data.remove("inputs_types_by_location");
+            Set<String> untyped = new TreeSet<>();
+            for (String name : unprovenFields) {
+                if (found.containsKey(name)) untyped.add(name);
+            }
+            if (data.get("inputs_unknown") instanceof List<?> unknownList) {
+                for (Object rawItem : unknownList) {
+                    if (rawItem instanceof Map<?, ?> item && "name".equals(item.get("known"))
+                            && item.get("unknown") instanceof Collection<?> uk && uk.contains("value_type")) {
+                        String field = String.valueOf(item.get("field"));
+                        if (found.containsKey(field)) untyped.add(field);
+                    }
+                }
+            }
+            if (!untyped.isEmpty()) {
+                data.put("inputs_untyped", List.copyOf(untyped));
+                Map<String, String> proven = new TreeMap<>();
+                found.forEach((name, kind) -> {
+                    if (!untyped.contains(name)) proven.put(name, kind);
+                });
+                data.put("inputs_proven", proven);
+            } else {
+                data.remove("inputs_untyped");
+                data.remove("inputs_proven");
+            }
             if (reasons.isEmpty()) {
                 data.remove("inputs_incomplete");
                 complete++;

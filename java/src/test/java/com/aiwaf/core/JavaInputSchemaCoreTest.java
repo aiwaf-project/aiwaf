@@ -366,4 +366,47 @@ class JavaInputSchemaCoreTest {
                 """);
         assertEquals(Map.of("limit", "int", "flag", "bool", "name", "text", "both", "text"), found.get("App.doGet").inputs());
     }
+
+    @Test
+    void rawJsonReadsKeepUnlocatedTypesSeparateAndReportUnknownValueTypesAndSubtrees() throws Exception {
+        Map<String, JavaInputSchemaCore.Inputs> found = inputs(HEADER + """
+                class RawAndScalar extends HttpServlet {
+                    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+                        int limit = Integer.parseInt(req.getParameter("limit"));
+                        com.fasterxml.jackson.databind.JsonNode body = mapper.readTree(req.getInputStream());
+                        com.fasterxml.jackson.databind.JsonNode qtyVar = body.get("typedVar");
+                        int typed = qtyVar != null ? qtyVar.asInt() : 0;
+                        save(limit, body.get("limit"), body.get("quantity"), body.path("subtotal"),
+                                body.has("active"), body.get("volume").isNumber(), body.get("lines"),
+                                body.get("record"), body.get("note").asText());
+                    }
+                }
+                """);
+        var entry = found.get("RawAndScalar.doPost");
+        assertTrue(entry.complete());
+        // Body's limit=text must not erase getParameter("limit")=int, and Servlet getParameter() must not assume query vs form.
+        assertEquals(Map.of("limit", "int"), entry.unlocatedTypes());
+        assertEquals(java.util.Set.of("limit"), entry.unlocated());
+        assertEquals(null, entry.locations().get("query"));
+        assertEquals("text", entry.locations().get("body").get("limit"));
+        assertEquals("int", entry.inputs().get("typedVar"));
+        assertEquals("text", entry.inputs().get("note"));
+        // Raw JSON fields keep permissive text fallback in inputs without guessing types or closing subtrees.
+        for (String rawField : java.util.List.of("quantity", "subtotal", "active", "volume", "lines", "record", "limit")) {
+            assertEquals("text", entry.inputs().get(rawField), rawField);
+            assertTrue(entry.unproven().contains(rawField), rawField);
+        }
+        assertFalse(entry.unproven().contains("typedVar"));
+        assertFalse(entry.unproven().contains("note"));
+        assertEquals(Map.of(), entry.nested());
+        var byField = new HashMap<String, Map<String, Object>>();
+        for (var item : entry.unknown()) byField.put(String.valueOf(item.get("field")), item);
+        for (String rawField : java.util.List.of("quantity", "subtotal", "active", "volume", "lines", "record", "limit")) {
+            assertTrue(byField.containsKey(rawField), rawField);
+            assertEquals("name", byField.get(rawField).get("known"), rawField);
+            assertEquals(java.util.List.of("value_type", "nested_shape"), byField.get(rawField).get("unknown"), rawField);
+        }
+        assertFalse(byField.containsKey("typedVar"));
+        assertFalse(byField.containsKey("note"));
+    }
 }

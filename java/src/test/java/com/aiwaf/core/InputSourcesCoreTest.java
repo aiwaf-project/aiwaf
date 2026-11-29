@@ -526,4 +526,55 @@ class InputSourcesCoreTest {
         assertFalse(sources.declarations().isEmpty());
         assertFalse(sources.openapi().isEmpty());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void openapiAndDeclarationsPreservePerLocationTypesWhenNameIsReused() throws Exception {
+        String spec = """
+                {"openapi": "3.0.3", "paths": {
+                  "/reports": {
+                    "post": {
+                      "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer"}}],
+                      "requestBody": {"content": {"application/json": {"schema": {
+                        "type": "object", "additionalProperties": false, "properties": {
+                          "limit": {"type": "string"}, "note": {"type": "string"}}}}}}}}}}
+                """;
+        var parsed = InputSourcesCore.openapiInputs(JSON.readTree(spec));
+        assertEquals(Map.of("query", Map.of("limit", "int"), "body", Map.of("limit", "text", "note", "text")),
+                parsed.get("/reports").get("POST").get("locations"));
+
+        Map<String, Object> routes = new TreeMap<>();
+        routes.put("/reports", route("methods", List.of("POST"), "inputs", Map.of("limit", "text"), "inputs_complete", true));
+        InputSourcesCore.finalize(routes, new InputSourcesCore.Sources(Map.of(), Map.of(), Map.of(), parsed, Map.of()));
+        Map<String, Object> reports = (Map<String, Object>) routes.get("/reports");
+        assertEquals(Map.of("limit", "text", "note", "text"), reports.get("inputs"));
+        assertEquals(Map.of("POST", Map.of("query", Map.of("limit", "int"))), reports.get("inputs_types_by_location"));
+
+        Path declFile = Files.writeString(directory.resolve("loc-inputs.json"), """
+                {"routes": {"/orders": {"locations": {"POST": {"query": ["limit"]}}, "complete": false}}}
+                """);
+        var decls = InputSourcesCore.loadDeclarations(declFile);
+        Map<String, Object> orderRoutes = new TreeMap<>();
+        orderRoutes.put("/orders", route(
+                "methods", List.of("POST"),
+                "inputs", Map.of("limit", "text"),
+                "inputs_complete", true,
+                "_input_methods", Map.of("POST", List.of("limit")),
+                "_input_types", Map.of("POST", Map.of("limit", "text")),
+                "_input_locations", Map.of("POST", Map.of("body", Map.of("limit", "text"))),
+                "_input_unlocated", Map.of("POST", List.of("limit")),
+                "_input_unlocated_types", Map.of("POST", Map.of("limit", "int"))));
+        InputSourcesCore.finalize(orderRoutes, new InputSourcesCore.Sources(Map.of(), Map.of(), decls, Map.of(), Map.of()));
+        Map<String, Object> orders = (Map<String, Object>) orderRoutes.get("/orders");
+        assertEquals(Map.of("POST", Map.of("query", Map.of("limit", "int"))), orders.get("inputs_types_by_location"));
+
+        for (String invalidLoc : List.of(
+                "{\"/a\": {\"locations\": []}}",
+                "{\"/a\": {\"locations\": {\"headers\": {\"x\": \"int\"}}}}",
+                "{\"/a\": {\"locations\": {\"POST\": {\"query\": {\"limit\": \"nope\"}}}}}",
+                "{\"/a\": {\"inputs_nested\": {\"lines[]\": \"sku\"}}}")) {
+            Path bad = Files.writeString(directory.resolve("bad-loc.json"), invalidLoc);
+            assertThrows(java.io.IOException.class, () -> InputSourcesCore.loadDeclarations(bad), invalidLoc);
+        }
+    }
 }
