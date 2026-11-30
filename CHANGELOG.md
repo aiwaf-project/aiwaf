@@ -1,12 +1,11 @@
 # Changelog
 
-## Python 1.3.4 / aiwaf-rust 0.2.19 / Node.js 1.3.4 / WASM 0.2.15 / Java 1.4.0 — prepared release
+## Python 1.3.5 / aiwaf-rust 0.2.19 / Node.js 1.3.5 / WASM 0.2.15 / Java 1.4.0 — prepared release
 
 - **Release note:** aiwaf-rust 0.2.18 and aiwaf-wasm 0.2.14 are published. Publish aiwaf-rust
-  0.2.19 (`rust-v0.2.19`) before tagging `python-v1.3.4`: Python 1.3.4 requires
-  `aiwaf-rust>=0.2.19`, the first engine that reads the renamed list files. npm 1.3.4 requires
-  `aiwaf-wasm ^0.2.14`, which already accepts the current field names, so `js-v1.3.4` can be
-  tagged now and aiwaf-wasm 0.2.15 can follow.
+  0.2.19 (`rust-v0.2.19`) before tagging `python-v1.3.5`: Python 1.3.5 requires
+  `aiwaf-rust>=0.2.19`, the first engine that reads the renamed list files. npm 1.3.5 requires
+  `aiwaf-wasm ^0.2.15`, so `js-v1.3.5` can follow `wasm-v0.2.15`.
 - **Hapi's `request.payload` is read as the body:** Node.js `init` skipped it, so a Hapi handler
   that read `request.payload.sku` listed nothing, and one that handed the whole payload on was
   marked complete. Named payload reads are now inputs at the body location, and a payload used
