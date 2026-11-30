@@ -606,3 +606,155 @@ describe('the aiwaf command', () => {
     expect(fs.existsSync(output)).toBe(false);
   });
 });
+
+describe('Express mounted middleware discovery and enforcement', () => {
+  test('includes inline mounted middleware inputs for covered routes and enforces in regular & native modes', async () => {
+    const appDir = path.join(dir, 'web-service');
+    fs.mkdirSync(appDir, { recursive: true });
+    const appFile = path.join(appDir, 'app.js');
+    fs.writeFileSync(appFile, `
+      const express = require(${JSON.stringify(require.resolve('express'))});
+      const app = express();
+      function error(status, msg) {
+        const err = new Error(msg);
+        err.status = status;
+        return err;
+      }
+      app.use(express.json());
+      app.use('/api', function (req, res, next) {
+        const key = req.query['api-key'];
+        if (!key) return next(error(400, 'api key required'));
+        req.key = key;
+        next();
+      });
+      app.get('/api/users', (req, res) => res.json({ ok: true }));
+      app.get('/api/repos', (req, res) => res.json({ ok: true }));
+      app.get('/api/user/:name/repos', (req, res) => res.json({ user: req.params.name }));
+      app.get('/status', (req, res) => res.json({ ok: true }));
+      app.use((err, req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+      app.use((req, res) => res.status(404).json({ error: 'not found' }));
+      module.exports = app;
+    `);
+    const output = path.join(dir, 'paths.json');
+    const { io } = capture();
+    expect(await runInit(['--app', appFile, '--output', output, '--source', appDir], io)).toBe(0);
+    const routes = readRoutes(output);
+    for (const routePath of ['/api/users', '/api/repos', '/api/user/:name/repos']) {
+      expect(routes[routePath].inputs_complete).toBe(true);
+      expect(routes[routePath].inputs).toEqual({ 'api-key': 'text' });
+    }
+    expect(routes['/status'].inputs_complete).toBe(true);
+    expect(routes['/status'].inputs || {}).toEqual({});
+
+    const express = require('express');
+    const request = require('supertest');
+    const wafMiddleware = require('../lib/wafMiddleware');
+    const createNative = require('../lib/nativePipeline');
+
+    for (const mode of ['regular', 'native']) {
+      const middleware = mode === 'regular' ? wafMiddleware({
+        AIWAF_NATIVE_PIPELINE: false,
+        AIWAF_PATH_MANIFEST: output,
+        AIWAF_ROUTE_SCHEMA_MODE: 'enforce',
+        AIWAF_STRICT_INPUTS: true,
+        AIWAF_MIDDLEWARES: ['ip_keyword_block'],
+        logger: { warn() {}, info() {}, error() {} }
+      }) : await createNative({
+        dataDir: fs.mkdtempSync(path.join(dir, `${mode}-data-`)),
+        manifestPath: output,
+        routeSchemaMode: 'enforce',
+        strictInputs: true,
+        profile: { enabled: ['ip_keyword_block'] },
+        logger: { warn() {} }
+      });
+      try {
+        const live = express();
+        live.use(express.json());
+        live.use(middleware);
+        live.get('/api/users', (req, res) => res.json({ ok: true, key: req.query['api-key'] }));
+        live.get('/api/repos', (req, res) => res.json({ ok: true }));
+        live.get('/api/user/:name/repos', (req, res) => res.json({ user: req.params.name }));
+        live.get('/status', (_req, res) => res.json({ ok: true }));
+
+        expect((await request(live).get('/api/users?api-key=secret')).status).toBe(200);
+        expect((await request(live).get('/api/repos?api-key=secret')).status).toBe(200);
+        expect((await request(live).get('/api/user/tobi/repos?api-key=secret')).status).toBe(200);
+        expect((await request(live).get('/status')).status).toBe(200);
+
+        expect((await request(live).get('/api/users?api-key=secret&extra=1')).status).toBe(403);
+        expect((await request(live).get('/status?api-key=secret')).status).toBe(403);
+      } finally {
+        middleware.close?.();
+      }
+    }
+  }, 30000);
+
+  test('propagates inputs from named and cross-file mounted middleware to direct and router mounts', async () => {
+    const appDir = path.join(dir, 'cross-file');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'guard.js'), `
+      function requireApiKey(req, res, next) {
+        if (!req.query['api-key']) return res.status(401).end();
+        next();
+      }
+      module.exports = { requireApiKey };
+    `);
+    const appFile = path.join(appDir, 'app.js');
+    fs.writeFileSync(appFile, `
+      const express = require(${JSON.stringify(require.resolve('express'))});
+      const { requireApiKey } = require('./guard');
+      const app = express();
+      app.use('/api', requireApiKey);
+      app.get('/api/items', (_req, res) => res.json({ ok: true }));
+
+      const v2 = express.Router();
+      v2.use(requireApiKey);
+      v2.get('/orders', (_req, res) => res.json({ ok: true }));
+      app.use('/v2', v2);
+
+      app.get('/health', (_req, res) => res.json({ ok: true }));
+      module.exports = app;
+    `);
+    const output = path.join(dir, 'cross.json');
+    const { io } = capture();
+    expect(await runInit(['--app', appFile, '--output', output, '--source', appDir], io)).toBe(0);
+    const routes = readRoutes(output);
+    expect(routes['/api/items'].inputs_complete).toBe(true);
+    expect(routes['/api/items'].inputs).toEqual({ 'api-key': 'text' });
+    expect(routes['/v2/orders'].inputs_complete).toBe(true);
+    expect(routes['/v2/orders'].inputs).toEqual({ 'api-key': 'text' });
+    expect(routes['/health'].inputs_complete).toBe(true);
+    expect(routes['/health'].inputs || {}).toEqual({});
+  });
+
+  test('marks routes under opaque mounted middleware incomplete while leaving sibling routes complete', async () => {
+    const appDir = path.join(dir, 'opaque');
+    const srcOnlyDir = path.join(appDir, 'src');
+    fs.mkdirSync(srcOnlyDir, { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'opaqueLib.js'), `
+      module.exports = function buildGate() {
+        return function externalGate(req, res, next) { next(); };
+      };
+    `);
+    const appInSrc = path.join(srcOnlyDir, 'app.js');
+    fs.writeFileSync(appInSrc, `
+      const express = require(${JSON.stringify(require.resolve('express'))});
+      const aiwaf = require(${JSON.stringify(path.resolve(__dirname, '..', 'index.js'))});
+      const buildGate = require('../opaqueLib');
+      const app = express();
+      app.use(express.urlencoded({ extended: false }));
+      app.use(aiwaf.recordInputs());
+      app.use('/api', buildGate());
+      app.get('/api/users', (_req, res) => res.json({ ok: true }));
+      app.get('/health', (_req, res) => res.json({ ok: true }));
+      module.exports = app;
+    `);
+    const output = path.join(dir, 'opaque.json');
+    const { io } = capture();
+    expect(await runInit(['--app', appInSrc, '--output', output, '--source', srcOnlyDir], io)).toBe(0);
+    const routes = readRoutes(output);
+    expect(routes['/api/users'].inputs_complete).toBe(false);
+    expect(routes['/api/users'].inputs_incomplete.map(item => item.code)).toContain('middleware');
+    expect(routes['/health'].inputs_complete).toBe(true);
+  });
+});

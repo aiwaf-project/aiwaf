@@ -12,6 +12,7 @@
 // middleware that isn't a body parser (middleware). Zod schemas, helpers and string constants
 // are followed into the project's other files through import and require.
 
+const crypto = require('crypto');
 const REQUEST_NAMES = new Set(['req', 'request']);
 const CONTEXT_NAMES = new Set(['ctx', 'context']);
 // The query and body containers. Hapi names the body request.payload.
@@ -52,6 +53,11 @@ const RAW_PARSERS = /^(?:express|bodyParser)\.(?:raw|text)$/;
 const SAFE_MIDDLEWARE = /^(?:express\.(?:json|urlencoded|text|raw)|bodyParser\.\w+|cors|helmet|compression|multer)\b/;
 const ROUTE_METHODS = new Set(['all', 'delete', 'get', 'head', 'options', 'patch', 'post', 'put']);
 const SKIPPED = new Set(['loc', 'start', 'end', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'typeAnnotation', 'returnType', 'typeParameters']);
+const normalizeMount = value => {
+  const trimmed = String(value || '').trim().replace(/\/+$/, '');
+  return trimmed === '/' ? '' : trimmed;
+};
+const sourceDigest = code => (code ? crypto.createHash('sha256').update(String(code).replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 16) : '');
 
 function dotted(node) {
   if (!node) return '';
@@ -1045,7 +1051,58 @@ function fileInputs(ast, filename, source, label, scope = null) {
       if (isClass) classes.pop();
     }
   };
+  const useMounts = new WeakMap();
+  const staticPathList = node => {
+    if (!node) return null;
+    if (node.type === 'StringLiteral') return [normalizeMount(node.value)];
+    if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+      return [normalizeMount(node.quasis.map(item => item.value.cooked).join(''))];
+    }
+    if (node.type === 'Identifier' && scope.constants && scope.constants.has(node.name)) {
+      return [normalizeMount(scope.constants.get(node.name))];
+    }
+    if (node.type === 'ArrayExpression') {
+      const out = [];
+      for (const item of node.elements) {
+        const part = staticPathList(item);
+        if (!part) return null;
+        out.push(...part);
+      }
+      return out.length ? out : null;
+    }
+    return null;
+  };
+  const recordUseMount = (targetNode, mounts) => {
+    if (!targetNode) return;
+    const prev = useMounts.get(targetNode);
+    if (prev === null || mounts === null) useMounts.set(targetNode, null);
+    else useMounts.set(targetNode, [...new Set([...(prev || []), ...mounts])]);
+  };
   const visitNode = (node, parent) => {
+    if (isCall(node) && isMember(node.callee) && (node.callee.property.name || node.callee.property.value) === 'use'
+      && node.arguments && node.arguments.length && !SAFE_MIDDLEWARE.test(dotted(node.callee))) {
+      const first = node.arguments[0];
+      const explicitMounts = staticPathList(first);
+      const isRegexMount = Boolean(first && first.type === 'RegExpLiteral');
+      const mounts = isRegexMount ? null : (explicitMounts || ['']);
+      const startIndex = explicitMounts || isRegexMount ? 1 : 0;
+      const expand = arg => (arg && arg.type === 'ArrayExpression' ? arg.elements.flatMap(expand) : (arg ? [arg] : []));
+      for (const arg of node.arguments.slice(startIndex).flatMap(expand)) {
+        const callName = isCall(arg) ? dotted(arg.callee) : '';
+        if (callName && (SAFE_MIDDLEWARE.test(callName) || /^(?:express\.)?Router$/.test(callName) || /^aiwaf\b/.test(callName))) continue;
+        if (isFunction(arg)) {
+          if ((arg.params || []).length < 4 && takesRequest(arg)) recordUseMount(arg, mounts);
+          continue;
+        }
+        if (arg.type === 'Identifier' || isMember(arg)) {
+          const target = named(arg);
+          if (target && isFunction(target.node) && (target.node.params || []).length < 4 && takesRequest(target.node)) {
+            if (target.scope === scope) recordUseMount(target.node, mounts);
+            else if (scope.project && Array.isArray(scope.projectMountedUses)) scope.projectMountedUses.push({ node: target.node, mounts });
+          }
+        }
+      }
+    }
     const action = actions2(node, parent);
     if (isFunction(node) && (action || routeHandler(node, parent) || (node.params || []).some(parameter => {
       const target = parameter.type === 'AssignmentPattern' ? parameter.left : parameter;
@@ -1149,6 +1206,11 @@ function fileInputs(ast, filename, source, label, scope = null) {
       if (found.unlocated.length) entry.unlocated = found.unlocated;
       // The reads inside branches on the request's method, with the methods each is for.
       if (found.methodReads) entry.method_reads = found.methodReads;
+      if (useMounts.has(node)) entry.use_mounts = useMounts.get(node);
+      if (source && typeof node.start === 'number' && typeof node.end === 'number') {
+        Object.defineProperty(entry, '_sourceHash', { value: sourceDigest(source.slice(node.start, node.end)), enumerable: false });
+      }
+      Object.defineProperty(entry, '_node', { value: node, enumerable: false });
       results.push(entry);
     }
     for (const child of children(node)) visit(child, node);

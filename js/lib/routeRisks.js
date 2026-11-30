@@ -195,6 +195,44 @@ function inputFromSource(source) {
 
 const trimRoute = path => (path.length > 1 ? path.replace(/\/+$/, '') : path);
 
+function mountMatchesRoute(mountPrefix, routePath) {
+  const route = trimRoute(String(routePath || '/').split('?')[0]) || '/';
+  const mount = trimRoute(String(mountPrefix || ''));
+  if (!mount || mount === '/') return true;
+  const mountSegs = mount.split('/').filter(Boolean);
+  const routeSegs = route.split('/').filter(Boolean);
+  if (routeSegs.length < mountSegs.length) return false;
+  for (let i = 0; i < mountSegs.length; i += 1) {
+    if (mountSegs[i].startsWith(':')) continue;
+    if (mountSegs[i] !== routeSegs[i]) return false;
+  }
+  return true;
+}
+
+function applySharedEntry(routes, path, entry) {
+  mergeInto(routes, path, entry);
+  const route = routes[path];
+  route._input_shared = [...new Set([...(route._input_shared || []), ...Object.keys(entry.inputs || {})])].sort();
+  const methods = (route.methods || []).map(method => String(method).toUpperCase());
+  if (!methods.length || (!Object.keys(entry.inputs || {}).length && !Object.keys(entry.locations || {}).length)) return;
+  route._input_methods = route._input_methods || {};
+  route._input_types = route._input_types || {};
+  route._input_locations = route._input_locations || {};
+  route._input_unlocated = route._input_unlocated || {};
+  for (const method of methods) {
+    const names = new Set([...(route._input_methods[method] || []), ...Object.keys(entry.inputs || {})]);
+    route._input_methods[method] = [...names].sort();
+    const types = (route._input_types[method] = route._input_types[method] || {});
+    for (const [name, kind] of Object.entries(entry.inputs || {})) inputSchema.merge(types, name, kind);
+    const where = (route._input_locations[method] = route._input_locations[method] || {});
+    for (const [location, located] of Object.entries(entry.locations || {})) {
+      where[location] = where[location] || {};
+      for (const [name, kind] of Object.entries(located)) inputSchema.merge(where[location], name, kind);
+    }
+    route._input_unlocated[method] = [...new Set([...(route._input_unlocated[method] || []), ...(entry.unlocated || [])])].sort();
+  }
+}
+
 function fileRoute(filename) {
   const file = String(filename).replace(/\\/g, '/');
   let match = /(?:^|\/)pages(\/api\/.*?)(?:\/index)?\.[cm]?[jt]sx?$/.exec(file);
@@ -294,11 +332,127 @@ function applyReport(report, manifest, sources = {}) {
   for (const entry of (report.inputs || []).filter(item => item && item.hook)) {
     for (const path of Object.keys(routes)) {
       if (!routes[path] || typeof routes[path] !== 'object') continue;
-      mergeInto(routes, path, entry);
-      routes[path]._input_shared = [...new Set([...(routes[path]._input_shared || []), ...Object.keys(entry.inputs || {})])].sort();
+      applySharedEntry(routes, path, entry);
     }
   }
-  for (const entry of (report.inputs || []).filter(item => item && !item.hook)) {
+  // Express mounted middleware (app.use('/api', fn) / router.use(fn)): apply its reads to every
+  // route it covers, and mark covered routes incomplete when a mounted middleware can't be read.
+  const hasLiveMounted = Object.values(routes).some(entry => entry && typeof entry === 'object' && Array.isArray(entry.mounted_middleware));
+  const resolvedMounted = new WeakMap();
+  const markResolved = (route, index) => {
+    let set = resolvedMounted.get(route);
+    if (!set) {
+      set = new Set();
+      resolvedMounted.set(route, set);
+    }
+    set.add(index);
+  };
+  const mountedEntries = (report.inputs || []).filter(item => item && !item.hook && item.use_mounts !== undefined);
+  for (const entry of mountedEntries) {
+    const entryName = !String(entry.function || '').includes(' ') ? String(entry.function || '').split('.').pop() : '';
+    const isSubRouterRoot = Array.isArray(entry.use_mounts) && entry.use_mounts.length === 1 && entry.use_mounts[0] === ''
+      && /^(?:router|subRouter)\./i.test(String(entry.function || ''));
+    for (const [path, route] of Object.entries(routes)) {
+      if (!route || typeof route !== 'object') continue;
+      if (hasLiveMounted) {
+        const list = route.mounted_middleware || [];
+        let matchedAny = false;
+        list.forEach((mw, index) => {
+          const hashMatch = Boolean(mw.hash && entry._sourceHash && mw.hash === entry._sourceHash);
+          const nameMatch = Boolean(mw.name && entryName && mw.name === entryName);
+          if (!hashMatch && !nameMatch) return;
+          markResolved(route, index);
+          matchedAny = true;
+        });
+        if (matchedAny) applySharedEntry(routes, path, entry);
+      } else if (!isSubRouterRoot) {
+        const matches = entry.use_mounts === null || entry.use_mounts.some(mount => mountMatchesRoute(mount, path));
+        if (matches) applySharedEntry(routes, path, entry);
+      }
+    }
+  }
+  if (hasLiveMounted) {
+    const byHash = new Map();
+    const byName = new Map();
+    for (const entry of (report.inputs || []).filter(item => item && !item.hook)) {
+      if (entry._sourceHash) {
+        const list = byHash.get(entry._sourceHash) || [];
+        list.push(entry);
+        byHash.set(entry._sourceHash, list);
+      }
+      const fn = String(entry.function || '');
+      if (fn && !fn.includes(' ')) {
+        const short = fn.split('.').pop();
+        const list = byName.get(short) || [];
+        list.push(entry);
+        byName.set(short, list);
+      }
+    }
+    const defCounts = new Map();
+    for (const def of report.definitions || []) {
+      const fn = String((def && def.function) || '');
+      if (fn) defCounts.set(fn.split('.').pop(), (defCounts.get(fn.split('.').pop()) || 0) + 1);
+    }
+    for (const [path, route] of Object.entries(routes)) {
+      if (!route || typeof route !== 'object' || !Array.isArray(route.mounted_middleware)) continue;
+      const done = resolvedMounted.get(route) || new Set();
+      route.mounted_middleware.forEach((mw, index) => {
+        if (done.has(index)) return;
+        if (mw.declared) {
+          applySharedEntry(routes, path, {
+            function: mw.name || 'mounted_middleware',
+            inputs: mw.declared.inputs || {},
+            complete: mw.declared.complete !== false,
+            reasons: mw.declared.complete === false ? [] : []
+          });
+          if (mw.declared.complete === false) {
+            route.inputs_complete = false;
+            route.inputs_incomplete = [
+              ...(route.inputs_incomplete || []),
+              { code: 'middleware', detail: `mounted middleware ${mw.name || 'here'} declaration is incomplete` }
+            ].slice(0, 20);
+          }
+          markResolved(route, index);
+          return;
+        }
+        if (mw.framework && Array.isArray(mw.framework.covers) && mw.framework.covers.includes('middleware')) {
+          applySharedEntry(routes, path, {
+            function: mw.name || 'mounted_middleware',
+            inputs: mw.framework.inputs || {},
+            locations: mw.framework.locations || undefined,
+            complete: !(mw.framework.reasons && mw.framework.reasons.length),
+            reasons: mw.framework.reasons || []
+          });
+          markResolved(route, index);
+          return;
+        }
+        const hashMatches = mw.hash ? (byHash.get(mw.hash) || []) : [];
+        if (hashMatches.length === 1) {
+          applySharedEntry(routes, path, hashMatches[0]);
+          markResolved(route, index);
+          return;
+        }
+        const nameMatches = mw.name ? (byName.get(mw.name) || []) : [];
+        if (nameMatches.length === 1) {
+          applySharedEntry(routes, path, nameMatches[0]);
+          markResolved(route, index);
+          return;
+        }
+        if (mw.name && defCounts.get(mw.name) === 1 && !nameMatches.length) {
+          markResolved(route, index);
+          return;
+        }
+        route.inputs_complete = false;
+        const detail = `mounted middleware ${mw.name || 'here'} may read the request`;
+        const reasons = route.inputs_incomplete || [];
+        if (!reasons.some(item => item.code === 'middleware' && item.detail === detail)) {
+          reasons.push({ code: 'middleware', detail });
+          route.inputs_incomplete = reasons.slice(0, 20);
+        }
+      });
+    }
+  }
+  for (const entry of (report.inputs || []).filter(item => item && !item.hook && item.use_mounts === undefined)) {
     // The method a handler serves, from its label, as app.get /items; unknown for a named one.
     const labelled = (/^(?:\S+\.)?(get|post|put|patch|delete|head|options) \//i.exec(String(entry.function || '')) || [])[1];
     for (const path of linkedTo(entry)) {

@@ -46,8 +46,9 @@ function recorded(value, keys, state) {
 /** Express middleware that records what each handler reads, when recording is on. */
 function recordInputs(options = {}) {
   const target = destination(options.path);
-  if (!target) return (req, res, next) => next();
-  return (req, res, next) => {
+  const mark = fn => Object.defineProperty(fn, Symbol.for('aiwaf.middleware'), { value: true });
+  if (!target) return mark((req, res, next) => next());
+  return mark((req, res, next) => {
     const keys = new Set();
     for (const name of ['query', 'body']) {
       const own = Object.getOwnPropertyDescriptor(req, name);
@@ -80,7 +81,7 @@ function recordInputs(options = {}) {
       }
     });
     next();
-  };
+  });
 }
 
 module.exports = { DEFAULT_PATH, ENVIRONMENT, WHOLE, destination, recordInputs };

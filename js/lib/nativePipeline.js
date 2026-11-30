@@ -727,6 +727,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
       !!synchronous(options.authenticated,req,false), Date.now()/1000))));
   };
   middleware.setModel = setModel;
+  Object.defineProperty(middleware, Symbol.for('aiwaf.middleware'), { value: true });
   middleware.close = () => {
     if (closed) return;
     if (pending.size) throw new Error('Stop requests and finish in-flight responses before closing the native pipeline');

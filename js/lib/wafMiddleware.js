@@ -671,6 +671,7 @@ module.exports = function aiwaf(rawOpts = {}) {
   const middleware = (req, res, next) => handle(req, res, next).catch(error => {
     if (!res.headersSent) next(error);
   });
+  Object.defineProperty(middleware, Symbol.for('aiwaf.middleware'), { value: true });
   middleware.inspectPayload = inspectPayload;
   return middleware;
 };

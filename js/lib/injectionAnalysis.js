@@ -1658,15 +1658,27 @@ function analyzePath(target = '.', options = {}) {
   const inputs = [];
   // Every file's scope first, so handlers can follow schemas and helpers into the files they import.
   const scopes = new Map();
+  const projectMountedUses = [];
   for (const item of parsed) {
     const scope = moduleScope(item.ast, item.text, item.display, spec => project.resolver.resolve(item.full, spec));
     scope.project = scopes;
+    scope.projectMountedUses = projectMountedUses;
     scopes.set(item.full, scope);
   }
+  const byNode = new WeakMap();
   for (const item of parsed) {
     const analyzer = project.get(item.full);
     const label = (node, parent) => analyzer.routeLabels.get(node) || functionName(node, parent);
-    for (const entry of fileInputs(item.ast, item.display, item.text, label, scopes.get(item.full))) inputs.push(entry);
+    for (const entry of fileInputs(item.ast, item.display, item.text, label, scopes.get(item.full))) {
+      if (entry && entry._node) byNode.set(entry._node, entry);
+      inputs.push(entry);
+    }
+  }
+  for (const { node, mounts } of projectMountedUses) {
+    const entry = byNode.get(node);
+    if (!entry) continue;
+    if (entry.use_mounts === null || mounts === null) entry.use_mounts = null;
+    else entry.use_mounts = [...new Set([...(entry.use_mounts || []), ...mounts])];
   }
   // The functions and class methods each file defines, so a handler the audit read but that
   // reads nothing itself (a Nest controller method taking only a DTO) still counts as read.

@@ -10,7 +10,7 @@ module.exports = function bodyParser(options = {}) {
   const verify = (req, _res, bytes) => { req.aiwafRawBody = Buffer.from(bytes); };
   const parsers = [express.json({ limit, verify, inflate: false }),
     express.urlencoded({ limit, verify, extended: false, inflate: false })];
-  return (req, res, next) => {
+  return Object.defineProperty((req, res, next) => {
     const run = index => {
       if (index === parsers.length) return next();
       parsers[index](req, res, error => {
@@ -21,5 +21,5 @@ module.exports = function bodyParser(options = {}) {
       });
     };
     run(0);
-  };
+  }, Symbol.for('aiwaf.middleware'), { value: true });
 };

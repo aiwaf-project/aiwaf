@@ -540,6 +540,16 @@ function addRoute(routes, routeInfo) {
       }
     }
     if (Object.keys(declaredLocations).length) routes[normalized].declared_locations = declaredLocations;
+    if (Array.isArray(entry.mounted_middleware) || Array.isArray(routes[normalized].mounted_middleware)) {
+      const mergedMounted = [];
+      const seenFns = new Set();
+      for (const mw of [...(routes[normalized].mounted_middleware || []), ...(entry.mounted_middleware || [])]) {
+        if (!mw || (mw.fn && seenFns.has(mw.fn))) continue;
+        if (mw.fn) seenFns.add(mw.fn);
+        mergedMounted.push(mw);
+      }
+      if (mergedMounted.length) routes[normalized].mounted_middleware = mergedMounted;
+    }
     if (Object.keys(handlerMethods).length) routes[normalized].handler_methods = handlerMethods;
   } else {
     routes[normalized] = entry;
@@ -636,24 +646,96 @@ function mountPath(layer) {
   return paths.length ? paths[0] : null;
 }
 
+const AIWAF_MIDDLEWARE_MARK = Symbol.for('aiwaf.middleware');
+const SAFE_EXPRESS_MIDDLEWARE_NAMES = new Set([
+  'query',
+  'expressInit',
+  'jsonParser',
+  'urlencodedParser',
+  'textParser',
+  'rawParser',
+  'serveStatic',
+  'corsMiddleware',
+  'cookieParser',
+  'compression',
+  'helmetMiddleware'
+]);
+
+function cleanMiddlewareName(fn) {
+  return String((fn && fn.name) || '').replace(/^bound /, '');
+}
+
+function isIgnoredExpressMiddleware(fn) {
+  if (typeof fn !== 'function' || fn.length >= 4) return true;
+  if (fn[AIWAF_MIDDLEWARE_MARK]) return true;
+  return SAFE_EXPRESS_MIDDLEWARE_NAMES.has(cleanMiddlewareName(fn));
+}
+
+function mountMatchesRoute(mountPrefix, routePath) {
+  const route = normalizePath(routePath);
+  const mount = String(mountPrefix || '').trim().replace(/\/+$/, '');
+  if (!mount || mount === '/') return true;
+  const mountSegs = mount.split('/').filter(Boolean);
+  const routeSegs = route.split('/').filter(Boolean);
+  if (routeSegs.length < mountSegs.length) return false;
+  for (let i = 0; i < mountSegs.length; i += 1) {
+    if (mountSegs[i].startsWith(':')) continue;
+    if (mountSegs[i] !== routeSegs[i]) return false;
+  }
+  return true;
+}
+
+function middlewareSourceHash(fn) {
+  const text = require('./sourceRoutes').handlerText(fn);
+  if (!text) return '';
+  return require('crypto').createHash('sha256').update(text.replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 16);
+}
+
 function extractExpressRoutes(app) {
   const routes = {};
+  const inputSources = require('./inputSources');
+  const framework = require('./frameworkInputs');
   // Routes on the app, and on routers it mounts, under their mount paths.
-  const visit = (stack, prefix, depth) => (stack || []).forEach(layer => {
-    if (!layer.route && layer.handle && Array.isArray(layer.handle.stack) && depth < 8) {
-      for (const mounted of mountPaths(layer)) visit(layer.handle.stack, `${prefix}${mounted}`, depth + 1);
-      return;
+  // Mounted middleware is tracked in stack order and scoped by mount prefix.
+  const visit = (stack, prefix, depth, inheritedMiddleware = []) => {
+    const active = [...inheritedMiddleware];
+    for (const layer of (stack || [])) {
+      if (!layer.route && layer.handle && Array.isArray(layer.handle.stack) && depth < 8) {
+        for (const mounted of mountPaths(layer)) visit(layer.handle.stack, `${prefix}${mounted}`, depth + 1, active);
+        continue;
+      }
+      if (!layer.route && typeof layer.handle === 'function') {
+        if (!isIgnoredExpressMiddleware(layer.handle)) {
+          const rawMounts = mountPaths(layer);
+          const effectiveMounts = rawMounts.length ? rawMounts.map(mounted => `${prefix}${mounted}`) : null;
+          active.push({
+            fn: layer.handle,
+            name: cleanMiddlewareName(layer.handle),
+            hash: middlewareSourceHash(layer.handle),
+            prefix,
+            mounts: effectiveMounts,
+            declared: inputSources.declaredOn([layer.handle]),
+            framework: framework.expressInputs([layer.handle, () => {}])
+          });
+        }
+        continue;
+      }
+      add(layer, prefix, active);
     }
-    add(layer, prefix);
-  });
-  const add = (layer, prefix) => {
+  };
+  const add = (layer, prefix, active) => {
     const route = layer.route;
     if (!route || !route.path) return;
     const routePath = `${prefix}${String(route.path)}` || '/';
     // The last function is the handler; any before it are route middleware.
     const handler = (route.stack || []).filter(item => typeof item.handle === 'function').map(item => item.handle).pop();
     const methods = methodsFromExpressRoute(route);
-    addRoute(routes, {
+    const mountedMiddleware = (active || []).filter(mw => (
+      mw.mounts === null
+        ? mountMatchesRoute(mw.prefix, routePath)
+        : mw.mounts.some(mount => mountMatchesRoute(mount, routePath))
+    ));
+    const entryInfo = {
       routePath,
       methods,
       handler,
@@ -663,9 +745,19 @@ function extractExpressRoutes(app) {
       handlerMethods: (route.stack || []).filter(item => item.handle && item.handle.name).map(item => [item.handle.name,
         item.method && item.method !== '_all' ? [String(item.method).toUpperCase()] : []]),
       name: routePath
-    });
+    };
+    addRoute(routes, entryInfo);
+    const normalized = normalizePath(routePath);
+    if (mountedMiddleware.length && routes[normalized]) {
+      const existing = routes[normalized].mounted_middleware || [];
+      const seen = new Set(existing.map(item => item.fn));
+      routes[normalized].mounted_middleware = [
+        ...existing,
+        ...mountedMiddleware.filter(item => !seen.has(item.fn))
+      ];
+    }
   };
-  visit(routerOf(app)?.stack, '', 0);
+  visit(routerOf(app)?.stack, '', 0, []);
   return routes;
 }
 
@@ -1049,6 +1141,7 @@ function auditIntoManifest(manifest, source, options = {}) {
         delete entry._nested;
         delete entry._flat;
         delete entry.handler_methods;
+        delete entry.mounted_middleware;
       }
     }
     if (manifest && typeof manifest === 'object' && manifest.routes) {
