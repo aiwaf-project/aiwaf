@@ -640,10 +640,12 @@ public final class RouteRiskCore {
         List<String> openTypeOrShape = new ArrayList<>();
         List<String> openNamedOnly = new ArrayList<>();
         List<String> needDeclaration = new ArrayList<>();
+        List<String> declaredOpenRoutes = new ArrayList<>();
         for (Map.Entry<String, Map<?, ?>> item : routes) {
             String path = item.getKey();
             Map<?, ?> entry = item.getValue();
             boolean complete = Boolean.TRUE.equals(entry.get("inputs_complete"));
+            boolean declaredOpen = Boolean.TRUE.equals(entry.get("inputs_declared_open")) && !complete;
             List<?> untyped = entry.get("inputs_untyped") instanceof List<?> list ? list : List.of();
             List<?> unknown = entry.get("inputs_unknown") instanceof List<?> list ? list : List.of();
             List<?> hints = entry.get("inputs_location_hints") instanceof List<?> list ? list : List.of();
@@ -669,12 +671,15 @@ public final class RouteRiskCore {
                     openTypeOrShape.add(path);
                 }
             }
-            if (!complete || !hints.isEmpty()) {
+            if (declaredOpen) declaredOpenRoutes.add(path);
+            if ((!complete && !declaredOpen) || !hints.isEmpty()) {
                 List<String> tags = new ArrayList<>();
-                for (Object rawReason : reasons) {
-                    if (rawReason instanceof Map<?, ?> rMap && rMap.get("code") != null) {
-                        String code = String.valueOf(rMap.get("code"));
-                        if (!tags.contains(code)) tags.add(code);
+                if (!declaredOpen) {
+                    for (Object rawReason : reasons) {
+                        if (rawReason instanceof Map<?, ?> rMap && rMap.get("code") != null) {
+                            String code = String.valueOf(rMap.get("code"));
+                            if (!tags.contains(code)) tags.add(code);
+                        }
                     }
                 }
                 for (Object rawHint : hints) {
@@ -693,6 +698,9 @@ public final class RouteRiskCore {
                 strictReady, routes.size(), knownNames, openTypeOrShape.size(), needDeclaration.size()));
         if (!openNamedOnly.isEmpty()) {
             lines.add("Routes with known input names but unknown types or nested shapes: " + formatRouteList(openNamedOnly, 6));
+        }
+        if (!declaredOpenRoutes.isEmpty()) {
+            lines.add("Routes declared intentionally open: " + formatRouteList(declaredOpenRoutes, 6));
         }
         if (!needDeclaration.isEmpty()) {
             lines.add("Routes needing an explicit declaration before strict mode: " + formatRouteList(needDeclaration, 6));

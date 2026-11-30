@@ -54,14 +54,19 @@ jobs:
           assert version, "Java package version is missing"
           if os.environ["GITHUB_REF_TYPE"] == "tag":
               assert os.environ["GITHUB_REF_NAME"] == f"java-v{version}"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"JAVA_VERSION={version}\n")
           print(f"Publishing aiwaf-java {version}")
           PY
+          echo "OUTPUT_TS=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
 
-      - name: Test
-        run: mvn -B test
+      - name: Test and package
+        run: |
+          mvn -B test package -Dproject.build.outputTimestamp="$OUTPUT_TS" -Dnotimestamp=true
+          sha256sum "target/aiwaf-java-${JAVA_VERSION}"*.jar > "$RUNNER_TEMP/java-artifacts.sha256"
 
       - name: Verify packaged JAR in clean environment
-        run: python3 ../scripts/verify_release_artifacts.py --target java
+        run: python3 ../scripts/verify_release_artifacts.py --target java --jar "target/aiwaf-java-${JAVA_VERSION}.jar"
 
       - name: Dependency vulnerability gate
         run: >
@@ -109,4 +114,6 @@ jobs:
           CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
           CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: mvn -B -s "$RUNNER_TEMP/settings-central.xml" -DskipTests deploy
+        run: |
+          mvn -B -s "$RUNNER_TEMP/settings-central.xml" -DskipTests -Dmaven.main.skip=true -Dmaven.test.skip=true -Dmaven.resources.skip=true -Dproject.build.outputTimestamp="$OUTPUT_TS" -Dnotimestamp=true deploy
+          sha256sum -c "$RUNNER_TEMP/java-artifacts.sha256"

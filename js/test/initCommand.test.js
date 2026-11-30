@@ -557,6 +557,15 @@ describe('parseArgs and describeAudit', () => {
     expect(review).toContain('Strict-mode review: 1 of 3 routes have complete names and types; 2 with known input names, 2 with unknown types or nested shapes, 1 need an explicit declaration');
     expect(review).toContain('Routes with known input names but unknown types or nested shapes: /raw (quantity)');
     expect(review).toContain('Routes needing an explicit declaration before strict mode: /open (container_whole)');
+    const declaredOpenReview = describeReview({
+      routes: {
+        '/ready': { inputs_complete: true, inputs: { q: 'text' } },
+        '/open': { inputs_complete: false, inputs_declared_open: true, inputs_incomplete: [{ code: 'container_whole' }] }
+      }
+    });
+    expect(declaredOpenReview).toContain('0 need an explicit declaration');
+    expect(declaredOpenReview).toContain('Routes declared intentionally open: /open');
+    expect(declaredOpenReview).not.toContain('Routes needing an explicit declaration');
   });
 });
 

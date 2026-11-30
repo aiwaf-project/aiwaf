@@ -130,8 +130,10 @@ function describeReview(manifest) {
   let strictReady = 0;
   const openTypeOrShape = [];
   const needDeclaration = [];
+  const declaredOpenRoutes = [];
   for (const [routePath, entry] of routes) {
     const complete = entry.inputs_complete === true;
+    const declaredOpen = entry.inputs_declared_open === true && !complete;
     const untyped = Array.isArray(entry.inputs_untyped) ? entry.inputs_untyped : [];
     const unknown = Array.isArray(entry.inputs_unknown) ? entry.inputs_unknown : [];
     const hints = Array.isArray(entry.inputs_location_hints) ? entry.inputs_location_hints : [];
@@ -145,10 +147,13 @@ function describeReview(manifest) {
       if (complete && uniqueFields.length) openTypeOrShape.push(`${routePath} (${uniqueFields.join(', ')})`);
       else openTypeOrShape.push(routePath);
     }
-    if (!complete || hints.length) {
+    if (declaredOpen) declaredOpenRoutes.push(routePath);
+    if ((!complete && !declaredOpen) || hints.length) {
       const tags = [];
-      for (const reason of incompleteReasons) {
-        if (reason && reason.code && !tags.includes(reason.code)) tags.push(reason.code);
+      if (!declaredOpen) {
+        for (const reason of incompleteReasons) {
+          if (reason && reason.code && !tags.includes(reason.code)) tags.push(reason.code);
+        }
       }
       for (const hint of hints) {
         if (hint && hint.field) tags.push(`${hint.method || ''}.${hint.field} location`.replace(/^\./, ''));
@@ -164,6 +169,9 @@ function describeReview(manifest) {
   const openNamedOnly = openTypeOrShape.filter(item => item.includes(' ('));
   if (openNamedOnly.length) {
     lines.push(`Routes with known input names but unknown types or nested shapes: ${formatRouteSummaryList(openNamedOnly)}`);
+  }
+  if (declaredOpenRoutes.length) {
+    lines.push(`Routes declared intentionally open: ${formatRouteSummaryList(declaredOpenRoutes)}`);
   }
   if (needDeclaration.length) {
     lines.push(`Routes needing an explicit declaration before strict mode: ${formatRouteSummaryList(needDeclaration)}`);

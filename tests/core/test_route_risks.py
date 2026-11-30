@@ -294,6 +294,16 @@ def test_audit_into_manifest_saves_findings_and_survives_failures(tmp_path, capl
     assert "Routes with known input names but unknown types or nested shapes: /raw (quantity)" in review
     assert "Routes needing an explicit declaration before strict mode: /open (container_whole)" in review
 
+    declared_open_review = describe_review({
+        "routes": {
+            "/ready": {"inputs_complete": True, "inputs": {"q": "text"}},
+            "/open": {"inputs_complete": False, "inputs_declared_open": True, "inputs_incomplete": [{"code": "container_whole"}]},
+        }
+    })
+    assert "0 need an explicit declaration" in declared_open_review
+    assert "Routes declared intentionally open: /open" in declared_open_review
+    assert "Routes needing an explicit declaration" not in declared_open_review
+
 
 def test_audit_into_manifest_refuses_a_missing_or_failing_source(tmp_path, monkeypatch):
     from aiwaf.core import injection_analysis

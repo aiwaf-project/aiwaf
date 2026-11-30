@@ -499,8 +499,10 @@ def describe_review(manifest: Mapping[str, Any]) -> str:
     strict_ready = 0
     open_type_or_shape: list[str] = []
     need_declaration: list[str] = []
+    declared_open_routes: list[str] = []
     for route_path, entry in routes:
         complete = entry.get("inputs_complete") is True
+        declared_open = (entry.get("inputs_declared_open") is True) and not complete
         untyped = entry.get("inputs_untyped") if isinstance(entry.get("inputs_untyped"), list) else []
         unknown = entry.get("inputs_unknown") if isinstance(entry.get("inputs_unknown"), list) else []
         hints = entry.get("inputs_location_hints") if isinstance(entry.get("inputs_location_hints"), list) else []
@@ -519,13 +521,16 @@ def describe_review(manifest: Mapping[str, Any]) -> str:
                 open_type_or_shape.append(f"{route_path} ({', '.join(unique_fields)})")
             else:
                 open_type_or_shape.append(route_path)
-        if not complete or hints:
+        if declared_open:
+            declared_open_routes.append(route_path)
+        if (not complete and not declared_open) or hints:
             tags: list[str] = []
-            for reason in incomplete_reasons:
-                if isinstance(reason, Mapping) and reason.get("code"):
-                    code = str(reason["code"])
-                    if code not in tags:
-                        tags.append(code)
+            if not declared_open:
+                for reason in incomplete_reasons:
+                    if isinstance(reason, Mapping) and reason.get("code"):
+                        code = str(reason["code"])
+                        if code not in tags:
+                            tags.append(code)
             for hint in hints:
                 if isinstance(hint, Mapping) and hint.get("field"):
                     prefix = f"{hint['method']}." if hint.get("method") else ""
@@ -545,6 +550,8 @@ def describe_review(manifest: Mapping[str, Any]) -> str:
     open_named_only = [item for item in open_type_or_shape if " (" in item]
     if open_named_only:
         lines.append(f"Routes with known input names but unknown types or nested shapes: {_fmt(open_named_only)}")
+    if declared_open_routes:
+        lines.append(f"Routes declared intentionally open: {_fmt(declared_open_routes)}")
     if need_declaration:
         lines.append(f"Routes needing an explicit declaration before strict mode: {_fmt(need_declaration)}")
     return "\n".join(lines)

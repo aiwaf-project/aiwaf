@@ -28,26 +28,30 @@ def run(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None, check: 
     return proc
 
 
-def verify_npm_artifact(tmp: Path) -> None:
-    print("[release-gate] Building and verifying npm tarball...")
-    stage = tmp / "npm-stage"
+def verify_npm_artifact(tmp: Path, tarball_path: Path | None = None) -> None:
+    print("[release-gate] Verifying npm tarball...")
     js_dir = ROOT / "js"
-    stage.mkdir()
-    for name in ("package.json", "index.js", "train.js"):
-        shutil.copy2(js_dir / name, stage / name)
-    for folder in ("bin", "lib", "utils"):
-        shutil.copytree(js_dir / folder, stage / folder)
-    shutil.copy2(ROOT / "README.md", stage / "README.md")
-    shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
-    shutil.copy2(ROOT / "NOTICE", stage / "NOTICE")
-    shutil.copytree(ROOT / "licenses", stage / "licenses")
-    (stage / "geolock").mkdir()
-    shutil.copy2(ROOT / "py" / "aiwaf" / "core" / "geolock" / "ipinfo_lite.mmdb", stage / "geolock" / "ipinfo_lite.mmdb")
+    if tarball_path is not None:
+        tarball = tarball_path.resolve()
+        assert tarball.is_file(), f"Missing npm tarball {tarball}"
+    else:
+        stage = tmp / "npm-stage"
+        stage.mkdir()
+        for name in ("package.json", "index.js", "train.js"):
+            shutil.copy2(js_dir / name, stage / name)
+        for folder in ("bin", "lib", "utils"):
+            shutil.copytree(js_dir / folder, stage / folder)
+        shutil.copy2(ROOT / "README.md", stage / "README.md")
+        shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
+        shutil.copy2(ROOT / "NOTICE", stage / "NOTICE")
+        shutil.copytree(ROOT / "licenses", stage / "licenses")
+        (stage / "geolock").mkdir()
+        shutil.copy2(ROOT / "py" / "aiwaf" / "core" / "geolock" / "ipinfo_lite.mmdb", stage / "geolock" / "ipinfo_lite.mmdb")
 
-    pack_proc = run(["npm", "pack", "--json"], cwd=stage)
-    pack_info = json.loads(pack_proc.stdout)
-    tarball = stage / pack_info[0]["filename"]
-    assert tarball.is_file(), f"Missing tarball {tarball}"
+        pack_proc = run(["npm", "pack", "--json"], cwd=stage)
+        pack_info = json.loads(pack_proc.stdout)
+        tarball = stage / pack_info[0]["filename"]
+        assert tarball.is_file(), f"Missing tarball {tarball}"
 
     with tarfile.open(tarball, "r:gz") as tf:
         members = set(tf.getnames())
@@ -98,7 +102,7 @@ def verify_npm_artifact(tmp: Path) -> None:
                         shutil.copyfileobj(src, dst)
         repo_nm = js_dir / "node_modules"
         consumer_nm = consumer / "node_modules"
-        pkg_json = json.loads((stage / "package.json").read_text(encoding="utf-8"))
+        pkg_json = json.loads((js_dir / "package.json").read_text(encoding="utf-8"))
         for dep in list((pkg_json.get("dependencies") or {}).keys()) + ["next", "react", "react-dom"]:
             src_dep = repo_nm / dep
             dst_dep = consumer_nm / dep
@@ -164,7 +168,9 @@ module.exports = app;
   assert.equal(okRun.status, 0, okRun.stderr);
   const validManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(validManifest.routes['/open'].inputs_complete, false);
-  assert.match(okRun.stdout, /Strict-mode review:/);
+  assert.match(okRun.stdout, /Strict-mode review:.*0 need an explicit declaration/);
+  assert.match(okRun.stdout, /Routes declared intentionally open: \\/open/);
+  assert.doesNotMatch(okRun.stdout, /Routes needing an explicit declaration/);
 
   // 2. Open-webhook check (omitted, true, false) in regular & WASM modes
   for (const [label, extraProp, expectedComplete, expectedStatus] of [
@@ -197,6 +203,13 @@ module.exports = app;
     assert.equal(gen.status, 0, gen.stderr);
     const parsed = JSON.parse(fs.readFileSync(hookManifest, 'utf8'));
     assert.equal(parsed.routes['/webhook'].inputs_complete, expectedComplete, label);
+    if (extraProp === true) {{
+      assert.match(gen.stdout, /Strict-mode review:.*0 need an explicit declaration/);
+      assert.match(gen.stdout, /Routes declared intentionally open: \\/webhook/);
+      assert.doesNotMatch(gen.stdout, /Routes needing an explicit declaration/);
+    }} else if (extraProp === undefined) {{
+      assert.match(gen.stdout, /Routes needing an explicit declaration before strict mode: \\/webhook/);
+    }}
 
     for (const mode of ['regular', 'wasm']) {{
       const app = express();
@@ -261,16 +274,21 @@ main().catch(err => {{ console.error(err); process.exit(1); }});
     print(res.stdout.strip())
 
 
-def verify_python_artifact(tmp: Path) -> None:
-    print("[release-gate] Building and verifying Python wheel...")
-    wheel_dir = tmp / "py-dist"
-    wheel_dir.mkdir()
-    run(
-        [sys.executable, "-m", "pip", "wheel", str(ROOT), "--no-deps", "--no-build-isolation", "-w", str(wheel_dir)],
-        cwd=tmp,
-    )
-    wheels = list(wheel_dir.glob("aiwaf-*.whl"))
-    assert len(wheels) == 1, f"Expected 1 wheel in {wheel_dir}, got {wheels}"
+def verify_python_artifact(tmp: Path, wheel_path: str | None = None) -> None:
+    print("[release-gate] Verifying Python wheel...")
+    if wheel_path is not None:
+        raw_matches = glob.glob(wheel_path) or ([wheel_path] if Path(wheel_path).exists() else [])
+        wheels = [Path(match).resolve() for match in raw_matches if Path(match).is_file()]
+        assert len(wheels) == 1, f"Expected 1 wheel matching {wheel_path}, got {wheels}"
+    else:
+        wheel_dir = tmp / "py-dist"
+        wheel_dir.mkdir()
+        run(
+            [sys.executable, "-m", "pip", "wheel", str(ROOT), "--no-deps", "--no-build-isolation", "-w", str(wheel_dir)],
+            cwd=tmp,
+        )
+        wheels = list(wheel_dir.glob("aiwaf-*.whl"))
+        assert len(wheels) == 1, f"Expected 1 wheel in {wheel_dir}, got {wheels}"
 
     py_site = tmp / "py-site"
     py_site.mkdir()
@@ -354,7 +372,9 @@ ok_proc = subprocess.run(
 )
 assert ok_proc.returncode == 0, ok_proc.stderr
 assert json.loads(manifest_path.read_text(encoding="utf-8"))["routes"]["/open"]["inputs_complete"] is False
-assert "Strict-mode review:" in ok_proc.stdout, ok_proc.stdout
+assert "Strict-mode review:" in ok_proc.stdout and "0 need an explicit declaration" in ok_proc.stdout, ok_proc.stdout
+assert "Routes declared intentionally open: /open" in ok_proc.stdout, ok_proc.stdout
+assert "Routes needing an explicit declaration" not in ok_proc.stdout, ok_proc.stdout
 
 # 2. Open-webhook regression against installed wheel & Flask middleware
 for label, extra, expected_complete, expected_status in (
@@ -391,6 +411,12 @@ for label, extra, expected_complete, expected_status in (
     )
     assert gen.returncode == 0, gen.stderr
     assert json.loads(hook_manifest.read_text(encoding="utf-8"))["routes"]["/webhook"]["inputs_complete"] is expected_complete
+    if extra is True:
+        assert "0 need an explicit declaration" in gen.stdout, gen.stdout
+        assert "Routes declared intentionally open: /webhook" in gen.stdout, gen.stdout
+        assert "Routes needing an explicit declaration" not in gen.stdout, gen.stdout
+    elif extra is None:
+        assert "Routes needing an explicit declaration before strict mode: /webhook" in gen.stdout, gen.stdout
 
     flask_app = Flask(__name__)
 
@@ -428,29 +454,41 @@ print("PASS python wheel release gate")
     print(res.stdout.strip())
 
 
-def verify_java_artifact(tmp: Path) -> None:
-    print("[release-gate] Packaging and verifying Java JAR...")
+def verify_java_artifact(tmp: Path, jar_path: Path | None = None) -> None:
+    print("[release-gate] Verifying Java JAR...")
     java_dir = ROOT / "java"
     cp_file = tmp / "java-cp.txt"
-    run(
-        [
-            "mvn", "-B", "-q",
-            "-DskipTests",
-            "package",
-            "dependency:build-classpath",
-            f"-Dmdep.outputFile={cp_file}",
-        ],
-        cwd=java_dir,
-    )
-    import xml.etree.ElementTree as ET
+    if jar_path is not None:
+        built_jar = jar_path.resolve()
+        assert built_jar.is_file(), f"Missing packaged JAR {built_jar}"
+        run(
+            [
+                "mvn", "-B", "-q",
+                "dependency:build-classpath",
+                f"-Dmdep.outputFile={cp_file}",
+            ],
+            cwd=java_dir,
+        )
+    else:
+        run(
+            [
+                "mvn", "-B", "-q",
+                "-DskipTests",
+                "package",
+                "dependency:build-classpath",
+                f"-Dmdep.outputFile={cp_file}",
+            ],
+            cwd=java_dir,
+        )
+        import xml.etree.ElementTree as ET
 
-    pom = ET.parse(java_dir / "pom.xml").getroot()
-    ns = {"m": pom.tag.split("}")[0].lstrip("{")} if "}" in pom.tag else {}
-    artifact_id = pom.findtext("m:artifactId", namespaces=ns) or "aiwaf-java"
-    version = pom.findtext("m:version", namespaces=ns)
-    assert version, f"Missing <version> in {java_dir / 'pom.xml'}"
-    built_jar = java_dir / "target" / f"{artifact_id}-{version}.jar"
-    assert built_jar.exists(), f"Expected packaged JAR {built_jar}"
+        pom = ET.parse(java_dir / "pom.xml").getroot()
+        ns = {"m": pom.tag.split("}")[0].lstrip("{")} if "}" in pom.tag else {}
+        artifact_id = pom.findtext("m:artifactId", namespaces=ns) or "aiwaf-java"
+        version = pom.findtext("m:version", namespaces=ns)
+        assert version, f"Missing <version> in {java_dir / 'pom.xml'}"
+        built_jar = java_dir / "target" / f"{artifact_id}-{version}.jar"
+        assert built_jar.exists(), f"Expected packaged JAR {built_jar}"
     packaged_jar = tmp / built_jar.name
     shutil.copy2(built_jar, packaged_jar)
     dep_cp = cp_file.read_text(encoding="utf-8").strip()
@@ -494,7 +532,9 @@ def verify_java_artifact(tmp: Path) -> None:
         cwd=java_work,
     )
     assert json.loads(open_manifest.read_text(encoding="utf-8"))["routes"]["/open"]["inputs_complete"] is False
-    assert "Strict-mode review:" in ok_proc.stdout, ok_proc.stdout
+    assert "Strict-mode review:" in ok_proc.stdout and "0 need an explicit declaration" in ok_proc.stdout, ok_proc.stdout
+    assert "Routes declared intentionally open: /open" in ok_proc.stdout, ok_proc.stdout
+    assert "Routes needing an explicit declaration" not in ok_proc.stdout, ok_proc.stdout
 
     # 2. Jakarta location hint + suppression once declared against packaged JAR CLI
     loc_src = java_work / "loc-src"
@@ -582,16 +622,19 @@ def verify_java_artifact(tmp: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify built npm, Python wheel, and Java JAR artifacts in clean environments.")
     parser.add_argument("--target", choices=["all", "npm", "python", "java"], default="all")
+    parser.add_argument("--npm-tarball", type=Path, default=None, help="Verify this existing packed npm .tgz instead of re-packing")
+    parser.add_argument("--wheel", type=str, default=None, help="Verify this existing built Python .whl (or glob) instead of rebuilding")
+    parser.add_argument("--jar", type=Path, default=None, help="Verify this existing packaged Java .jar instead of re-packaging")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="aiwaf-release-gate-") as raw_tmp:
         tmp = Path(raw_tmp)
         if args.target in ("all", "npm"):
-            verify_npm_artifact(tmp)
+            verify_npm_artifact(tmp, tarball_path=args.npm_tarball)
         if args.target in ("all", "python"):
-            verify_python_artifact(tmp)
+            verify_python_artifact(tmp, wheel_path=args.wheel)
         if args.target in ("all", "java"):
-            verify_java_artifact(tmp)
+            verify_java_artifact(tmp, jar_path=args.jar)
     return 0
 
 

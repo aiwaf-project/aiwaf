@@ -398,10 +398,22 @@ class AiwafConsoleLogicTest {
         assertEquals(previous, java.nio.file.Files.readString(openManifest));
 
         java.nio.file.Files.writeString(defaultAiwaf.resolve("inputs.json"), "{\"/open\": {\"inputs\": {\"note\": \"text\"}, \"complete\": false}}");
-        assertEquals(0, AiwafConsole.handleGenerateManifest(
-                new String[]{"init", "--source", openDir.toString(), "--output", openManifest.toString()}, java.util.Map.of()));
+        ByteArrayOutputStream openOut = new ByteArrayOutputStream();
+        PrintStream savedOut = System.out;
+        System.setOut(new PrintStream(openOut));
+        try {
+            assertEquals(0, AiwafConsole.handleGenerateManifest(
+                    new String[]{"init", "--source", openDir.toString(), "--output", openManifest.toString()}, java.util.Map.of()));
+        } finally {
+            System.setOut(savedOut);
+        }
+        String openStdout = openOut.toString();
+        assertTrue(openStdout.contains("0 need an explicit declaration"), openStdout);
+        assertTrue(openStdout.contains("Routes declared intentionally open: /open"), openStdout);
+        assertTrue(!openStdout.contains("Routes needing an explicit declaration"), openStdout);
         var openJson = new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(openManifest));
         assertEquals(false, openJson.at("/routes/~1open/inputs_complete").asBoolean());
+        assertEquals(true, openJson.at("/routes/~1open/inputs_declared_open").asBoolean());
         assertEquals("text", openJson.at("/routes/~1open/inputs/note").asText());
     }
 

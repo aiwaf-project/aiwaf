@@ -118,7 +118,7 @@ function openapiInputs(spec) {
     }
     return node && typeof node === 'object' ? node : null;
   };
-  const properties = (input, reasons, depth = 0) => {
+  const properties = (input, reasons, flags = {}, depth = 0) => {
     const schema = resolve(input);
     if (!schema || depth > 8) {
       reasons.push(reason('external_class', "the body schema can't be resolved"));
@@ -126,13 +126,14 @@ function openapiInputs(spec) {
     }
     const found = {};
     const combined = ['allOf', 'oneOf', 'anyOf'].filter(key => Array.isArray(schema[key]));
-    for (const key of combined) for (const part of schema[key]) Object.assign(found, properties(part, reasons, depth + 1));
+    for (const key of combined) for (const part of schema[key]) Object.assign(found, properties(part, reasons, flags, depth + 1));
     if (combined.length && !schema.properties) return found;
     if ((schema.type || 'object') !== 'object') {
       reasons.push(reason('container_whole', "the body isn't an object with named properties"));
       return found;
     }
     if (schema.additionalProperties !== false) {
+      if (schema.additionalProperties === true) flags.explicitOpen = true;
       reasons.push(reason('container_whole', "the body schema allows properties it doesn't name"));
     }
     for (const [name, value] of Object.entries(schema.properties || {})) found[name] = openapiKind(resolve(value) || {});
@@ -146,6 +147,7 @@ function openapiInputs(spec) {
       if (!OPENAPI_METHODS.has(method.toUpperCase()) || !operation || typeof operation !== 'object') continue;
       const found = {};
       const reasons = [];
+      const flags = { explicitOpen: false };
       for (const rawParameter of [...common, ...(operation.parameters || [])]) {
         const parameter = resolve(rawParameter);
         if (!parameter) {
@@ -167,7 +169,7 @@ function openapiInputs(spec) {
       for (const [media, content] of Object.entries((body && body.content) || {})) {
         const type = media.split(';')[0].trim();
         if (['application/json', 'application/x-www-form-urlencoded', 'multipart/form-data'].includes(type) || type.endsWith('+json')) {
-          for (const [name, kind] of Object.entries(properties((content || {}).schema, reasons))) merge(found, name, kind);
+          for (const [name, kind] of Object.entries(properties((content || {}).schema, reasons, flags))) merge(found, name, kind);
         } else {
           reasons.push(reason('raw_body', `the body is ${media}`));
         }
@@ -176,6 +178,7 @@ function openapiInputs(spec) {
       result[key] = result[key] || {};
       const entry = { inputs: found, complete: reasons.length === 0, reasons };
       Object.defineProperty(entry, 'query', { value: query, enumerable: false });
+      Object.defineProperty(entry, 'explicitOpen', { value: flags.explicitOpen, enumerable: false });
       result[key][method.toUpperCase()] = entry;
     }
   }
@@ -375,6 +378,7 @@ function finalize(routes, sources = {}) {
     }
     const key = canonical(route);
     let authoritative = false;
+    let declaredOpen = false;
     for (const declared of [declaration, (sources.declarations || {})[key]]) {
       if (!declared || typeof declared !== 'object') continue;
       for (const [name, kind] of Object.entries(declared.inputs || {})) {
@@ -382,7 +386,12 @@ function finalize(routes, sources = {}) {
         shared.add(name);
         flat.add(name);
       }
-      authoritative = declared.complete !== false || authoritative;
+      if (declared.complete === false) {
+        declaredOpen = true;
+      } else {
+        authoritative = true;
+        declaredOpen = false;
+      }
       read = true;
       counts.declared += 1;
     }
@@ -418,11 +427,22 @@ function finalize(routes, sources = {}) {
           if (!reasons.some(existing => existing.code === item.code && existing.detail === item.detail)) reasons.push(item);
         }
       }
-      if (matchedAny && resolved.length === methods.length && resolved.every(operation => operation.complete)) authoritative = true;
+      if (matchedAny && resolved.length === methods.length) {
+        if (resolved.every(operation => operation.complete)) {
+          authoritative = true;
+          declaredOpen = false;
+        } else if (!authoritative && resolved.some(operation => operation.explicitOpen)
+            && resolved.every(operation => operation.complete || operation.explicitOpen)) {
+          declaredOpen = true;
+        }
+      }
       read = true;
       counts.openapi += 1;
     }
-    if (authoritative) reasons = [];
+    if (authoritative) {
+      reasons = [];
+      declaredOpen = false;
+    }
     const seen = (sources.observations || {})[key] || {};
     if (Object.keys(seen).length) counts.observed += 1;
     for (const [name, kind] of Object.entries(seen)) {
@@ -440,6 +460,8 @@ function finalize(routes, sources = {}) {
     for (const name of pathParameters(route)) delete found[name];
     data.inputs = found;
     data.inputs_complete = reasons.length === 0;
+    if (!data.inputs_complete && declaredOpen) data.inputs_declared_open = true;
+    else delete data.inputs_declared_open;
     if (reasons.length) {
       data.inputs_incomplete = reasons.slice(0, MAX_REASONS);
       counts.incomplete += 1;
@@ -452,10 +474,10 @@ function finalize(routes, sources = {}) {
     // A key path's first name, as customer in customer.address or lines in lines[], is the input.
     const topOf = name => name.split('.')[0].replace(/\[\]$/, '');
     const inner = Object.fromEntries(Object.entries(nested).filter(([name]) => topOf(name) in found && !flat.has(topOf(name))));
-    if (Object.keys(inner).length && !reasons.length) data.inputs_nested = inner;
+    if (Object.keys(inner).length && data.inputs_complete) data.inputs_nested = inner;
     else delete data.inputs_nested;
     const methods = byMethod(found, data.methods || [], claims, shared);
-    if (methods && !reasons.length) data.inputs_by_method = methods;
+    if (methods && data.inputs_complete) data.inputs_by_method = methods;
     else delete data.inputs_by_method;
     // A method's own type for a name, where it isn't the route's (a POST's integer next to a GET's
     // text): engines that read inputs_types_by_method check it for that method alone.

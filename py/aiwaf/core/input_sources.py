@@ -810,13 +810,14 @@ _OPENAPI_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 
 class _OpenApiOperation(dict):
-    """Dict subclass carrying the query-only contract without changing dict equality or JSON output."""
+    """Dict subclass carrying query-only/open metadata without changing dict equality or JSON output."""
 
-    __slots__ = ("query",)
+    __slots__ = ("query", "explicit_open")
 
-    def __init__(self, payload: Mapping[str, Any], query: Mapping[str, Any]) -> None:
+    def __init__(self, payload: Mapping[str, Any], query: Mapping[str, Any], *, explicit_open: bool = False) -> None:
         super().__init__(payload)
         self.query = dict(query)
+        self.explicit_open = explicit_open
 
 
 def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
@@ -838,7 +839,7 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
             node, depth = target, depth + 1
         return node if isinstance(node, Mapping) else None
 
-    def properties(schema: Any, reasons: List[dict], depth: int = 0) -> Dict[str, str]:
+    def properties(schema: Any, reasons: List[dict], flags: Optional[dict] = None, depth: int = 0) -> Dict[str, str]:
         schema = resolve(schema)
         if schema is None or depth > 8:
             reasons.append(_reason("external_class", "the body schema can't be resolved"))
@@ -846,13 +847,15 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
         found: Dict[str, str] = {}
         for key in ("allOf", "oneOf", "anyOf"):
             for part in schema.get(key, ()) or ():
-                found.update(properties(part, reasons, depth + 1))
+                found.update(properties(part, reasons, flags, depth + 1))
         if any(key in schema for key in ("allOf", "oneOf", "anyOf")) and "properties" not in schema:
             return found
         if schema.get("type", "object") != "object":
             reasons.append(_reason("container_whole", "the body isn't an object with named properties"))
             return found
         if schema.get("additionalProperties", True) is not False:
+            if schema.get("additionalProperties") is True and flags is not None:
+                flags["explicit_open"] = True
             reasons.append(_reason("container_whole", "the body schema allows properties it doesn't name"))
         for name, value in (schema.get("properties") or {}).items():
             found[name] = _openapi_kind(resolve(value) or {})
@@ -867,6 +870,7 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
                 continue
             found: Dict[str, str] = {}
             reasons: List[dict] = []
+            flags = {"explicit_open": False}
             for parameter in [*common, *(operation.get("parameters") or [])]:
                 parameter = resolve(parameter)
                 if parameter is None:
@@ -884,13 +888,14 @@ def openapi_inputs(spec: Mapping[str, Any]) -> Dict[str, Dict[str, dict]]:
             for media, content in ((body or {}).get("content") or {}).items():
                 if media.split(";")[0].strip() in {"application/json", "application/x-www-form-urlencoded", "multipart/form-data"} \
                         or media.endswith("+json"):
-                    for name, kind in properties((content or {}).get("schema"), reasons).items():
+                    for name, kind in properties((content or {}).get("schema"), reasons, flags).items():
                         _merge(found, name, kind)
                 else:
                     reasons.append(_reason("raw_body", f"the body is {media}"))
             result.setdefault(canonical(path), {})[method.upper()] = _OpenApiOperation(
                 {"inputs": found, "complete": not reasons, "reasons": reasons},
                 query_contract,
+                explicit_open=flags["explicit_open"],
             )
     return result
 
@@ -1123,9 +1128,14 @@ def finalize(
         shared |= set(found) - before
         key = canonical(path)
         authoritative = False
+        declared_open = False
         for declared in (declaration, (declarations or {}).get(key)):
             if isinstance(declared, Mapping):
-                authoritative = _declare(found, declared) or authoritative
+                if _declare(found, declared):
+                    authoritative = True
+                    declared_open = False
+                else:
+                    declared_open = True
                 shared |= set(declared.get("inputs") or {})
                 flat |= set(declared.get("inputs") or {})
                 read = True
@@ -1159,12 +1169,18 @@ def finalize(
                 for item in operation.get("reasons") or ():
                     if not any(existing.get("code") == item.get("code") and existing.get("detail") == item.get("detail") for existing in reasons):
                         reasons.append(item)
-            if matched_any and len(resolved) == len(methods) and all(op.get("complete") for op in resolved):
-                authoritative = True
+            if matched_any and len(resolved) == len(methods):
+                if all(op.get("complete") for op in resolved):
+                    authoritative = True
+                    declared_open = False
+                elif not authoritative and any(getattr(op, "explicit_open", False) for op in resolved) \
+                        and all(op.get("complete") or getattr(op, "explicit_open", False) for op in resolved):
+                    declared_open = True
             read = True
             counts["openapi"] += 1
         if authoritative:
             reasons = []
+            declared_open = False
         seen = (observations or {}).get(key) or {}
         if seen:
             counts["observed"] += 1
@@ -1184,6 +1200,10 @@ def finalize(
             found.pop(name, None)
         data["inputs"] = found
         data["inputs_complete"] = not reasons
+        if not data["inputs_complete"] and declared_open:
+            data["inputs_declared_open"] = True
+        else:
+            data.pop("inputs_declared_open", None)
         if reasons:
             data["inputs_incomplete"] = reasons[:_MAX_REASONS]
             counts["incomplete"] += 1
@@ -1199,7 +1219,7 @@ def finalize(
             return path.split(".")[0].removesuffix("[]")
 
         inner = {name: sorted(keys) for name, keys in nested.items() if top_of(name) in found and top_of(name) not in flat}
-        if inner and not reasons:
+        if inner and data["inputs_complete"]:
             data["inputs_nested"] = inner
         else:
             data.pop("inputs_nested", None)

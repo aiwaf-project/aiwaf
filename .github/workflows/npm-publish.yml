@@ -48,7 +48,6 @@ jobs:
           npm run test:next-real
           npm run test:adonis-sails-real
           npm run test:koa-hapi-nest-real
-          python3 ../scripts/verify_release_artifacts.py --target npm
 
       # Packages users install must have no known vulnerabilities. Optional install-time build
       # tools are left out: sqlite3's optional node-gyp compiles it only when no prebuilt binary
@@ -72,11 +71,13 @@ jobs:
           mkdir -p geolock
           cp ../py/aiwaf/core/geolock/ipinfo_lite.mmdb geolock/ipinfo_lite.mmdb
 
-      - name: Verify npm tarball contents
+      - name: Pack and verify npm tarball
+        id: pack
         run: |
           set -o pipefail
-          npm pack --dry-run --json | node -e '
+          npm pack --pack-destination "$RUNNER_TEMP" --json | node -e '
           const fs = require("fs");
+          const path = require("path");
           const result = JSON.parse(fs.readFileSync(0, "utf8"));
           const pack = Array.isArray(result) ? result[0] : result.aiwaf;
           if (!pack || !Array.isArray(pack.files)) {
@@ -88,8 +89,16 @@ jobs:
           if (pack.name !== "aiwaf" || missing.length || files.has("INSTALLATION.md")) {
             throw new Error(`Invalid npm package: ${pack.name}; missing ${missing.join(", ")}`);
           }
-          console.log(`${pack.name}@${pack.version}: ${pack.files.length} files ready to stage`);
+          const tarball = path.join(process.env.RUNNER_TEMP, pack.filename);
+          if (!fs.existsSync(tarball)) {
+            throw new Error(`Missing packed tarball ${tarball}`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tarball=${tarball}\n`);
+          console.log(`${pack.name}@${pack.version}: ${pack.files.length} files packed at ${tarball}`);
           '
 
+      - name: Verify packaged npm tarball in clean environment
+        run: python3 ../scripts/verify_release_artifacts.py --target npm --npm-tarball "${{ steps.pack.outputs.tarball }}"
+
       - name: Stage package for npm approval
-        run: npm stage publish --access public
+        run: npm stage publish "${{ steps.pack.outputs.tarball }}" --access public

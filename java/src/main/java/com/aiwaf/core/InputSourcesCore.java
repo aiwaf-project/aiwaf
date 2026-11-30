@@ -509,6 +509,8 @@ public final class InputSourcesCore {
     private static final Set<String> OPENAPI_METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
     private static final Map<Map<String, Object>, Map<String, Object>> OPENAPI_QUERY_CONTRACTS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final Set<Map<String, Object>> OPENAPI_EXPLICIT_OPEN =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
     /** Each operation's query and body inputs in an OpenAPI 3 spec, by canonical path and method. */
     public static Map<String, Map<String, Map<String, Object>>> openapiInputs(JsonNode spec) {
@@ -552,13 +554,14 @@ public final class InputSourcesCore {
                 queryContract.put("reasons", new ArrayList<>(reasons));
                 if (!queryTypes.isEmpty()) queryContract.put("locations", Map.of("query", new LinkedHashMap<>(queryTypes)));
                 JsonNode body = resolve(spec, operation.path("requestBody"));
+                boolean[] explicitOpen = new boolean[]{false};
                 if (body != null) {
                     for (Iterator<Map.Entry<String, JsonNode>> contents = body.path("content").fields(); contents.hasNext(); ) {
                         Map.Entry<String, JsonNode> content = contents.next();
                         String media = content.getKey().split(";")[0].trim();
                         if (Set.of("application/json", "application/x-www-form-urlencoded", "multipart/form-data").contains(media)
                                 || media.endsWith("+json")) {
-                            properties(spec, content.getValue().path("schema"), reasons, 0).forEach((name, kind) -> {
+                            properties(spec, content.getValue().path("schema"), reasons, explicitOpen, 0).forEach((name, kind) -> {
                                 merge(found, name, kind);
                                 merge(bodyTypes, name, kind);
                             });
@@ -576,6 +579,7 @@ public final class InputSourcesCore {
                 if (!bodyTypes.isEmpty()) locations.put("body", bodyTypes);
                 if (!locations.isEmpty()) out.put("locations", locations);
                 OPENAPI_QUERY_CONTRACTS.put(out, queryContract);
+                if (explicitOpen[0]) OPENAPI_EXPLICIT_OPEN.add(out);
                 result.computeIfAbsent(canonical(path.getKey()), key -> new TreeMap<>()).put(method, out);
             }
         }
@@ -597,7 +601,7 @@ public final class InputSourcesCore {
         return node != null && node.isObject() ? node : null;
     }
 
-    private static Map<String, String> properties(JsonNode spec, JsonNode input, List<Map<String, Object>> reasons, int depth) {
+    private static Map<String, String> properties(JsonNode spec, JsonNode input, List<Map<String, Object>> reasons, boolean[] explicitOpen, int depth) {
         JsonNode schema = resolve(spec, input);
         if (schema == null || depth > 8) {
             reasons.add(reason("external_class", "the body schema can't be resolved"));
@@ -608,7 +612,7 @@ public final class InputSourcesCore {
         for (String key : List.of("allOf", "oneOf", "anyOf")) {
             if (schema.path(key).isArray()) {
                 combined = true;
-                schema.get(key).forEach(part -> found.putAll(properties(spec, part, reasons, depth + 1)));
+                schema.get(key).forEach(part -> found.putAll(properties(spec, part, reasons, explicitOpen, depth + 1)));
             }
         }
         if (combined && !schema.has("properties")) return found;
@@ -618,6 +622,7 @@ public final class InputSourcesCore {
         }
         JsonNode extra = schema.get("additionalProperties");
         if (extra == null || !(extra.isBoolean() && !extra.asBoolean())) {
+            if (extra != null && extra.isBoolean() && extra.asBoolean() && explicitOpen != null) explicitOpen[0] = true;
             reasons.add(reason("container_whole", "the body schema allows properties it doesn't name"));
         }
         for (Iterator<Map.Entry<String, JsonNode>> it = schema.path("properties").fields(); it.hasNext(); ) {
@@ -964,6 +969,7 @@ public final class InputSourcesCore {
             }
             String key = canonical(route.getKey());
             boolean authoritative = false;
+            boolean declaredOpen = false;
             List<String> routeVerbs = data.get("methods") instanceof List<?> listedVerbs && !listedVerbs.isEmpty()
                     ? listedVerbs.stream().map(value -> String.valueOf(value).toUpperCase(Locale.ROOT)).toList()
                     : List.of("GET", "POST", "PUT", "PATCH", "DELETE");
@@ -1031,7 +1037,12 @@ public final class InputSourcesCore {
                         }
                     });
                 }
-                authoritative = !Boolean.FALSE.equals(declared.get("complete")) || authoritative;
+                if (Boolean.FALSE.equals(declared.get("complete"))) {
+                    declaredOpen = true;
+                } else {
+                    authoritative = true;
+                    declaredOpen = false;
+                }
                 read = true;
             }
             resolvedLocationNames.forEach((verb, whereMap) -> whereMap.forEach((place, names) -> names.forEach(name -> {
@@ -1099,13 +1110,21 @@ public final class InputSourcesCore {
                         }
                     }
                 }
-                if (matchedAny && matched.size() == methods.size() && matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")))) {
-                    authoritative = true;
+                if (matchedAny && matched.size() == methods.size()) {
+                    if (matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")))) {
+                        authoritative = true;
+                        declaredOpen = false;
+                    } else if (!authoritative
+                            && matched.stream().anyMatch(OPENAPI_EXPLICIT_OPEN::contains)
+                            && matched.stream().allMatch(op -> Boolean.TRUE.equals(op.get("complete")) || OPENAPI_EXPLICIT_OPEN.contains(op))) {
+                        declaredOpen = true;
+                    }
                 }
                 read = true;
             }
             if (authoritative) {
                 reasons.clear();
+                declaredOpen = false;
                 data.remove("inputs_unknown");
                 data.remove("inputs_proven");
                 data.remove("inputs_untyped");
@@ -1125,16 +1144,19 @@ public final class InputSourcesCore {
             if (!read) continue;
             // A route's own parameters come from the path, not the query or body.
             pathParameters(route.getKey()).forEach(found::remove);
+            boolean isComplete = reasons.isEmpty();
             data.put("inputs", found);
-            data.put("inputs_complete", reasons.isEmpty());
+            data.put("inputs_complete", isComplete);
+            if (!isComplete && declaredOpen) data.put("inputs_declared_open", true);
+            else data.remove("inputs_declared_open");
             // Keys inside an input, from the body class's nested classes, when every handler reading it has them.
             Map<String, Object> inner = new TreeMap<>();
             nested.forEach((name, keys) -> {
                 if (found.containsKey(topOf(name)) && !flat.contains(topOf(name))) inner.put(name, keys);
             });
-            if (!inner.isEmpty() && reasons.isEmpty()) data.put("inputs_nested", inner);
+            if (!inner.isEmpty() && isComplete) data.put("inputs_nested", inner);
             else data.remove("inputs_nested");
-            Map<String, Object> byMethod = reasons.isEmpty() ? byMethod(found, data.get("methods"), claims, shared) : null;
+            Map<String, Object> byMethod = isComplete ? byMethod(found, data.get("methods"), claims, shared) : null;
             if (byMethod != null) data.put("inputs_by_method", byMethod);
             else data.remove("inputs_by_method");
             // A method's own type for a name, where it isn't the route's (a POST's integer next to
