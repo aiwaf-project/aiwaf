@@ -63,7 +63,7 @@ jobs:
       - name: Test and package
         run: |
           mvn -B test package -Dproject.build.outputTimestamp="$OUTPUT_TS" -Dnotimestamp=true
-          sha256sum "target/aiwaf-java-${JAVA_VERSION}"*.jar > "$RUNNER_TEMP/java-artifacts.sha256"
+          sha256sum pom.xml "target/aiwaf-java-${JAVA_VERSION}"*.jar > "$RUNNER_TEMP/java-artifacts.sha256"
 
       - name: Verify packaged JAR in clean environment
         run: python3 ../scripts/verify_release_artifacts.py --target java --jar "target/aiwaf-java-${JAVA_VERSION}.jar"
@@ -82,38 +82,15 @@ jobs:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
-      - name: Write Maven Central settings
+      - name: Build and verify Central bundle
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          cat > "$RUNNER_TEMP/settings-central.xml" <<'XML'
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
-                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
-            <servers>
-              <server>
-                <id>central</id>
-                <username>${env.CENTRAL_TOKEN_USERNAME}</username>
-                <password>${env.CENTRAL_TOKEN_PASSWORD}</password>
-              </server>
-            </servers>
-            <profiles>
-              <profile>
-                <id>gpg</id>
-                <properties>
-                  <gpg.passphrase>${env.GPG_PASSPHRASE}</gpg.passphrase>
-                </properties>
-              </profile>
-            </profiles>
-            <activeProfiles>
-              <activeProfile>gpg</activeProfile>
-            </activeProfiles>
-          </settings>
-          XML
+          python3 ../scripts/java_central_bundle.py build --pom pom.xml --target-dir target --output target/central-publishing/central-bundle.zip
+          python3 ../scripts/java_central_bundle.py verify --pom pom.xml --bundle target/central-publishing/central-bundle.zip --sha256-file "$RUNNER_TEMP/java-artifacts.sha256"
 
       - name: Publish to Maven Central
         env:
           CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
           CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          mvn -B -s "$RUNNER_TEMP/settings-central.xml" -DskipTests -Dmaven.main.skip=true -Dmaven.test.skip=true -Dmaven.resources.skip=true -Dproject.build.outputTimestamp="$OUTPUT_TS" -Dnotimestamp=true deploy
-          sha256sum -c "$RUNNER_TEMP/java-artifacts.sha256"
+        run: python3 ../scripts/java_central_bundle.py upload --pom pom.xml --bundle target/central-publishing/central-bundle.zip
