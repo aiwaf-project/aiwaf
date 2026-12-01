@@ -1182,7 +1182,7 @@ fn avg_path_len(n: usize) -> f64 {
         return 1.0;
     }
     let n_f = n as f64;
-    2.0 * ((n_f - 1.0).ln() + 0.5772156649) - (2.0 * (n_f - 1.0) / n_f)
+    2.0 * ((n_f - 1.0).ln() + std::f64::consts::EULER_GAMMA) - (2.0 * (n_f - 1.0) / n_f)
 }
 
 #[derive(Clone, Serialize, Deserialize)]

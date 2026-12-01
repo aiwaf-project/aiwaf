@@ -815,4 +815,70 @@ describe('the regular and native pipelines answer alike', () => {
     expect(fbReady.diagnostics()).toMatchObject({ native: false, engine: 'js', monitor: true });
     expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/couldn't start.*monitor needs a newer aiwaf-wasm/);
   });
+
+  test('host-store shadow blocklist expires at the same time enforce unblocks', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const makeStore = () => {
+      const blocked = new Map();
+      return {
+        blocked,
+        isBlocked: async ip => {
+          const until = blocked.get(ip);
+          return until !== undefined && (until === 0 || until > Date.now() / 1000);
+        },
+        block: async (ip, _reason, expiresAt) => { blocked.set(ip, Number(expiresAt ?? 0)); },
+        isExempted: async () => false,
+        topKeywords: async () => [],
+        learn: async () => {},
+        blockedCountries: async () => [],
+      };
+    };
+    const enfStores = makeStore();
+    const monStores = makeStore();
+    const opts = {
+      trustedProxies: null,
+      storeCacheSeconds: 0,
+      profile: {
+        enabled: ['ip_keyword_block'],
+        static_keywords: ['.env'],
+        exempt_paths: [],
+        block_duration: 0.15,
+      },
+    };
+    const enfMw = await createNative({ ...opts, dataDir: temp(), stores: enfStores });
+    const monMw = await createNative({
+      ...opts,
+      dataDir: temp(),
+      stores: monStores,
+      profile: { ...opts.profile, monitor: true },
+    });
+    handles.push(enfMw, monMw);
+    const wrap = mw => {
+      const app = express();
+      app.use(mw);
+      app.get('/ok', (_req, res) => res.json({ ok: true }));
+      app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
+      return app;
+    };
+    const enfApp = wrap(enfMw);
+    const monApp = wrap(monMw);
+
+    expect((await request(enfApp).get('/.env').set('x-forwarded-for', '198.51.100.90')).status).toBe(403);
+    expect((await request(monApp).get('/.env').set('x-forwarded-for', '198.51.100.90')).status).toBe(404);
+    expect(enfStores.blocked.has('198.51.100.90')).toBe(true);
+    expect(monStores.blocked.size).toBe(0);
+
+    // Before expiry: enforce blocks and monitor logs a would-block for blocklist.
+    expect((await request(enfApp).get('/ok').set('x-forwarded-for', '198.51.100.90')).status).toBe(403);
+    warn.mockClear();
+    expect((await request(monApp).get('/ok').set('x-forwarded-for', '198.51.100.90')).status).toBe(200);
+    expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/would block GET \/ok from 198\.51\.100\.90 with 403 \(blocklist\)/);
+
+    // After expiry passes: both enforce and monitor let the IP through without blocking/reporting.
+    await new Promise(resolve => setTimeout(resolve, 220));
+    warn.mockClear();
+    expect((await request(enfApp).get('/ok').set('x-forwarded-for', '198.51.100.90')).status).toBe(200);
+    expect((await request(monApp).get('/ok').set('x-forwarded-for', '198.51.100.90')).status).toBe(200);
+    expect(warn.mock.calls).toEqual([]);
+  });
 });

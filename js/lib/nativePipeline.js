@@ -4,6 +4,8 @@ const path = require('path');
 const { performance } = require('perf_hooks');
 const { createRequestPipeline } = require('./wasmAdapter');
 const wasmChecks = require('./wasmChecks');
+// Monitor mode's would-be blocks the pipeline remembers, as the engines bound theirs.
+const MAX_MONITOR_BLOCKS = 10000;
 const routeRisks = require('./routeRisks');
 const { ALL_MIDDLEWARES, createRoutePlan } = require('./pathRules');
 const { getEffectivePathRules, loadManifest } = require('./pathManifest');
@@ -516,6 +518,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // Blocklist and exemption answers, per IP and per IP and path, for storeCacheSeconds. A block
   // or exemption made elsewhere can take that long to apply; this worker's own blocks apply at once.
   const blockedIps = recentAnswers(storeCacheSeconds);
+  // Monitor mode's would-be blocks, by IP to expiry (0 for none), at most MAX_MONITOR_BLOCKS.
   const monitorBlockedIps = profile.monitor ? new Map() : null;
   const exempted = recentAnswers(storeCacheSeconds);
   const recordMonitor = (wb, req) => {
@@ -523,7 +526,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
     require('./profiles').wouldBlock(String(req?.method || '-'), String(req?.path || req?.url || '-').split('?')[0],
       clientIp(req), wb.status, wb.reason);
     if (wb.blocklist) {
-      monitorBlockedIps?.set(wb.blocklist, true);
+      const expiresAt = Number.isFinite(Number(wb.expires_at))
+        ? Number(wb.expires_at)
+        : (Date.now() / 1000) + Number(profile.block_duration ?? 86400);
+      if (monitorBlockedIps && !monitorBlockedIps.has(wb.blocklist) && monitorBlockedIps.size >= MAX_MONITOR_BLOCKS) {
+        // Bounded, as the engines bound theirs: drop expired entries first, then stop adding.
+        const now = Date.now() / 1000;
+        for (const [ip, until] of monitorBlockedIps) if (until !== 0 && until <= now) monitorBlockedIps.delete(ip);
+      }
+      if (monitorBlockedIps && (monitorBlockedIps.has(wb.blocklist) || monitorBlockedIps.size < MAX_MONITOR_BLOCKS)) {
+        monitorBlockedIps.set(wb.blocklist, expiresAt);
+      }
       console.warn(`AIWAF monitor: would add ${wb.blocklist} to the blocklist (${wb.reason})`);
     }
   };
@@ -549,9 +562,12 @@ module.exports = async function createNativeMiddleware(options = {}) {
     if (!active.some(name => name !== 'logging')) return {};
     const exempt = await read(() => exempted.get(`${ip}\u0000${rawPath}`, () => stores.isExempted(ip, rawPath)), false);
     if (exempt) return { exempt: true };
+    const shadowUntil = monitorBlockedIps?.get(ip);
+    const shadowBlocked = shadowUntil !== undefined && (shadowUntil === 0 || shadowUntil > Date.now() / 1000);
+    if (shadowUntil !== undefined && !shadowBlocked) monitorBlockedIps.delete(ip);
     const [blocked, keywords, countries] = await Promise.all([
       active.includes('ip_keyword_block') || active.includes('ai_anomaly')
-        ? (monitorBlockedIps?.get(ip) || read(() => blockedIps.get(ip, () => stores.isBlocked(ip)), false))
+        ? (shadowBlocked || read(() => blockedIps.get(ip, () => stores.isBlocked(ip)), false))
         : false,
       active.includes('ip_keyword_block') ? read(activeKeywords, []) : [],
       active.includes('geo_block') ? read(() => cached('countries', () => stores.blockedCountries()), []) : []
@@ -724,7 +740,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
             status: 403,
             reason: 'blocked',
             stage: 'ai_anomaly',
-            blocklist: profile.ip_blocking !== false ? ip : undefined
+            blocklist: profile.ip_blocking !== false ? ip : undefined,
+            expires_at: (Date.now() / 1000) + Number(profile.block_duration ?? 86400)
           }, req);
           return next();
         }

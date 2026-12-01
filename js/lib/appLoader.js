@@ -147,8 +147,19 @@ function captureFastifyRoutes(file, cache = require.cache, load = require) {
  *
  * options.app is the file (default: package.json's main or a usual name), options.exportName
  * the export holding the app or a factory returning it, options.waitMs how long to wait for an
- * app that starts asynchronously (default 3000).
+ * app that starts asynchronously (default 3000). options.keepListenStub leaves listen() recording
+ * after loading, until restoreListen(), so an app that starts listening later (after its startup
+ * awaits) doesn't bind a port while init still runs.
  */
+// The real listen(), while a load with keepListenStub leaves it recording.
+let originalListen = null;
+
+/** Puts back the listen() a load with keepListenStub left recording. */
+function restoreListen() {
+  if (originalListen) net.Server.prototype.listen = originalListen;
+  originalListen = null;
+}
+
 async function loadApp(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const file = resolveAppFile(options.app, cwd);
@@ -185,8 +196,11 @@ async function loadApp(options = {}) {
       for (const candidate of exportCandidates(namespace, options.exportName)) {
         if (frameworkOf(candidate)) return candidate;
       }
-      // A factory, as createApp(): called once, since running it builds the app.
-      const factory = exportCandidates(namespace, options.exportName).find(item => typeof item === 'function' && !frameworkOf(item));
+      // A factory, as createApp() or module.exports = async () => app: called once, since running
+      // it builds the app. Only one --export names, an anonymous one, or one named like a factory,
+      // so an exported main() or migrate() isn't run.
+      const factory = exportCandidates(namespace, options.exportName).find(item => typeof item === 'function' && !frameworkOf(item)
+        && (options.exportName || /^(?:|default|create\w*|build\w*|make\w*)$/i.test(item.name || '')));
       if (factory) {
         const built = await factory();
         if (frameworkOf(built)) return built;
@@ -229,8 +243,9 @@ async function loadApp(options = {}) {
     return { app, framework, file, exportName: options.exportName || null };
   } finally {
     restoreFastify();
-    net.Server.prototype.listen = listen;
+    if (options.keepListenStub) originalListen = originalListen || listen;
+    else net.Server.prototype.listen = listen;
   }
 }
 
-module.exports = { loadApp, frameworkOf, isSails, resolveAppFile, AppLoadError, ROUTES, OWNER, captureFastifyRoutes };
+module.exports = { loadApp, restoreListen, frameworkOf, isSails, resolveAppFile, AppLoadError, ROUTES, OWNER, captureFastifyRoutes };

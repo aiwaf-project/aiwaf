@@ -15,6 +15,13 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A Jakarta WebSocket endpoint that checks each message a client sends before the wrapped
@@ -33,6 +40,13 @@ import java.nio.ByteBuffer;
 public class AiwafEndpoint extends Endpoint {
     private final Endpoint delegate;
     private final AiwafConfig config;
+    /**
+     * The wrapped endpoint's asynchronous sends still in flight, by session. Closing while one is
+     * being written makes the container drop the connection without a close frame (the client
+     * sees 1006, not 1008), so a close waits for them first, up to SEND_WAIT_MILLIS.
+     */
+    private final Map<Session, List<Future<?>>> sending = new ConcurrentHashMap<>();
+    static final long SEND_WAIT_MILLIS = 5_000;
 
     public AiwafEndpoint(Endpoint delegate, AiwafConfig config) {
         this.delegate = delegate;
@@ -46,6 +60,7 @@ public class AiwafEndpoint extends Endpoint {
 
     @Override
     public void onClose(Session session, CloseReason closeReason) {
+        sending.remove(session);
         delegate.onClose(session, closeReason);
     }
 
@@ -66,6 +81,7 @@ public class AiwafEndpoint extends Endpoint {
         String path = session.getRequestURI() == null ? "" : session.getRequestURI().getPath();
         String rule = AiwafMessageCore.check(payload, config, path);
         if (rule == null) return true;
+        finishSends(session);
         try {
             session.close(new CloseReason(CloseReason.CloseCodes.getCloseCode(AiwafMessageCore.closeCode(rule)), "aiwaf"));
         } catch (IOException ignored) {
@@ -102,8 +118,61 @@ public class AiwafEndpoint extends Endpoint {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
+    /** Waits for the session's asynchronous sends still in flight, for at most SEND_WAIT_MILLIS in all. */
+    void finishSends(Session session) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SEND_WAIT_MILLIS);
+        for (Future<?> send : sending.getOrDefault(session, List.of())) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0) return;
+            try {
+                send.get(left, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ex) {
+                // A send that failed or timed out: the close goes ahead.
+            }
+        }
+    }
+
+    /** The session's async remote, with each send recorded until it completes. */
+    private jakarta.websocket.RemoteEndpoint.Async trackedAsync(Session session, jakarta.websocket.RemoteEndpoint.Async remote) {
+        List<Future<?>> pending = sending.computeIfAbsent(session, key -> new CopyOnWriteArrayList<>());
+        InvocationHandler calls = (proxy, method, args) -> {
+            Object[] call = args == null ? null : args.clone();
+            CompletableFuture<Void> done = null;
+            if (method.getName().startsWith("send") && call != null && call.length > 0
+                    && call[call.length - 1] instanceof jakarta.websocket.SendHandler handler) {
+                CompletableFuture<Void> finished = new CompletableFuture<>();
+                done = finished;
+                call[call.length - 1] = (jakarta.websocket.SendHandler) result -> {
+                    finished.complete(null);
+                    handler.onResult(result);
+                };
+            }
+            Object result;
+            try {
+                result = method.invoke(remote, call);
+            } catch (InvocationTargetException ex) {
+                throw ex.getCause();
+            }
+            Future<?> send = done != null ? done : result instanceof Future<?> future ? future : null;
+            if (send != null) {
+                pending.removeIf(Future::isDone);
+                pending.add(send);
+            }
+            return result;
+        };
+        return (jakarta.websocket.RemoteEndpoint.Async) Proxy.newProxyInstance(
+                jakarta.websocket.RemoteEndpoint.Async.class.getClassLoader(),
+                new Class<?>[] {jakarta.websocket.RemoteEndpoint.Async.class}, calls);
+    }
+
     private Session checkedSession(Session session) {
         InvocationHandler calls = (proxy, method, args) -> {
+            if (method.getName().equals("getAsyncRemote")) {
+                return trackedAsync(session, session.getAsyncRemote());
+            }
             if (method.getName().equals("addMessageHandler")) {
                 if (args.length == 1) {
                     MessageHandler handler = (MessageHandler) args[0];

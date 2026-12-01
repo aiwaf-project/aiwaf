@@ -1,3 +1,6 @@
+// Euler–Mascheroni constant, as Rust's f64::consts::EULER_GAMMA and Java's IsolationForestCore.
+const EULER_GAMMA = 0.5772156649015329;
+
 class IsolationTree {
   constructor(depth = 0, maxDepth = 0) {
     this.depth = depth;
@@ -63,7 +66,7 @@ class IsolationTree {
 // Average path length
 function c(n) {
   if (n <= 1) return 1;
-  return 2 * (Math.log(n - 1) + 0.5772156649) - (2 * (n - 1) / n);
+  return 2 * (Math.log(n - 1) + EULER_GAMMA) - (2 * (n - 1) / n);
 }
 
 class IsolationForest {

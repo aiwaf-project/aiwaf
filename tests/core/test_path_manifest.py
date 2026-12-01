@@ -248,3 +248,17 @@ def test_policy_hash_stays_portable_when_moving_checkouts_and_changes_on_rule_ch
     from aiwaf.core.path_manifest import compute_policy_hash
     changed["policy_hash"] = compute_policy_hash(changed["routes"])
     assert changed["policy_hash"] != manifest_a["policy_hash"]
+
+
+def test_a_new_manifest_follows_the_umask(tmp_path):
+    import os
+    import stat
+
+    from aiwaf.core.path_manifest import write_manifest
+
+    previous = os.umask(0o077)
+    try:
+        written = write_manifest({"routes": {}}, tmp_path / "private" / "paths.json")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(written.stat().st_mode) == 0o600

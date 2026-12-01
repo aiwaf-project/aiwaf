@@ -237,7 +237,7 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
       manifest.discovery_warnings = discovered.warnings;
       for (const warning of discovered.warnings) io.err(warning);
     } else {
-      const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs });
+      const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs, keepListenStub: true });
       const framework = options.framework || loaded.framework;
       const file = path.relative(process.cwd(), loaded.file) || loaded.file;
       // Handlers and schemas Fastify doesn't hand back come from the source, audited or not.
@@ -259,6 +259,9 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
   } catch (error) {
     io.err(error.message || String(error));
     return 1;
+  } finally {
+    // The app's listen() stays recorded until the manifest is written; the CLI exits right after.
+    require('./appLoader').restoreListen();
   }
 }
 
@@ -290,7 +293,7 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
       manifest.discovery_warnings = discovered.warnings;
       for (const warning of discovered.warnings) io.err(warning);
     } else {
-      const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs });
+      const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs, keepListenStub: true });
       manifest = pathManifest.buildFrameworkManifest(options.framework || loaded.framework, loaded.app, { auditSource, handlerSource: options.source });
       where = path.relative(process.cwd(), loaded.file) || loaded.file;
     }
@@ -310,6 +313,8 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
   } catch (error) {
     io.err(JSON.stringify({ ok: false, error: error.message || String(error) }, null, 2));
     return 1;
+  } finally {
+    require('./appLoader').restoreListen();
   }
 }
 

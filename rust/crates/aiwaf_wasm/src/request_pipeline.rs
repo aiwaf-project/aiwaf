@@ -290,6 +290,8 @@ struct WouldBlock {
     stage: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     blocklist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<f64>,
 }
 #[derive(Serialize)]
 struct Begin {
@@ -994,8 +996,9 @@ impl Engine {
             }
         }
         let blocklisted_new = status == 403 && reason != "blocklist";
+        let expires_at = r.now + p.block_duration;
         if blocklisted_new {
-            self.blocks.insert(r.ip.clone(), r.now + p.block_duration);
+            self.blocks.insert(r.ip.clone(), expires_at);
         }
         let (out_status, out_reason, would_status, would_reason, would_stage, would_block) =
             if p.monitor && status != 0 {
@@ -1010,6 +1013,7 @@ impl Engine {
                         reason,
                         stage,
                         blocklist: blocklisted_new.then(|| r.ip.clone()),
+                        expires_at: blocklisted_new.then_some(expires_at),
                     }),
                 )
             } else {
@@ -1156,9 +1160,9 @@ impl Engine {
             }
         }
         if let Some((status, rule)) = finding {
+            let expires_at = now + self.profile.block_duration;
             if status == 403 {
-                self.blocks
-                    .insert(item.request.ip.clone(), now + self.profile.block_duration);
+                self.blocks.insert(item.request.ip.clone(), expires_at);
             }
             if self.profile.monitor {
                 item.would_status = status;
@@ -1170,6 +1174,7 @@ impl Engine {
                         "reason": rule,
                         "stage": inspect_stage,
                         "blocklist": (status == 403).then(|| item.request.ip.clone()),
+                        "expires_at": (status == 403).then_some(expires_at),
                     }
                 });
                 return Ok(with_schema(wb, schema).to_string());
@@ -1361,8 +1366,8 @@ impl Engine {
             None
         };
         if self.profile.monitor {
-            let would_block = block.and_then(|(reason, _, stage)| {
-                (!stage.is_empty()).then(|| json!({"status":403,"reason":reason,"stage":stage,"blocklist":r.ip}))
+            let would_block = block.and_then(|(reason, expiry, stage)| {
+                (!stage.is_empty()).then(|| json!({"status":403,"reason":reason,"stage":stage,"blocklist":r.ip,"expires_at":expiry}))
             });
             return Ok(json!({"log_csv":log,"block_csv":Value::Null,"keyword_csv":Value::Null,"block":Value::Null,"keyword":Value::Null,"keywords":[],"would_block":would_block}).to_string());
         }

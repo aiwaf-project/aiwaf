@@ -29,6 +29,10 @@ const STAGES: [&str; 8] = [
     "header_validation",
     "logging",
 ];
+/// Monitor mode's shadow state is bounded, as the WASM engine bounds its learned keywords: past
+/// these sizes, new keywords and blocks aren't remembered (the request is still reported).
+const MAX_SHADOW_KEYWORDS: usize = 4096;
+const MAX_SHADOW_BLOCKS: usize = 10_000;
 const ALLOWLIST_CSV: &str = "allowlist.csv";
 const BLOCKLIST_CSV: &str = "blocklist.csv";
 /// Files written under the earlier list names, moved to the current ones on first use.
@@ -594,7 +598,12 @@ impl NativeCSVPipeline {
     fn learn(&self, py: Python<'_>, f: &Facts, keywords: Vec<String>) -> PyResult<()> {
         if self.profile.monitor {
             let mut state = self.state.lock().map_err(err)?;
-            state.shadow_keywords.extend(keywords.into_iter().map(|k| k.to_lowercase()));
+            for keyword in keywords {
+                if state.shadow_keywords.len() >= MAX_SHADOW_KEYWORDS {
+                    break;
+                }
+                state.shadow_keywords.insert(keyword.to_lowercase());
+            }
             return Ok(());
         }
         if self.host() {
@@ -635,11 +644,11 @@ impl NativeCSVPipeline {
         if self.profile.monitor {
             if self.profile.ip_blocking && !f.exempt {
                 let expiry = self.profile.block_duration.map(|d| f.now + d as f64).unwrap_or(0.0);
-                self.state
-                    .lock()
-                    .map_err(err)?
-                    .shadow_blocks
-                    .insert(f.ip.clone(), expiry);
+                let mut state = self.state.lock().map_err(err)?;
+                if state.shadow_blocks.len() < MAX_SHADOW_BLOCKS || state.shadow_blocks.contains_key(&f.ip) {
+                    state.shadow_blocks.insert(f.ip.clone(), expiry);
+                }
+                drop(state);
                 *f.monitor_blocklist.lock().map_err(err)? = Some((f.ip.clone(), reason.into()));
             }
             return Ok(());

@@ -353,7 +353,6 @@ fn segment_type(segment: &str) -> Option<&'static str> {
 /// The types an input can be saved with. Anything else is text.
 pub const INPUT_TYPES: &[&str] = &["int", "float", "bool", "uuid", "text"];
 
-/// True when a value fits a type. Values that can't carry text, as JSON numbers, always fit.
 /// How deep strict inputs follow keys inside a JSON body.
 const MAX_NESTED_DEPTH: usize = 6;
 
@@ -403,6 +402,7 @@ fn deep_unexpected(nested: &HashMap<String, HashSet<String>>, allow: &[String], 
     }
 }
 
+/// True when a value fits a type. Values that can't carry text, as JSON numbers, always fit.
 fn fits(kind: &str, value: &Value) -> bool {
     static INT: OnceLock<Regex> = OnceLock::new();
     static FLOAT: OnceLock<Regex> = OnceLock::new();

@@ -135,3 +135,27 @@ describe('captureFastifyRoutes', () => {
   });
 });
 
+test('keepListenStub leaves listen() recording after the app loads', async () => {
+  const net = require('net');
+  const original = net.Server.prototype.listen;
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-late-listen-'));
+  const file = path.join(directory, 'app.js');
+  fs.writeFileSync(file, `const express = require(${JSON.stringify(require.resolve('express'))}); module.exports = express();`);
+  try {
+    await loadApp({ app: file, waitMs: 0, keepListenStub: true });
+    expect(net.Server.prototype.listen).not.toBe(original);
+    const server = require('http').createServer();
+    server.listen(0);
+    expect(server.listening).toBe(false);
+    require('../lib/appLoader').restoreListen();
+    expect(net.Server.prototype.listen).toBe(original);
+    require('../lib/appLoader').restoreListen();
+  } finally {
+    net.Server.prototype.listen = original;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+

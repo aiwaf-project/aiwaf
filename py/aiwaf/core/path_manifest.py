@@ -233,7 +233,10 @@ def write_manifest(manifest: Mapping[str, Any], output_path: str | Path = DEFAUL
         if path.exists():
             os.chmod(temporary, path.stat().st_mode & 0o777)
         else:
-            os.chmod(temporary, 0o644)
+            # As a plain write would create it: 0o666 less the process's umask.
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(temporary, 0o666 & ~umask)
         os.replace(temporary, path)
     except BaseException:
         try:
