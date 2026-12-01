@@ -58,13 +58,21 @@ def get_exempt_paths():
     return core_normalize_paths(paths)
 
 
+def _configured_path_rules():
+    """Return top-level AIWAF_PATH_RULES, falling back to legacy AIWAF_SETTINGS['PATH_RULES']."""
+    rules = getattr(settings, "AIWAF_PATH_RULES", None)
+    if rules is not None:
+        return rules or []
+    settings_block = getattr(settings, "AIWAF_SETTINGS", {}) or {}
+    return settings_block.get("PATH_RULES", []) or []
+
+
 def get_path_rule_for_path(path):
     """Return the most specific PATH_RULES entry matching the path."""
     if not path:
         return None
-    settings_block = getattr(settings, "AIWAF_SETTINGS", {}) or {}
     rules = get_effective_path_rules(
-        settings_block.get("PATH_RULES", []) or [],
+        _configured_path_rules(),
         manifest_path=getattr(settings, "AIWAF_PATH_MANIFEST", ".aiwaf/paths.json"),
     )
     return core_get_path_rule_for_path(path, rules)
@@ -79,7 +87,7 @@ def _get_request_route_plan(request):
     path = getattr(request, "path", "")
     settings_block = getattr(settings, "AIWAF_SETTINGS", {}) or {}
     rules = get_effective_path_rules(
-        settings_block.get("PATH_RULES", []) or [],
+        _configured_path_rules(),
         manifest_path=getattr(settings, "AIWAF_PATH_MANIFEST", ".aiwaf/paths.json"),
     ) or _EMPTY_PATH_RULES
     policy_version = getattr(

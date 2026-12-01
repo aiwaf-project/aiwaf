@@ -33,6 +33,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
             "AIWAF_MIDDLEWARE_LOGGING",
             "AIWAF_LOG_LEVEL",
             "AIWAF_LOG_FORMAT",
+            "AIWAF_PATH_RULES",
         ]
 
     @override_settings(
@@ -42,6 +43,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
             "RATE_LIMITING": {"REQUESTS_PER_MINUTE": 60, "BURST_THRESHOLD": 10},
             "HEADER_VALIDATION": {"ENABLED": True, "BLOCK_THRESHOLD": 5},
             "EXEMPTIONS": {"PATHS": ["/health/"], "IPS": ["127.0.0.1"]},
+            "PATH_RULES": [{"PREFIX": "/health/", "DISABLE": ["RateLimitMiddleware"]}],
             "KEYWORD_DETECTION": {
                 "ENABLED": True,
                 "SENSITIVITY_LEVEL": "medium",
@@ -67,6 +69,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
             assert settings.AIWAF_RATE_FLOOD == 10
             assert settings.AIWAF_EXEMPT_PATHS == ["/health/"]
             assert settings.AIWAF_EXEMPT_IPS == ["127.0.0.1"]
+            assert settings.AIWAF_PATH_RULES == [{"PREFIX": "/health/", "DISABLE": ["RateLimitMiddleware"]}]
             assert settings.AIWAF_ENABLE_KEYWORD_LEARNING is True
             assert settings.AIWAF_DYNAMIC_TOP_N == 10
             assert settings.AIWAF_ENABLE_IP_BLOCKING is True
@@ -81,6 +84,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
         AIWAF_SETTINGS={
             "RATE_LIMITING": {"REQUESTS_PER_MINUTE": 60, "BURST_THRESHOLD": 10},
             "EXEMPTIONS": {"PATHS": ["/health/"], "IPS": ["127.0.0.1"]},
+            "PATH_RULES": [{"PREFIX": "/health/", "DISABLE": ["RateLimitMiddleware"]}],
             "KEYWORD_DETECTION": {"ENABLED": False, "SENSITIVITY_LEVEL": "high"},
             "IP_BLOCKING": {"ENABLED": False},
         }
@@ -90,6 +94,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
         try:
             settings.AIWAF_RATE_MAX = 999
             settings.AIWAF_EXEMPT_PATHS = ["/explicit/"]
+            settings.AIWAF_PATH_RULES = [{"PREFIX": "/explicit/", "DISABLE": ["rate_limit"]}]
             settings.AIWAF_ENABLE_KEYWORD_LEARNING = True
             settings.AIWAF_ENABLE_IP_BLOCKING = True
 
@@ -98,6 +103,7 @@ class TestAIWAFSettingsCompat(AIWAFTestCase):
 
             assert settings.AIWAF_RATE_MAX == 999
             assert settings.AIWAF_EXEMPT_PATHS == ["/explicit/"]
+            assert settings.AIWAF_PATH_RULES == [{"PREFIX": "/explicit/", "DISABLE": ["rate_limit"]}]
             assert settings.AIWAF_ENABLE_KEYWORD_LEARNING is True
             assert settings.AIWAF_ENABLE_IP_BLOCKING is True
         finally:

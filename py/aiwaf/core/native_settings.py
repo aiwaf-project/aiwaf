@@ -367,6 +367,11 @@ def native_config(settings: Mapping[str, Any], framework: str, *, middleware: It
         raise ValueError(f"framework must be one of {', '.join(FRAMEWORKS)}")
     environ = os.environ if environ is None else environ
     settings = dict(settings)
+    if framework == "django" and settings.get("AIWAF_PATH_RULES") is None:
+        legacy = settings.get("AIWAF_SETTINGS")
+        if isinstance(legacy, Mapping) and legacy.get("PATH_RULES") is not None:
+            raw_rules = legacy["PATH_RULES"]
+            settings["AIWAF_PATH_RULES"] = list(raw_rules) if isinstance(raw_rules, (list, tuple)) else raw_rules
     for name in _ENVIRONMENT:
         if name not in settings and name in environ:
             settings[name] = environ[name]

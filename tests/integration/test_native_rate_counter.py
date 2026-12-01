@@ -14,11 +14,13 @@ def test_two_pipelines_share_one_redis_limit(tmp_path):
         pytest.skip('aiwaf-rust without rate counters')
     from aiwaf.core.csv_pipeline import CSVPipeline
 
+    namespace = f'aiwaf:test:{uuid.uuid4().hex}'
+
     def worker(name):
         return CSVPipeline({'data_dir': str(tmp_path / name), 'exempt_paths': [], 'enabled': ['rate_limit'],
                             'manifest_path': str(tmp_path / 'none.json'), 'rate_max': 2, 'rate_flood': 10,
                             'rate_backend': 'redis', 'rate_redis_url': os.environ['AIWAF_TEST_REDIS_URL'],
-                            'rate_cache_namespace': f'aiwaf:test:{uuid.uuid4().hex}'})
+                            'rate_cache_namespace': namespace})
 
     workers = [worker('a'), worker('b')]
     statuses = []

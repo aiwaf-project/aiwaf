@@ -22,7 +22,7 @@ def item(request):
     return JsonResponse({"ok": True})
 
 
-urlpatterns = [path("items", item)]
+urlpatterns = [path("items", item), path("exempt/", item)]
 REGULAR = ["django.contrib.sessions.middleware.SessionMiddleware",
            "django.contrib.auth.middleware.AuthenticationMiddleware",
            "aiwaf.django.middleware.IPAndKeywordBlockMiddleware",
@@ -243,6 +243,29 @@ class NativeDefaultTests(SimpleTestCase):
         with TemporaryDirectory() as directory, settings_for(directory, AIWAF_NATIVE_PIPELINE=False):
             with self.assertNoLogs("aiwaf.native", "INFO"):
                 self.assertIsNone(native_plan())
+
+    def test_legacy_aiwaf_settings_path_rules_disable_rate_limit_in_native_and_regular_modes(self):
+        from django.core.cache import cache
+
+        legacy = {"PATH_RULES": [{"PREFIX": "/exempt/", "DISABLE": ["rate_limit", "ip_keyword_block"]}]}
+        with TemporaryDirectory() as directory, settings_for(
+            directory, AIWAF_SETTINGS=legacy, AIWAF_RATE_MAX=3, AIWAF_RATE_FLOOD=10
+        ):
+            cache.clear()
+            client = Client(REMOTE_ADDR="198.51.100.135")
+            self.assertIn("NativeAIWAFMiddleware", middleware_types(client))
+            self.assertEqual([client.get("/exempt/").status_code for _ in range(5)], [200, 200, 200, 200, 200])
+            self.assertEqual([client.get("/items").status_code for _ in range(4)], [200, 200, 429, 429])
+
+        top_level = [{"PREFIX": "/exempt/", "DISABLE": ["rate_limit", "ip_keyword_block"]}]
+        with TemporaryDirectory() as directory, settings_for(
+            directory, AIWAF_NATIVE_PIPELINE=False, AIWAF_PATH_RULES=top_level, AIWAF_RATE_MAX=3, AIWAF_RATE_FLOOD=10
+        ):
+            cache.clear()
+            client = Client(REMOTE_ADDR="198.51.100.136")
+            self.assertNotIn("NativeAIWAFMiddleware", middleware_types(client))
+            self.assertEqual([client.get("/exempt/").status_code for _ in range(5)], [200, 200, 200, 200, 200])
+            self.assertEqual([client.get("/items").status_code for _ in range(4)], [200, 200, 429, 429])
 
     def test_a_rule_limit_above_the_flood_threshold_starts_and_blocks_where_the_regular_one_does(self):
         # Took sites down on 1.2.0: a '/' rule raising MAX above the default flood threshold of 40.

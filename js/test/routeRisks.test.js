@@ -563,4 +563,28 @@ describe('per-method input lists', () => {
     expect(reviewRequest(old, '/posts', 'title=x', null, 65536, null, 'GET')).toBeNull();
     expect(old.review).toHaveBeenCalled();
   });
+
+  test('static mounted middleware applies inputs only to routes matching its mount prefixes', () => {
+    const manifest = {
+      routes: {
+        '/api/users': { methods: ['GET'] },
+        '/api-other': { methods: ['GET'] },
+        '/v2/acme/items': { methods: ['GET'] },
+        '/health': { methods: ['GET'] }
+      }
+    };
+    applyReport({
+      findings: [],
+      files_scanned: 1,
+      inputs: [
+        { function: 'apiGuard', use_mounts: ['/api', '/v2/:org'], inputs: { 'api-key': 'text' }, complete: true },
+        { function: 'rootLog', use_mounts: ['/'], inputs: { trace: 'text' }, complete: true },
+        { function: 'get /api/users', inputs: { page: 'int' }, complete: true }
+      ]
+    }, manifest);
+    expect(manifest.routes['/api/users'].inputs).toEqual({ 'api-key': 'text', page: 'int', trace: 'text' });
+    expect(manifest.routes['/v2/acme/items'].inputs).toEqual({ 'api-key': 'text', trace: 'text' });
+    expect(manifest.routes['/api-other'].inputs).toEqual({ trace: 'text' });
+    expect(manifest.routes['/health'].inputs).toEqual({ trace: 'text' });
+  });
 });

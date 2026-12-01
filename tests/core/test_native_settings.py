@@ -169,6 +169,17 @@ def test_a_limit_above_the_flood_threshold_becomes_the_threshold(tmp_path):
     assert_engine_accepts(tmp_path, conversion)
 
 
+def test_django_legacy_path_rules_carry_over_to_native():
+    rules = [{"PREFIX": "/health/", "DISABLE": ["rate_limit"]}]
+    conversion = convert({"AIWAF_SETTINGS": {"PATH_RULES": rules}}, framework="django")
+    assert conversion.config["path_rules"] == rules
+    assert outcomes(conversion)["AIWAF_PATH_RULES"] == "carried"
+
+    explicit = [{"PREFIX": "/custom/", "DISABLE": ["header_validation"]}]
+    overridden = convert({"AIWAF_PATH_RULES": explicit, "AIWAF_SETTINGS": {"PATH_RULES": rules}}, framework="django")
+    assert overridden.config["path_rules"] == explicit
+
+
 # FastAPI's AIWAFConfig
 
 def fastapi_config(**sections):

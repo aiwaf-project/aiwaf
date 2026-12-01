@@ -9,4 +9,10 @@ class TestDjangoUtils(SimpleTestCase):
         self.assertEqual(parse_log_line(line)["path"], "/admin")
         with override_settings(AIWAF_SETTINGS={"PATH_RULES": [{"PREFIX": "/admin/", "DISABLE": ["logging"]}]}):
             self.assertEqual(get_path_rule_for_path("/admin/users")["PREFIX"], "/admin/")
+        with override_settings(
+            AIWAF_PATH_RULES=[{"PREFIX": "/health/", "DISABLE": ["rate_limit"]}],
+            AIWAF_SETTINGS={"PATH_RULES": [{"PREFIX": "/admin/", "DISABLE": ["logging"]}]},
+        ):
+            self.assertEqual(get_path_rule_for_path("/health/check")["PREFIX"], "/health/")
+            self.assertIsNone(get_path_rule_for_path("/admin/users"))
         self.assertIsNone(get_path_rule_for_path(""))

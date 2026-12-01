@@ -63,6 +63,14 @@ def apply_legacy_settings() -> None:
         if ips:
             set_if_missing("AIWAF_EXEMPT_IPS", list(ips))
 
+    # Path rules compatibility
+    path_rules = legacy.get("PATH_RULES")
+    if path_rules is not None:
+        set_if_missing(
+            "AIWAF_PATH_RULES",
+            list(path_rules) if isinstance(path_rules, (list, tuple)) else path_rules,
+        )
+
     # Keyword detection compatibility
     keyword = legacy.get("KEYWORD_DETECTION")
     if isinstance(keyword, dict):
