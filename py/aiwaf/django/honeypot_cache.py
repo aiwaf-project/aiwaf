@@ -28,16 +28,13 @@ class DjangoHoneypotCache:
         if isinstance(backend, LocMemCache):
             warnings.warn("AIWAF honeypot timing uses Django LocMemCache, which is not shared across workers; configure a shared cache for multi-worker timing.", RuntimeWarning, stacklevel=2)
 
-    @staticmethod
-    def key(ip):
-        # Bounded keys also work with Memcached and Django KEY_PREFIX/VERSION.
-        return "aiwaf:native:honeypot:v1:" + hashlib.sha256(ip.encode("utf-8")).hexdigest()
-
-    def _key(self, ip):
+    def key(self, ip):
+        """The cache key for an address, under this cache's namespace. Hashed, so keys stay
+        bounded for Memcached and Django's KEY_PREFIX and VERSION."""
         return f"{self.namespace}:" + hashlib.sha256(ip.encode("utf-8")).hexdigest()
 
     def get_timestamp(self, ip):
-        value = caches[self.alias].get(self._key(ip))
+        value = caches[self.alias].get(self.key(ip))
         if inspect.isawaitable(value):
             if inspect.iscoroutine(value):
                 value.close()
@@ -50,7 +47,7 @@ class DjangoHoneypotCache:
         return tuple(value)
 
     def set_timestamp(self, ip, timestamp, expires_at, ttl_seconds):
-        result = caches[self.alias].set(self._key(ip), (timestamp, expires_at), timeout=ttl_seconds)
+        result = caches[self.alias].set(self.key(ip), (timestamp, expires_at), timeout=ttl_seconds)
         if inspect.isawaitable(result):
             if inspect.iscoroutine(result):
                 result.close()

@@ -98,6 +98,14 @@ class NativeHoneypotCacheTests(SimpleTestCase):
         self.assertEqual(setter.call_args.args[1], (self.now, self.now + 300))
         self.assertLess(len(setter.call_args.args[0]), 200)
 
+    def test_keys_are_hashed_under_the_namespace(self):
+        default = DjangoHoneypotCache(validate_backend=False)
+        other = DjangoHoneypotCache(validate_backend=False, namespace="tenant:honeypot:")
+        self.assertTrue(default.key('::1').startswith('aiwaf:native:honeypot:v1:'))
+        self.assertTrue(other.key('::1').startswith('tenant:honeypot:'))
+        self.assertNotEqual(default.key('::1'), other.key('::1'))
+        self.assertLess(len(default.key('x' * 10000)), 250)
+
     def test_get_failure_and_false_write_return_503(self):
         middleware = self.middleware()
         for value in ('raise', False):
