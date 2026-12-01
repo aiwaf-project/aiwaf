@@ -46,8 +46,59 @@ permissions:
   contents: read
 
 jobs:
+  shared-counter:
+    name: Shared Redis rate counter
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install Python packages with aiwaf-rust from source
+        uses: ./.github/actions/setup-python-from-source
+        with:
+          packages: -e ".[django,flask,fastapi]" pytest httpx redis djangorestframework python-multipart
+
+      - name: Verify live Redis service
+        run: python -c "import redis; assert redis.Redis.from_url('redis://127.0.0.1:6379/0').ping()"
+
+      - name: Run live Redis shared-counter tests
+        env:
+          AIWAF_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          python -m pytest \
+            tests/integration/test_native_rate_counter.py \
+            tests/integration/test_native_honeypot_cache.py \
+            tests/core/test_rate_limit.py \
+            tests/core/test_rate_limit_atomic.py -v
+
   test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v6
@@ -110,4 +161,6 @@ jobs:
         run: python scripts/verify_release_artifacts.py --target all
 
       - name: Run monorepo test suite
+        env:
+          AIWAF_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: python aiwaf_test.py --coverage --no-rust-build
