@@ -8,6 +8,7 @@ import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.MessageHandler;
 import jakarta.websocket.Session;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -15,6 +16,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -24,18 +26,26 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A Jakarta WebSocket endpoint that checks each message a client sends before the wrapped
+ * A Jakarta WebSocket endpoint that checks each complete message a client sends before the wrapped
  * endpoint's handlers see it, as request bodies are checked. Register it in place of the
  * endpoint, as in a {@code ServerEndpointConfig.Configurator} returning
  * {@code new AiwafEndpoint(new ChatEndpoint(), config)}. A message with a finding closes the
- * session with 1008 (1009 when too large to check). It follows {@code sqlInjectionMode}.
+ * session with 1008 (1009 when too large to check). It follows {@code sqlInjectionMode} (including
+ * via {@link AiwafConfig#applyProfile(String)}).
+ *
+ * <p>This wrapper inspects post-handshake messages only: use
+ * {@code ServerEndpointConfig.Configurator.checkOrigin} / {@code modifyHandshake} (or servlet
+ * filters mapped to the upgrade path) for Origin checks, authentication, and connection limits.
+ * {@code requestBodyInspectionBytes} caps per-message inspection size, not message rate limits.
  *
  * <p>The wrapped endpoint's message handlers are checked: text ({@code String}) and binary
- * ({@code ByteBuffer} or {@code byte[]}), whole or in parts, each part on its own. A handler
- * added with {@code addMessageHandler(handler)} must name its message type in its class, as a
- * class implementing {@code MessageHandler.Whole<String>}; a lambda can't be read, so add it
- * with {@code addMessageHandler(String.class, handler)}. For annotated {@code @ServerEndpoint}
- * classes, call {@link AiwafMessageCore#check} in the {@code @OnMessage} method.
+ * ({@code ByteBuffer} or {@code byte[]}). {@link MessageHandler.Partial} parts are buffered up to
+ * {@code requestBodyInspectionBytes} across parts and only handed to the wrapped handler once the
+ * complete message finishes and passes inspection. A handler added with
+ * {@code addMessageHandler(handler)} must name its message type in its class, as a class
+ * implementing {@code MessageHandler.Whole<String>}; a lambda can't be read, so add it with
+ * {@code addMessageHandler(String.class, handler)}. For annotated {@code @ServerEndpoint} classes,
+ * call {@link AiwafMessageCore#check} in the {@code @OnMessage} method (requiring whole messages).
  */
 public class AiwafEndpoint extends Endpoint {
     private final Endpoint delegate;
@@ -46,7 +56,24 @@ public class AiwafEndpoint extends Endpoint {
      * sees 1006, not 1008), so a close waits for them first, up to SEND_WAIT_MILLIS.
      */
     private final Map<Session, List<Future<?>>> sending = new ConcurrentHashMap<>();
+    private final Map<Session, List<PartialBuffer>> partialBuffers = new ConcurrentHashMap<>();
     static final long SEND_WAIT_MILLIS = 5_000;
+
+    private static final class PartialBuffer {
+        final StringBuilder text = new StringBuilder();
+        final ByteArrayOutputStream binary = new ByteArrayOutputStream();
+        int bytes;
+        boolean exceeded;
+        boolean binaryByteBuffer;
+
+        void reset() {
+            text.setLength(0);
+            binary.reset();
+            bytes = 0;
+            exceeded = false;
+            binaryByteBuffer = false;
+        }
+    }
 
     public AiwafEndpoint(Endpoint delegate, AiwafConfig config) {
         this.delegate = delegate;
@@ -61,6 +88,7 @@ public class AiwafEndpoint extends Endpoint {
     @Override
     public void onClose(Session session, CloseReason closeReason) {
         sending.remove(session);
+        partialBuffers.remove(session);
         delegate.onClose(session, closeReason);
     }
 
@@ -69,32 +97,112 @@ public class AiwafEndpoint extends Endpoint {
         delegate.onError(session, error);
     }
 
-    /** True to let the message through; otherwise the session is closed. */
-    boolean allowed(Session session, Object message) {
-        Object payload = message;
-        if (message instanceof ByteBuffer buffer) {
+    private static String sessionPath(Session session) {
+        return session.getRequestURI() == null ? "" : session.getRequestURI().getPath();
+    }
+
+    private static byte[] toBytes(Object part) {
+        if (part == null) return new byte[0];
+        if (part instanceof ByteBuffer buffer) {
             ByteBuffer copy = buffer.asReadOnlyBuffer();
             byte[] bytes = new byte[copy.remaining()];
             copy.get(bytes);
-            payload = bytes;
+            return bytes;
         }
-        String path = session.getRequestURI() == null ? "" : session.getRequestURI().getPath();
-        String rule = AiwafMessageCore.check(payload, config, path);
-        if (rule == null) return true;
+        if (part instanceof byte[] bytes) {
+            return bytes;
+        }
+        return String.valueOf(part).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void closeWithRule(Session session, String rule) {
         finishSends(session);
         try {
             session.close(new CloseReason(CloseReason.CloseCodes.getCloseCode(AiwafMessageCore.closeCode(rule)), "aiwaf"));
         } catch (IOException ignored) {
             // The client is gone already.
         }
+    }
+
+    /** True to let the message through; otherwise the session is closed. */
+    boolean allowed(Session session, Object message) {
+        Object payload = message instanceof ByteBuffer ? toBytes(message) : message;
+        String rule = AiwafMessageCore.check(payload, config, sessionPath(session));
+        if (rule == null) return true;
+        closeWithRule(session, rule);
         return false;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private MessageHandler checked(Session session, MessageHandler handler) {
         if (handler instanceof MessageHandler.Partial partial) {
+            PartialBuffer buffer = new PartialBuffer();
+            partialBuffers.computeIfAbsent(session, key -> new CopyOnWriteArrayList<>()).add(buffer);
             return (MessageHandler.Partial<Object>) (part, last) -> {
-                if (allowed(session, part)) partial.onMessage(part, last);
+                String mode = config.sqlInjectionMode == null ? "block" : config.sqlInjectionMode;
+                if ("off".equals(mode)) {
+                    partial.onMessage(part, last);
+                    return;
+                }
+                Object complete = null;
+                Object bufferedPrefix = null;
+                synchronized (buffer) {
+                    if (buffer.exceeded) {
+                        if (last) buffer.reset();
+                        if ("monitor".equals(mode)) {
+                            partial.onMessage(part, last);
+                        }
+                        return;
+                    }
+                    boolean isBinary = part instanceof ByteBuffer || part instanceof byte[];
+                    byte[] chunk = toBytes(part);
+                    int budget = Math.max(1, config.requestBodyInspectionBytes);
+                    if (buffer.bytes + chunk.length > budget) {
+                        buffer.exceeded = true;
+                        String rule = AiwafMessageCore.checkTooLarge(config, sessionPath(session));
+                        if (rule != null) {
+                            buffer.reset();
+                            closeWithRule(session, rule);
+                            return;
+                        }
+                        // Monitor mode: flush what was buffered before handing through the overflowing chunk.
+                        if (buffer.bytes > 0) {
+                            if (isBinary) {
+                                byte[] prefix = buffer.binary.toByteArray();
+                                bufferedPrefix = buffer.binaryByteBuffer ? ByteBuffer.wrap(prefix) : prefix;
+                            } else {
+                                bufferedPrefix = buffer.text.toString();
+                            }
+                        }
+                        if (last) buffer.reset();
+                    } else {
+                        buffer.bytes += chunk.length;
+                        if (isBinary) {
+                            buffer.binaryByteBuffer = buffer.binaryByteBuffer || (part instanceof ByteBuffer);
+                            buffer.binary.write(chunk, 0, chunk.length);
+                            if (last) {
+                                byte[] all = buffer.binary.toByteArray();
+                                complete = buffer.binaryByteBuffer ? ByteBuffer.wrap(all) : all;
+                                buffer.reset();
+                            }
+                        } else {
+                            if (part != null) buffer.text.append(part);
+                            if (last) {
+                                complete = buffer.text.toString();
+                                buffer.reset();
+                            }
+                        }
+                        if (!last) return;
+                    }
+                }
+                if (bufferedPrefix != null) {
+                    partial.onMessage(bufferedPrefix, false);
+                }
+                if (complete == null) {
+                    partial.onMessage(part, last);
+                } else if (allowed(session, complete)) {
+                    partial.onMessage(complete, true);
+                }
             };
         }
         MessageHandler.Whole whole = (MessageHandler.Whole) handler;

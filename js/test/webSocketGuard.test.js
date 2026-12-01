@@ -88,6 +88,57 @@ test('one message can be checked directly, and the package exports the guards', 
   expect(aiwaf.inspectMessage).toBe(inspectMessage);
 });
 
+test('socket guards inherit AIWAF_PROFILE=monitor unless SQL mode is overridden', async () => {
+  const profiles = require('../lib/profiles');
+  const savedProfile = process.env.AIWAF_PROFILE;
+  const savedSql = process.env.AIWAF_SQL_INJECTION_MODE;
+  try {
+    delete process.env.AIWAF_SQL_INJECTION_MODE;
+    process.env.AIWAF_PROFILE = 'monitor';
+    profiles.activate('balanced');
+
+    // Registered before app profile changes to monitor -> dynamic profile inheritance keeps socket open.
+    const warn = jest.fn();
+    const wss = wsServer();
+    await guardWebSocketServer(wss, { logger: { warn } });
+    profiles.activate('monitor');
+    const ws = wss.connect('/ws');
+    ws.socket.emit('message', Buffer.from('x;id'), false);
+    expect(ws.received).toEqual(['x;id']);
+    expect(ws.socket.closed).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ mode: 'monitor', rule: 'rce_command_injection' }));
+
+    // Socket.IO also inherits monitor when mode is unset, and explicit override forces block.
+    const io = new EventEmitter();
+    await guardSocketIo(io, { logger: { warn } });
+    const ioSock = { handshake: { url: '/socket.io/' }, middleware: [], disconnected: false,
+      use(fn) { this.middleware.push(fn); }, disconnect() { this.disconnected = true; } };
+    io.emit('connection', ioSock);
+    expect(await new Promise(r => ioSock.middleware[0](['chat', 'x;id'], r))).toBeUndefined();
+    expect(ioSock.disconnected).toBe(false);
+
+    // Explicit AIWAF_SQL_INJECTION_MODE override wins over monitor profile.
+    const wssOverride = wsServer();
+    await guardWebSocketServer(wssOverride, { AIWAF_PROFILE: 'monitor', AIWAF_SQL_INJECTION_MODE: 'block', logger: { warn() {} } });
+    const blocked = wssOverride.connect('/ws');
+    blocked.socket.emit('message', Buffer.from('x;id'), false);
+    expect(blocked.socket.closed).toEqual({ code: 1008, reason: 'aiwaf' });
+
+    const wssEnvOverride = wsServer();
+    process.env.AIWAF_SQL_INJECTION_MODE = 'off';
+    await guardWebSocketServer(wssEnvOverride, { logger: { warn() {} } });
+    const allowed = wssEnvOverride.connect('/ws');
+    allowed.socket.emit('message', Buffer.from('x;id'), false);
+    expect(allowed.received).toEqual(['x;id']);
+  } finally {
+    profiles.activate('balanced');
+    if (savedProfile === undefined) delete process.env.AIWAF_PROFILE;
+    else process.env.AIWAF_PROFILE = savedProfile;
+    if (savedSql === undefined) delete process.env.AIWAF_SQL_INJECTION_MODE;
+    else process.env.AIWAF_SQL_INJECTION_MODE = savedSql;
+  }
+});
+
 describe('real servers', () => {
   const http = require('http');
   const WebSocket = require('ws');

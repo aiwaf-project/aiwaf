@@ -102,3 +102,48 @@ def test_an_event_that_cant_be_read_is_refused_and_an_unknown_version_fails_loud
 
     with pytest.raises(RuntimeError):
         guard_socketio(Unknown())
+
+
+def test_flask_socket_guards_inherit_app_profile_unless_overridden(monkeypatch, caplog):
+    from aiwaf.core import profiles
+
+    monkeypatch.delenv("AIWAF_SQL_INJECTION_MODE", raising=False)
+    monkeypatch.delenv("AIWAF_PROFILE", raising=False)
+    monkeypatch.setattr(profiles, "_active", None)
+
+    app, socketio, seen = server()  # guard_socketio registered with mode=None
+    app.config["AIWAF_PROFILE"] = "monitor"
+    with app.app_context():
+        client = socketio.test_client(app)
+        with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+            client.emit("chat", "x;id")
+        assert seen == ["x;id"] and client.is_connected()
+        assert json.loads(caplog.records[-1].getMessage())["mode"] == "monitor"
+
+    # Explicit AIWAF_SQL_INJECTION_MODE in app.config or env overrides AIWAF_PROFILE=monitor.
+    app_blk, socketio_blk, seen_blk = server()
+    app_blk.config["AIWAF_PROFILE"] = "monitor"
+    app_blk.config["AIWAF_SQL_INJECTION_MODE"] = "block"
+    with app_blk.app_context():
+        c_blk = socketio_blk.test_client(app_blk)
+        c_blk.emit("chat", "x;id")
+        assert seen_blk == [] and not c_blk.is_connected()
+
+    # Decorator @aiwaf_message() inherits AIWAF_PROFILE=monitor at runtime.
+    dec_app = Flask(__name__)
+    dec_socketio = SocketIO(dec_app)
+    dec_seen = []
+
+    @dec_socketio.on("chat")
+    @aiwaf_message()
+    def on_chat(data):
+        dec_seen.append(data)
+
+    monkeypatch.setenv("AIWAF_PROFILE", "monitor")
+    with dec_app.app_context():
+        c_dec = dec_socketio.test_client(dec_app)
+        c_dec.emit("chat", "x;id")
+        assert dec_seen == ["x;id"] and c_dec.is_connected()
+        monkeypatch.setenv("AIWAF_SQL_INJECTION_MODE", "block")
+        c_dec.emit("chat", "1 OR 1=1")
+        assert dec_seen == ["x;id"] and not c_dec.is_connected()

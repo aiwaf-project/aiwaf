@@ -86,3 +86,54 @@ def test_fastapi_exports_the_guard():
     import aiwaf.fast
 
     assert aiwaf.fast.WebSocketGuard is WebSocketGuard
+
+
+def test_guard_inherits_app_profile_monitor_unless_overridden(monkeypatch, caplog):
+    from types import SimpleNamespace
+    from aiwaf.core import profiles
+
+    monkeypatch.delenv("AIWAF_SQL_INJECTION_MODE", raising=False)
+    monkeypatch.delenv("AIWAF_PROFILE", raising=False)
+    monkeypatch.setattr(profiles, "_active", None)
+
+    # AIWAF_PROFILE=monitor in env puts WebSocketGuard in monitor without disconnecting.
+    monkeypatch.setenv("AIWAF_PROFILE", "monitor")
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        with client(mode=None).websocket_connect("/ws") as ws:
+            ws.send_text("x;id")
+            assert ws.receive_text() == "got x;id"
+    assert json.loads(caplog.records[-1].getMessage())["mode"] == "monitor"
+
+    # App-level AIWAF_PROFILE=monitor (via profiles.activate or app.state.aiwaf_config) also inherits monitor.
+    monkeypatch.delenv("AIWAF_PROFILE", raising=False)
+    app = Starlette(routes=[WebSocketRoute("/ws", echo)])
+    app.add_middleware(WebSocketGuard)
+    app.state.aiwaf_config = {"AIWAF_PROFILE": "monitor"}
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        with TestClient(app).websocket_connect("/ws") as ws:
+            ws.send_text("x;id")
+            assert ws.receive_text() == "got x;id"
+
+    # Explicit AIWAF_SQL_INJECTION_MODE or explicit mode="block" overrides monitor profile.
+    monkeypatch.setenv("AIWAF_PROFILE", "monitor")
+    monkeypatch.setenv("AIWAF_SQL_INJECTION_MODE", "block")
+    with client(mode=None).websocket_connect("/ws") as ws:
+        ws.send_text("x;id")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == 1008
+
+    monkeypatch.delenv("AIWAF_SQL_INJECTION_MODE", raising=False)
+    with client(mode="block").websocket_connect("/ws") as ws:
+        ws.send_text("x;id")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == 1008
+
+    # App-level explicit AIWAF_SQL_INJECTION_MODE override also wins.
+    app2 = Starlette(routes=[WebSocketRoute("/ws", echo)])
+    app2.add_middleware(WebSocketGuard)
+    app2.state.aiwaf_config = SimpleNamespace(get=lambda k, d=None: {"AIWAF_SQL_INJECTION_MODE": "off"}.get(k, d))
+    with TestClient(app2).websocket_connect("/ws") as ws:
+        ws.send_text("x;id")
+        assert ws.receive_text() == "got x;id"

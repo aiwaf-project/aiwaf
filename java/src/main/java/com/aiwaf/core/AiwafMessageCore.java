@@ -11,7 +11,12 @@ import java.util.logging.Logger;
  * WebSocket messages, checked like request bodies. HTTP checks never see what a WebSocket carries
  * after its handshake, so a message handler calls {@link #check} with each message a client
  * sends: SQL injection, remote code execution and their disguises, and JSON messages by their
- * values. For Spring, in a {@code TextWebSocketHandler}:
+ * values.
+ *
+ * <p>Message guards inspect message payloads only and do not validate the WebSocket handshake
+ * (Origin, authentication, or connection limits) — enforce those on the HTTP upgrade /
+ * handshake hook. {@code requestBodyInspectionBytes} caps per-message inspection size (closing
+ * with 1009), not message rate limits.
  *
  * <pre>{@code
  * String rule = AiwafMessageCore.check(message.getPayload(), config, session.getUri().getPath());
@@ -52,6 +57,19 @@ public final class AiwafMessageCore {
         if ("off".equals(mode)) return null;
         String rule = message instanceof byte[] bytes ? inspect(bytes, config) : inspect(message == null ? null : String.valueOf(message), config);
         if (rule == null) return null;
+        logFinding(mode, path, rule);
+        return "monitor".equals(mode) ? null : rule;
+    }
+
+    /** Logs a size-limit violation and returns {@code "payload_inspection_limit"} when blocking. */
+    public static String checkTooLarge(AiwafConfig config, String path) {
+        String mode = config.sqlInjectionMode == null ? "block" : config.sqlInjectionMode;
+        if ("off".equals(mode)) return null;
+        logFinding(mode, path, "payload_inspection_limit");
+        return "monitor".equals(mode) ? null : "payload_inspection_limit";
+    }
+
+    private static void logFinding(String mode, String path, String rule) {
         Map<String, String> line = new LinkedHashMap<>();
         line.put("event", "aiwaf.websocket");
         line.put("mode", mode);
@@ -62,7 +80,6 @@ public final class AiwafMessageCore {
         } catch (Exception ignored) {
             // Logging must not decide the outcome.
         }
-        return "monitor".equals(mode) ? null : rule;
     }
 
     /** The close code for a rule {@link #check} returned. */
