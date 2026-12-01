@@ -71,7 +71,8 @@ _HANDLED = {"AIWAF_CSV_DATA_DIR", "AIWAF_DATA_DIR", "AIWAF_STORAGE_MODE", "AIWAF
             # Django's legacy nested settings, applied to the flat AIWAF_* settings before conversion.
             "AIWAF_SETTINGS",
             # Chooses between the pipelines; not a pipeline setting.
-            "AIWAF_NATIVE_PIPELINE"}
+            "AIWAF_NATIVE_PIPELINE",
+            "AIWAF_PROFILE"}
 # Read only by ``aiwaf train`` and the other commands, never while a request is handled.
 _TRAINING = {"AIWAF_AI_BOOTSTRAP", "AIWAF_AI_CONTAMINATION", "AIWAF_AI_MAX_FEATURES", "AIWAF_AI_MAX_SAMPLES",
              "AIWAF_AI_N_ESTIMATORS", "AIWAF_AI_RANDOM_STATE", "AIWAF_AI_WARM_START", "AIWAF_FORCE_AI_TRAINING",
@@ -376,6 +377,26 @@ def native_config(settings: Mapping[str, Any], framework: str, *, middleware: It
         if name not in settings and name in environ:
             settings[name] = environ[name]
     result = NativeConversion(config={})
+    raw_profile = settings.get("AIWAF_PROFILE")
+    if raw_profile in (None, "") and "AIWAF_PROFILE" in environ:
+        raw_profile = environ["AIWAF_PROFILE"]
+    if raw_profile not in (None, ""):
+        from . import profiles
+        try:
+            profile_name = profiles.resolve(raw_profile)
+        except ValueError as error:
+            result.note("AIWAF_PROFILE", "not carried", str(error))
+        else:
+            if profile_name == "monitor":
+                result.config["monitor"] = True
+                if _engine_supports("monitor"):
+                    if "AIWAF_PROFILE" in settings:
+                        result.note("AIWAF_PROFILE", "carried")
+                else:
+                    result.note("AIWAF_PROFILE", "not carried",
+                                "Native monitor mode needs a newer aiwaf-rust: pip install -U aiwaf-rust")
+            elif "AIWAF_PROFILE" in settings:
+                result.note("AIWAF_PROFILE", "carried")
 
     data_dir = settings.get("AIWAF_CSV_DATA_DIR" if framework == "django" else "AIWAF_DATA_DIR") \
         or (environ.get("AIWAF_DATA_DIR") if framework == "flask" else None) or "aiwaf_data"
@@ -630,7 +651,29 @@ def native_config_fastapi(config=None, *, environ: Mapping[str, str] | None = No
 
     for key in sorted(changed):
         if key not in _FASTAPI_DIRECT and key not in _FASTAPI_HANDLED and not key.startswith(("path_rules.", "PATH_RULES.")):
+            if key in {"AIWAF_PROFILE", "profile"}:
+                continue
             result.note(key, "not carried", "The native pipeline has no equivalent setting.")
+    raw_profile = values.get("AIWAF_PROFILE") or values.get("profile")
+    if raw_profile in (None, "") and "AIWAF_PROFILE" in environ:
+        raw_profile = environ["AIWAF_PROFILE"]
+    if raw_profile not in (None, ""):
+        from . import profiles
+        try:
+            profile_name = profiles.resolve(raw_profile)
+        except ValueError as error:
+            result.note("AIWAF_PROFILE", "not carried", str(error))
+        else:
+            if profile_name == "monitor":
+                result.config["monitor"] = True
+                if _engine_supports("monitor"):
+                    if "AIWAF_PROFILE" in changed or "profile" in changed:
+                        result.note("AIWAF_PROFILE", "carried")
+                else:
+                    result.note("AIWAF_PROFILE", "not carried",
+                                "Native monitor mode needs a newer aiwaf-rust: pip install -U aiwaf-rust")
+            elif "AIWAF_PROFILE" in changed or "profile" in changed:
+                result.note("AIWAF_PROFILE", "carried")
     maximum, flood = result.config.get("rate_max", 20), result.config.get("rate_flood", 40)
     if flood < maximum:
         result.config["rate_max"] = flood
@@ -809,7 +852,11 @@ def carry_learning(conversion: NativeConversion, framework: str, exclude) -> Non
     conversion.config["learn_exclude"] = sorted({str(word) for word in exclude})
 
 
-def log_native_default(framework: str, logger=LOGGER):
+def log_native_default(framework: str, logger=LOGGER, *, monitor: bool = False):
+    if monitor:
+        logger.info("AIWAF: running the native pipeline for %s in monitor mode (shadow state; nothing is blocked).",
+                    framework)
+        return
     logger.info("AIWAF: running the native pipeline for %s, since every setting carries over to it. "
                 "Set AIWAF_NATIVE_PIPELINE to False (or the environment variable) to keep the regular middleware.",
                 framework)

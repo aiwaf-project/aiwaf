@@ -15,7 +15,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
     },
 };
 
@@ -133,6 +133,8 @@ struct Profile {
     /// "monitor" or "off". The route manifest is given as JSON in route_manifest.
     route_schema_mode: String,
     route_manifest: Value,
+    /// Evaluate every rule and keep rate/scoring/blocklist state in shadow storage without blocking.
+    monitor: bool,
 }
 
 impl Default for Profile {
@@ -269,6 +271,7 @@ impl Default for Profile {
             policy_store: "csv".into(),
             route_schema_mode: "off".into(),
             route_manifest: Value::Null,
+            monitor: false,
         }
     }
 }
@@ -318,6 +321,8 @@ struct Facts {
     geo_countries: Option<HashSet<String>>,
     /// Writes for the host's stores, shared with the request context.
     effects: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    /// Blocklist entry suppressed by monitor mode: (ip, reason).
+    monitor_blocklist: Arc<Mutex<Option<(String, String)>>>,
 }
 #[pyclass]
 pub struct NativePipelineRequest {
@@ -333,6 +338,11 @@ pub struct NativePipelineRequest {
     schema_event: Option<String>,
     /// The stage that blocked this request, when one did: in begin, or after the response.
     blocked_stage: Mutex<String>,
+    /// Suppress-mode decision captured during begin or finish: (status, reason, stage).
+    would_status: AtomicI32,
+    would_reason: Mutex<String>,
+    would_stage: Mutex<String>,
+    would_blocklist: Mutex<Option<(String, String)>>,
 }
 
 #[pymethods]
@@ -354,6 +364,32 @@ impl NativePipelineRequest {
         (!stage.is_empty()).then(|| stage.clone())
     }
 
+    /// Monitor-mode decision that would have blocked: (status, reason, stage), or None.
+    #[getter]
+    fn would_block(&self) -> Option<(i32, String, String)> {
+        let status = self.would_status.load(Ordering::Relaxed);
+        if status == 0 {
+            return None;
+        }
+        let reason = self.would_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let stage = self.would_stage.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some((status, reason, stage))
+    }
+
+    /// Returns pending monitor logs (would_block, would_blocklist) and clears them so begin/finish log once each.
+    fn take_monitor_events(&self) -> (Option<(i32, String, String)>, Option<(String, String)>) {
+        let status = self.would_status.swap(0, Ordering::Relaxed);
+        let would_block = if status != 0 {
+            let reason = std::mem::take(&mut *self.would_reason.lock().unwrap_or_else(|e| e.into_inner()));
+            let stage = std::mem::take(&mut *self.would_stage.lock().unwrap_or_else(|e| e.into_inner()));
+            Some((status, reason, stage))
+        } else {
+            None
+        };
+        let would_blocklist = self.would_blocklist.lock().unwrap_or_else(|e| e.into_inner()).take();
+        (would_block, would_blocklist)
+    }
+
     /// With policy_store "host": the blocks and learned keywords to write, as ("block", [ip, reason])
     /// and ("keywords", [...]). Each call returns what's new since the last one.
     fn take_effects(&self) -> PyResult<Vec<(String, Vec<String>)>> {
@@ -368,6 +404,8 @@ struct State {
     honeypot: HashMap<String, (f64, f64)>,
     uuid: HashMap<String, Vec<(f64, i64)>>,
     histories: HashMap<String, Vec<(RecentEntryInput, f64)>>,
+    shadow_blocks: HashMap<String, f64>,
+    shadow_keywords: HashSet<String>,
     cleanup_at: f64,
     /// The largest rate window used so far, so overrides with longer windows aren't pruned early.
     rate_window: f64,
@@ -400,6 +438,18 @@ impl NativeCSVPipeline {
         Ok(())
     }
     fn is_blocklisted(&self, py: Python<'_>, f: &Facts) -> PyResult<bool> {
+        if self.profile.monitor {
+            let shadow = self
+                .state
+                .lock()
+                .map_err(err)?
+                .shadow_blocks
+                .get(&f.ip)
+                .is_some_and(|expiry| *expiry == 0.0 || *expiry > f.now);
+            if shadow {
+                return Ok(true);
+            }
+        }
         if self.host() {
             return Ok(f.blocked.unwrap_or(false));
         }
@@ -542,6 +592,11 @@ impl NativeCSVPipeline {
     }
 
     fn learn(&self, py: Python<'_>, f: &Facts, keywords: Vec<String>) -> PyResult<()> {
+        if self.profile.monitor {
+            let mut state = self.state.lock().map_err(err)?;
+            state.shadow_keywords.extend(keywords.into_iter().map(|k| k.to_lowercase()));
+            return Ok(());
+        }
         if self.host() {
             return self.effect(f, "keywords", keywords);
         }
@@ -577,6 +632,18 @@ impl NativeCSVPipeline {
             .into_owned()
     }
     fn blocklist(&self, py: Python<'_>, f: &Facts, reason: &str) -> PyResult<()> {
+        if self.profile.monitor {
+            if self.profile.ip_blocking && !f.exempt {
+                let expiry = self.profile.block_duration.map(|d| f.now + d as f64).unwrap_or(0.0);
+                self.state
+                    .lock()
+                    .map_err(err)?
+                    .shadow_blocks
+                    .insert(f.ip.clone(), expiry);
+                *f.monitor_blocklist.lock().map_err(err)? = Some((f.ip.clone(), reason.into()));
+            }
+            return Ok(());
+        }
         if self.profile.ip_blocking && !f.exempt && self.host() {
             return self.effect(f, "block", vec![f.ip.clone(), reason.into()]);
         }
@@ -742,6 +809,14 @@ impl NativeCSVPipeline {
                     .into_iter()
                     .collect::<Vec<_>>()
             };
+            if p.learning && p.monitor {
+                let shadow = self.state.lock().map_err(err)?.shadow_keywords.clone();
+                if !shadow.is_empty() {
+                    let mut merged: HashSet<String> = dynamic.into_iter().collect();
+                    merged.extend(shadow);
+                    dynamic = merged.into_iter().collect();
+                }
+            }
             // A stable subset replaces the old process-dependent Python set order.
             dynamic.sort();
             dynamic.truncate(p.top_n);
@@ -799,9 +874,10 @@ impl NativeCSVPipeline {
                     }
                 }
             } else if p.rate_backend == "csv" {
+                let bucket_file = if p.monitor { "shadow_rate_buckets.csv" } else { "rate_buckets.csv" };
                 match csv::csv_rate_consume(
                     py,
-                    self.file("rate_buckets.csv"),
+                    self.file(bucket_file),
                     key,
                     f.now,
                     f.rate.0,
@@ -897,9 +973,10 @@ impl NativeCSVPipeline {
                         ));
                     }
                 } else {
+                    let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
                     csv::csv_kv_update(
                         py,
-                        self.file("pipeline_state.csv"),
+                        self.file(state_file),
                         key,
                         Some(f.now.to_string()),
                         Some(f.now + 300.0),
@@ -950,8 +1027,9 @@ impl NativeCSVPipeline {
                         p.max_page_time,
                     )
                 } else {
+                    let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
                     let time =
-                        csv::csv_kv_get(py, self.file("pipeline_state.csv"), key.clone(), f.now)?
+                        csv::csv_kv_get(py, self.file(state_file), key.clone(), f.now)?
                             .and_then(|v| v.parse::<f64>().ok());
                     policy::policy_form(
                         f.now,
@@ -963,9 +1041,10 @@ impl NativeCSVPipeline {
                 };
                 if decision.0 == "page_expired" {
                     if p.honeypot_backend == "csv" {
+                        let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
                         csv::csv_kv_update(
                             py,
-                            self.file("pipeline_state.csv"),
+                            self.file(state_file),
                             key,
                             None,
                             None,
@@ -1159,19 +1238,22 @@ impl NativeCSVPipeline {
                 strings(&["path", "reason", "added_date"]),
             ),
             (
-                "pipeline_state.csv",
+                if pipeline.profile.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" },
                 strings(&["key", "value", "expires_at"]),
             ),
-            ("rate_buckets.csv", strings(&["key", "value", "expires_at"])),
+            (
+                if pipeline.profile.monitor { "shadow_rate_buckets.csv" } else { "rate_buckets.csv" },
+                strings(&["key", "value", "expires_at"]),
+            ),
         ] {
-            if name == "pipeline_state.csv" && pipeline.profile.honeypot_backend != "csv" {
+            if name.ends_with("pipeline_state.csv") && pipeline.profile.honeypot_backend != "csv" {
                 continue;
             }
-            if name == "rate_buckets.csv" && pipeline.profile.rate_backend != "csv" {
+            if name.ends_with("rate_buckets.csv") && pipeline.profile.rate_backend != "csv" {
                 // Counted in memory or by the host's counter, so the file would never be read.
                 continue;
             }
-            if pipeline.host() && !["pipeline_state.csv", "rate_buckets.csv"].contains(&name) {
+            if pipeline.host() && !name.ends_with("pipeline_state.csv") && !name.ends_with("rate_buckets.csv") {
                 // The host's stores hold the blocklist, exemptions, keywords and countries.
                 continue;
             }
@@ -1219,6 +1301,7 @@ impl NativeCSVPipeline {
             "extra_user_agents",
             "learn_context",
             "blocked_stage",
+            "monitor",
             // Manifest entries the route schema check reads: inputs_types_by_method,
             // inputs_types_by_location, and inputs_nested keys deeper than the first level.
             "method_types",
@@ -1369,6 +1452,7 @@ impl NativeCSVPipeline {
                     .collect()
             }),
             effects: Arc::new(Mutex::new(Vec::new())),
+            monitor_blocklist: Arc::new(Mutex::new(None)),
         };
         // Bound state maps without evicting active subjects or changing thresholds.
         py.detach(|| -> PyResult<()> {
@@ -1380,6 +1464,7 @@ impl NativeCSVPipeline {
                     .rates
                     .retain(|_, entries| entries.iter().any(|t| now - t < window));
                 state.honeypot.retain(|_, (_, expiry)| now <= *expiry);
+                state.shadow_blocks.retain(|_, exp| *exp == 0.0 || *exp > now);
                 state.uuid.retain(|_, entries| {
                     entries
                         .iter()
@@ -1397,7 +1482,7 @@ impl NativeCSVPipeline {
         let mut sql_monitor = None;
         let mut schema_event = None;
         let stage = std::cell::Cell::new("");
-        let (status, payload, reason) = self.evaluate(
+        let (eval_status, eval_payload, eval_reason) = self.evaluate(
             py,
             &f,
             query,
@@ -1412,6 +1497,13 @@ impl NativeCSVPipeline {
             &stage,
         )?;
         self.processed.fetch_add(1, Ordering::Relaxed);
+        let monitor_blocklist = f.monitor_blocklist.lock().map_err(err)?.take();
+        let (status, payload, reason, blocked_stage, would_status, would_reason, would_stage) = if self.profile.monitor && eval_status != 0 {
+            (0, Value::Null, String::new(), String::new(), eval_status, eval_reason, stage.get().to_string())
+        } else {
+            let s = if eval_status != 0 { stage.get().to_string() } else { String::new() };
+            (eval_status, eval_payload, eval_reason, s, 0, String::new(), String::new())
+        };
         let ctx = NativePipelineRequest {
             owner: self.id,
             facts: f,
@@ -1421,7 +1513,11 @@ impl NativeCSVPipeline {
             started,
             sql_monitor,
             schema_event,
-            blocked_stage: Mutex::new(if status != 0 { stage.get().to_string() } else { String::new() }),
+            blocked_stage: Mutex::new(blocked_stage),
+            would_status: AtomicI32::new(would_status),
+            would_reason: Mutex::new(would_reason),
+            would_stage: Mutex::new(would_stage),
+            would_blocklist: Mutex::new(monitor_blocklist),
         };
         Ok((ctx, status, payload.to_string()))
     }
@@ -1455,7 +1551,8 @@ impl NativeCSVPipeline {
         let mut final_status = status;
         let mut reason = ctx.reason.clone();
         let mut payload = Value::Null;
-        if ctx.status == 0
+        let allow_post = ctx.status == 0 && ctx.would_status.load(Ordering::Relaxed) == 0;
+        if allow_post
             && f.active.contains("uuid_tamper")
             && f.uuid
                 .as_ref()
@@ -1470,14 +1567,21 @@ impl NativeCSVPipeline {
             };
             let score = self.uuid_score(py, &f.ip, now, delta)?;
             if status == 404 && score >= p.uuid_threshold {
-                reason = format!("UUID tampering score={score}");
-                self.blocklist(py, &f, &reason)?;
-                *ctx.blocked_stage.lock().unwrap_or_else(|e| e.into_inner()) = "uuid_tamper".into();
-                final_status = 403;
-                payload = json!({"error":"blocked"});
+                let uuid_reason = format!("UUID tampering score={score}");
+                self.blocklist(py, &f, &uuid_reason)?;
+                if p.monitor {
+                    ctx.would_status.store(403, Ordering::Relaxed);
+                    *ctx.would_reason.lock().unwrap_or_else(|e| e.into_inner()) = uuid_reason;
+                    *ctx.would_stage.lock().unwrap_or_else(|e| e.into_inner()) = "uuid_tamper".into();
+                } else {
+                    reason = uuid_reason;
+                    *ctx.blocked_stage.lock().unwrap_or_else(|e| e.into_inner()) = "uuid_tamper".into();
+                    final_status = 403;
+                    payload = json!({"error":"blocked"});
+                }
             }
         }
-        if ctx.status == 0 && f.active.contains("ai_anomaly") {
+        if allow_post && f.active.contains("ai_anomaly") {
             let anomaly = py.detach(|| -> PyResult<Option<String>> {
                 let mut state = self.state.lock().map_err(err)?;
                 let model = state.model.clone();
@@ -1510,10 +1614,16 @@ impl NativeCSVPipeline {
             if let Some(block_reason) = anomaly {
                 self.blocklist(py, &f, &block_reason)?;
                 if p.ip_blocking {
-                    final_status = 403;
-                    payload = json!({"error":"blocked"});
-                    reason = block_reason;
-                    *ctx.blocked_stage.lock().unwrap_or_else(|e| e.into_inner()) = "ai_anomaly".into();
+                    if p.monitor {
+                        ctx.would_status.store(403, Ordering::Relaxed);
+                        *ctx.would_reason.lock().unwrap_or_else(|e| e.into_inner()) = block_reason;
+                        *ctx.would_stage.lock().unwrap_or_else(|e| e.into_inner()) = "ai_anomaly".into();
+                    } else {
+                        final_status = 403;
+                        payload = json!({"error":"blocked"});
+                        reason = block_reason;
+                        *ctx.blocked_stage.lock().unwrap_or_else(|e| e.into_inner()) = "ai_anomaly".into();
+                    }
                 }
             }
             if p.learning && status == 404 && !f.exists && !f.exempt {
@@ -1522,6 +1632,9 @@ impl NativeCSVPipeline {
                     self.learn(py, &f, learned)?;
                 }
             }
+        }
+        if let Some(bl) = f.monitor_blocklist.lock().map_err(err)?.take() {
+            *ctx.would_blocklist.lock().unwrap_or_else(|e| e.into_inner()) = Some(bl);
         }
         if f.active.contains("logging") {
             let path = if p.log_path.is_empty() {

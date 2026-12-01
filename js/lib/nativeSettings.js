@@ -113,7 +113,7 @@ const CARRIED = ['WINDOW_SEC', 'MAX_REQ', 'FLOOD_REQ', 'AIWAF_MIN_FORM_TIME', 'A
   'AIWAF_MODEL_STORAGE', 'AIWAF_MODEL_STORAGE_FALLBACK', 'AIWAF_MODEL_CACHE_KEY', 'AIWAF_MODEL_CACHE_TTL',
   'AIWAF_MIDDLEWARE_LOG_PATH', 'AIWAF_MIDDLEWARE_LOG_DB', 'AIWAF_MIDDLEWARE_LOG_CSV', 'AIWAF_MIDDLEWARE_LOG_CSV_PATH',
   'AIWAF_CAPTURE_EXTENDED_REQUEST_INFO', 'AIWAF_EXTENDED_INFO_MAX_HEADERS', 'AIWAF_EXTENDED_INFO_MAX_VALUE_LENGTH',
-  'AIWAF_MIN_AI_LOGS'];
+  'AIWAF_MIN_AI_LOGS', 'AIWAF_PROFILE'];
 // Where settingsCompat reads each number from, in the same order, so unreadable values can be reported.
 const NUMBER_SOURCES = {
   WINDOW_SEC: ['WINDOW_SEC', 'windowSec', 'AIWAF_WINDOW_SECONDS', 'env:AIWAF_RATE_WINDOW'],
@@ -134,6 +134,10 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   const notes = [];
   const note = (setting, outcome, detail = '') => notes.push({ setting, outcome, detail });
   const profile = {};
+  const explicitRisk = rawOpts.AIWAF_INJECTION_RISK_MODE !== undefined
+    || rawOpts.injectionRiskMode !== undefined
+    || process.env.AIWAF_INJECTION_RISK_MODE !== undefined;
+  if (opts.AIWAF_PROFILE === 'monitor') profile.monitor = true;
 
   // Regular defaults differ from the native ones, so effective values are always written.
   profile.rate_window = opts.WINDOW_SEC;
@@ -293,7 +297,7 @@ function nativeOptionsFromSettings(rawOpts = {}) {
     trustedProxies: opts.AIWAF_TRUSTED_PROXIES ?? 'default',
     pathRules: nativePathRules(opts.AIWAF_PATH_RULES, note),
     manifestPath: opts.AIWAF_PATH_MANIFEST,
-    injectionRiskMode: opts.AIWAF_INJECTION_RISK_MODE
+    injectionRiskMode: opts.AIWAF_PROFILE === 'monitor' && !explicitRisk ? 'block' : opts.AIWAF_INJECTION_RISK_MODE
   };
   if (options.injectionRiskMode != null) {
     const mode = String(options.injectionRiskMode).trim().toLowerCase();
@@ -321,7 +325,10 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   // same way natively; an older aiwaf-wasm counts in each worker instead, and warns.
   const cache = rawOpts.cache;
   if (cache && (typeof cache.call === 'function' || typeof cache.sendCommand === 'function')) {
-    options.rateCounter = require('./nativeRateCounter').redisRateCounter(cache);
+    options.rateCounter = require('./nativeRateCounter').redisRateCounter(
+      cache,
+      opts.AIWAF_PROFILE === 'monitor' ? { namespace: 'aiwaf:native:monitor:rate:v1' } : undefined
+    );
     options.rateCounterFallback = 'memory';
     note('cache', 'carried');
   } else if (cache) {

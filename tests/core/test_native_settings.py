@@ -468,5 +468,27 @@ def test_flask_and_fastapi_keep_honeypot_timing_in_memory_as_their_regular_middl
 
     assert convert({}, "flask").config["honeypot_backend"] == "memory"
     assert native_config_fastapi(fastapi_config(), environ={}).config["honeypot_backend"] == "memory"
+
+
+def test_monitor_profile_carries_into_native_for_all_frameworks(monkeypatch, caplog):
+    import logging
+    from aiwaf.core import native_settings
+
+    for fw in ("django", "flask"):
+        conv = convert({"AIWAF_PROFILE": "monitor"}, fw)
+        assert conv.config.get("monitor") is True
+        assert not conv.differences()
+    fast_conv = native_settings.native_config_fastapi(fastapi_config(AIWAF_PROFILE="monitor"), environ={})
+    assert fast_conv.config.get("monitor") is True
+    assert not fast_conv.differences()
+
+    with caplog.at_level(logging.INFO, "aiwaf.native"):
+        native_settings.log_native_default("Flask", monitor=True)
+    assert "running the native pipeline for Flask in monitor mode" in caplog.text
+
+    orig_supports = native_settings._engine_supports
+    monkeypatch.setattr(native_settings, "_engine_supports", lambda f: False if f == "monitor" else orig_supports(f))
+    missing = convert({"AIWAF_PROFILE": "monitor"}, "flask")
+    assert any(n.setting == "AIWAF_PROFILE" and n.outcome == "not carried" for n in missing.differences())
     # Django's regular middleware keeps them in its cache, which its adapter handles.
     assert "honeypot_backend" not in convert({}, "django").config

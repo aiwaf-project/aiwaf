@@ -632,4 +632,187 @@ describe('the regular and native pipelines answer alike', () => {
     modelStore.load.mockResolvedValue({ metadata: {}, trees: [] });
     await expect(createNative({ dataDir: temp(), modelLoader: () => modelStore.load() })).rejects.toThrow('older format');
   });
+
+  test('monitor mode runs inside native WASM with replay parity and shadow isolation', async () => {
+    const fs = require('fs');
+    const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { redisRateCounter } = require('../lib/nativeRateCounter');
+    const monDir = temp();
+    const enfDir = temp();
+    const redisCommands = [];
+    const redisBuckets = new Map();
+    const redisClient = {
+      call: async (...args) => {
+        redisCommands.push(args);
+        const key = args[3];
+        const next = (redisBuckets.get(key) || 0) + 1;
+        redisBuckets.set(key, next);
+        return next;
+      }
+    };
+    const monRedis = redisRateCounter(redisClient, { namespace: 'aiwaf:native:monitor:rate:v1' });
+    expect(monRedis._aiwafShadowReady).toBe(true);
+    await monRedis.count('k1', 100, 60);
+    expect(redisCommands[0][3]).toMatch(/^aiwaf:native:monitor:rate:v1:/);
+
+    const common = dir => ({
+      AIWAF_EXEMPT_IPS: [],
+      AIWAF_DATA_DIR: dir,
+      AIWAF_PATH_MANIFEST: path.join(temp(), 'missing.json'),
+      staticKeywords: ['.env'],
+      cache: redisClient,
+      MAX_REQ: 2,
+      FLOOD_REQ: 3,
+      WINDOW_SEC: 60,
+    });
+    const monMw = aiwaf({ ...common(monDir), AIWAF_PROFILE: 'monitor' });
+    const enfMw = aiwaf({ ...common(enfDir), AIWAF_PROFILE: 'balanced' });
+    expect(regular(monMw)).toBe(false);
+    const monReady = await monMw.ready;
+    const enfReady = await enfMw.ready;
+    handles.push(monReady, enfReady);
+    expect(monReady.diagnostics()).toMatchObject({ native: true, engine: 'wasm', monitor: true });
+    expect(enfReady.diagnostics()).toMatchObject({ native: true, engine: 'wasm', monitor: false });
+    expect(info.mock.calls.map(c => c[0]).join('\n')).toMatch(/running the native WASM pipeline in monitor mode/);
+
+    const buildApp = mw => {
+      const app = express();
+      app.use(express.json());
+      app.use(mw);
+      app.get('/ok', (_req, res) => res.json({ ok: true }));
+      app.post('/submit', (req, res) => res.json({ ok: true, got: req.body }));
+      app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
+      return app;
+    };
+    const monApp = buildApp(monMw);
+    const enfApp = buildApp(enfMw);
+
+    const replay = async app => [
+      (await request(app).get('/ok').set('x-forwarded-for', '198.51.100.70')).status,
+      (await request(app).get('/ok?q=UNION%20SELECT%20*%20FROM%20users').set('x-forwarded-for', '198.51.100.71')).status,
+      (await request(app).get('/.env').set('x-forwarded-for', '198.51.100.72')).status,
+      (await request(app).get('/ok').set('x-forwarded-for', '198.51.100.72')).status,
+      (await request(app).get('/ok').set('x-forwarded-for', '198.51.100.73')).status,
+      (await request(app).get('/ok').set('x-forwarded-for', '198.51.100.73')).status,
+      (await request(app).get('/ok').set('x-forwarded-for', '198.51.100.73')).status,
+    ];
+    const monCodes = await replay(monApp);
+    const enfCodes = await replay(enfApp);
+    expect(enfCodes).toEqual([200, 403, 403, 403, 200, 200, 429]);
+    expect(monCodes).toEqual([200, 200, 404, 200, 200, 200, 200]);
+
+    const warnings = warn.mock.calls.map(c => c[0]).join('\n');
+    expect(warnings).toMatch(/would block GET \/ok from 198\.51\.100\.71 with 403/);
+    expect(warnings).toMatch(/would block GET \/.env from 198\.51\.100\.72 with 403/);
+    expect(warnings).toMatch(/would block GET \/ok from 198\.51\.100\.72 with 403/);
+    expect(warnings).toMatch(/would block GET \/ok from 198\.51\.100\.73 with 429/);
+    expect(warnings).toMatch(/would add 198\.51\.100\.72 to the blocklist/);
+    expect(fs.existsSync(path.join(monDir, 'native_blocks.csv'))).toBe(false);
+    expect(fs.existsSync(path.join(monDir, 'native_keywords.csv'))).toBe(false);
+
+    // Pre-existing persisted CSV is read read-only in monitor mode and never appended.
+    const preDir = temp();
+    fs.writeFileSync(path.join(preDir, 'native_blocks.csv'), 'ip,expires_at,reason\n198.51.100.79,9999999999,seed\n');
+    fs.writeFileSync(path.join(preDir, 'native_keywords.csv'), 'keyword\nseedkw\n');
+    const preMon = await createNative({
+      dataDir: preDir,
+      trustedProxies: null,
+      profile: { monitor: true, enabled: ['ip_keyword_block'], exempt_paths: [] },
+    });
+    handles.push(preMon);
+    const preApp = buildApp(preMon);
+    expect((await request(preApp).get('/ok').set('x-forwarded-for', '198.51.100.79')).status).toBe(200);
+    expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/would block GET \/ok from 198\.51\.100\.79 with 403/);
+    expect(fs.readFileSync(path.join(preDir, 'native_blocks.csv'), 'utf8')).toBe('ip,expires_at,reason\n198.51.100.79,9999999999,seed\n');
+
+    // Custom rateCounter, stores isolation, inspectPayload, inspectBody, regularAnomaly, and 503 failure in monitor mode.
+    const seenKeys = [];
+    let failRate = false;
+    const spyCounter = {
+      async count(key) {
+        if (failRate) throw new Error('redis down');
+        seenKeys.push(key);
+        return 1;
+      }
+    };
+    const storeCalls = { blocks: [], learns: [] };
+    const spyStores = {
+      isBlocked: async () => false,
+      block: async (ip, reason) => { storeCalls.blocks.push([ip, reason]); },
+      isExempted: async () => false,
+      topKeywords: async () => [],
+      learn: async kw => { storeCalls.learns.push(kw); },
+      blockedCountries: async () => [],
+    };
+    const anomalyDetector = require('../lib/anomalyDetector');
+    jest.spyOn(anomalyDetector, 'isAnomalous').mockResolvedValue(true);
+    jest.spyOn(anomalyDetector, 'isModelSufficientlyTrained').mockReturnValue(true);
+    jest.spyOn(anomalyDetector, 'analyzeRecentBehaviorAccelerated').mockResolvedValue({
+      should_block: true, max_404s: 5, scanning_404s: 5, avg_kw_hits: 1, avg_burst: 1
+    });
+    const anomMon = await createNative({
+      dataDir: temp(),
+      trustedProxies: null,
+      profile: { monitor: true, enabled: ['ip_keyword_block', 'rate_limit', 'ai_anomaly'], exempt_paths: [] },
+      rateCounter: spyCounter,
+      rateFailureMode: 'closed',
+      stores: spyStores,
+      regularAnomaly: { AIWAF_MODEL_STORAGE: 'file' },
+    });
+    handles.push(anomMon);
+    const anomApp = buildApp(anomMon);
+    expect((await request(anomApp).get('/probe-anom').set('x-forwarded-for', '198.51.100.84')).status).toBe(404);
+    expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/would block GET \/probe-anom from 198\.51\.100\.84 with 403/);
+    const manifest = path.join(temp(), 'risk.json');
+    fs.writeFileSync(manifest, JSON.stringify({
+      framework: 'express',
+      routes: { 'GET /search': { inputs: { q: { type: 'string', risk: 'sql' } } } },
+    }));
+    const fullMon = await createNative({
+      dataDir: temp(),
+      trustedProxies: null,
+      manifestPath: manifest,
+      injectionRiskMode: 'block',
+      profile: { monitor: true, enabled: ['ip_keyword_block', 'rate_limit', 'honeypot', 'ai_anomaly'], exempt_paths: [], min_form_time: 10 },
+      rateCounter: spyCounter,
+      rateFailureMode: 'closed',
+      stores: spyStores,
+    });
+    handles.push(fullMon);
+    const fullApp = express();
+    fullApp.use('/submit', (req, _res, next) => { req[createNative.DEFER_BODY] = true; next(); });
+    fullApp.use(express.json());
+    fullApp.use(fullMon);
+    fullApp.get('/search', (_req, res) => res.json({ ok: true }));
+    fullApp.post('/submit', (req, res) => {
+      const f = fullMon.inspectBody(req, req.body || { q: "x' OR '1'='1" });
+      res.json({ ok: true, f });
+    });
+    fullApp.use((_req, res) => res.status(404).json({ error: 'not_found' }));
+
+    expect((await request(fullApp).get('/search?q=x;ls').set('x-forwarded-for', '198.51.100.80')).status).toBe(200);
+    expect((await request(fullApp).post('/submit').set('x-forwarded-for', '198.51.100.85').send({ q: "x' OR '1'='1" })).status).toBe(200);
+    expect(seenKeys.some(k => k.startsWith('monitor:'))).toBe(true);
+    expect(fullMon.inspectPayload({ method: 'GET', url: '/search', query: { q: "x' OR '1'='1" }, headers: {}, connection: { remoteAddress: '198.51.100.81' } })).toBeNull();
+    expect(fullMon.inspectPayload({ method: 'GET', url: '/search', query: { q: 'safe' }, body: { a: "x' OR '1'='1" }, headers: {}, connection: { remoteAddress: '198.51.100.81' } })).toBeNull();
+    failRate = true;
+    expect((await request(fullApp).get('/search').set('x-forwarded-for', '198.51.100.82')).status).toBe(200);
+    failRate = false;
+    expect((await request(fullApp).get('/.env').set('x-forwarded-for', '198.51.100.83')).status).toBe(404);
+    expect((await request(fullApp).get('/search').set('x-forwarded-for', '198.51.100.83')).status).toBe(200);
+    expect(storeCalls.blocks).toEqual([]);
+    expect(storeCalls.learns).toEqual([]);
+
+    // Fallback reporting when wasm engine lacks "monitor" support.
+    const wasm = require('aiwaf-wasm');
+    const supports = wasm.NativeRequestPipeline.prototype.supports;
+    jest.spyOn(wasm.NativeRequestPipeline.prototype, 'supports')
+      .mockImplementation(function (feature) { return feature !== 'monitor' && supports.call(this, feature); });
+    await expect(createNative({ dataDir: temp(), profile: { monitor: true } })).rejects.toThrow('monitor needs a newer aiwaf-wasm');
+    const fallbackMw = aiwaf({ AIWAF_PROFILE: 'monitor', AIWAF_DATA_DIR: temp(), AIWAF_PATH_MANIFEST: path.join(temp(), 'none.json') });
+    const fbReady = await fallbackMw.ready;
+    expect(fbReady.diagnostics()).toMatchObject({ native: false, engine: 'js', monitor: true });
+    expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/couldn't start.*monitor needs a newer aiwaf-wasm/);
+  });
 });

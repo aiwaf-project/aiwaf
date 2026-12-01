@@ -24,7 +24,7 @@ pub const STAGES: [&str; 8] = [
 ];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
-pub const FEATURES: [&str; 20] = [
+pub const FEATURES: [&str; 21] = [
     "rate_overrides",
     "route_schema",
     "strict_inputs",
@@ -42,6 +42,7 @@ pub const FEATURES: [&str; 20] = [
     "user_agent_lists",
     "learn_context",
     "user_agent_verdict",
+    "monitor",
     // Manifest entries the route schema check reads: inputs_types_by_method,
     // inputs_types_by_location, and inputs_nested keys deeper than the first level.
     "method_types",
@@ -127,6 +128,8 @@ struct Profile {
     /// "monitor" or "off". The route manifest is given in route_manifest.
     route_schema_mode: String,
     route_manifest: Value,
+    /// Evaluate every rule and keep rate/scoring/blocklist state in shadow storage without blocking.
+    monitor: bool,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -204,6 +207,7 @@ impl Default for Profile {
             policy_store: "memory".into(),
             route_schema_mode: "off".into(),
             route_manifest: Value::Null,
+            monitor: false,
         }
     }
 }
@@ -265,6 +269,9 @@ struct Pending {
     request: Request,
     status: u16,
     reason: String,
+    would_status: u16,
+    would_reason: String,
+    would_stage: &'static str,
     apply: HashSet<String>,
     exempt: bool,
 }
@@ -277,6 +284,14 @@ struct Client {
     last: f64,
 }
 #[derive(Serialize)]
+struct WouldBlock {
+    status: u16,
+    reason: String,
+    stage: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocklist: Option<String>,
+}
+#[derive(Serialize)]
 struct Begin {
     context: String,
     status: u16,
@@ -287,6 +302,9 @@ struct Begin {
     /// The route schema review's log line, for the adapter to log.
     #[serde(skip_serializing_if = "Option::is_none")]
     schema: Option<Value>,
+    /// Monitor-mode decision that would have blocked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    would_block: Option<WouldBlock>,
 }
 
 /// What a route schema review does to a finding in the profile's mode.
@@ -742,12 +760,21 @@ impl Engine {
             .filter(|k| !k.is_empty())
             .collect();
         let learned: Vec<&String> = if host {
-            host_keywords.iter().collect()
+            let mut combined: Vec<&String> = host_keywords.iter().collect();
+            if self.profile.monitor {
+                combined.extend(self.learned.iter());
+            }
+            combined
         } else {
             self.learned.iter().collect()
         };
         let blocklisted = if host {
             r.blocked == Some(true)
+                || (self.profile.monitor
+                    && self
+                        .blocks
+                        .get(&r.ip)
+                        .is_some_and(|expiry| *expiry == 0.0 || *expiry > r.now))
         } else {
             self.blocks
                 .get(&r.ip)
@@ -755,6 +782,7 @@ impl Engine {
         };
         let mut status = 0u16;
         let mut reason = String::new();
+        let mut stage: &'static str = "";
         let mut monitor = None;
         let mut schema = None;
         let p = &self.profile;
@@ -769,6 +797,7 @@ impl Engine {
         {
             status = 403;
             reason = "geo_block".into();
+            stage = "geo_block";
         }
         if status == 0 && apply.contains("ip_keyword_block") {
             if blocklisted {
@@ -836,6 +865,9 @@ impl Engine {
                 status = 403;
                 reason = "keyword".into();
             }
+            if status != 0 {
+                stage = "ip_keyword_block";
+            }
         }
         let c = self.clients.entry(r.ip.clone()).or_default();
         c.last = r.now;
@@ -875,10 +907,14 @@ impl Engine {
                     reason = "rate_limit".into();
                 }
             }
+            if status != 0 {
+                stage = "rate_limit";
+            }
         }
         if status == 0 && apply.contains("ai_anomaly") && blocklisted {
             status = 403;
             reason = "blocklist".into();
+            stage = "ai_anomaly";
         }
         if status == 0 && apply.contains("honeypot") && !r.defer_body {
             if !p.allowed_methods.is_empty() && !p.allowed_methods.contains(&r.method) {
@@ -918,6 +954,9 @@ impl Engine {
                     }
                 }
             }
+            if status != 0 {
+                stage = "honeypot";
+            }
         }
         if status == 0 && apply.contains("uuid_tamper") && r.path.starts_with(&p.uuid_prefix) {
             let uid = r.path[p.uuid_prefix.len()..].trim_end_matches('/');
@@ -934,6 +973,9 @@ impl Engine {
                 status = 403;
                 reason = "uuid_not_found".into();
             }
+            if status != 0 {
+                stage = "uuid_tamper";
+            }
         }
         if status == 0 && apply.contains("header_validation") {
             let required = p
@@ -948,17 +990,37 @@ impl Engine {
             if let Some(k) = found {
                 status = 403;
                 reason = format!("header:{k}");
+                stage = "header_validation";
             }
         }
-        if status == 403 && reason != "blocklist" {
+        let blocklisted_new = status == 403 && reason != "blocklist";
+        if blocklisted_new {
             self.blocks.insert(r.ip.clone(), r.now + p.block_duration);
         }
+        let (out_status, out_reason, would_status, would_reason, would_stage, would_block) =
+            if p.monitor && status != 0 {
+                (
+                    0u16,
+                    String::new(),
+                    status,
+                    reason.clone(),
+                    stage,
+                    Some(WouldBlock {
+                        status,
+                        reason,
+                        stage,
+                        blocklist: blocklisted_new.then(|| r.ip.clone()),
+                    }),
+                )
+            } else {
+                (status, reason, 0u16, String::new(), "", None)
+            };
         // Only response facts are retained; streaming responses must not pin request payloads.
         r.body = Value::Null;
         r.parsed_query = Value::Null;
         // Deferred schema inspection still needs the query, including on bodyless GETs.
         // Release it in inspect_body rather than pinning it for the response lifetime.
-        if !r.defer_body || status != 0 {
+        if !r.defer_body || out_status != 0 || would_status != 0 {
             r.query.clear();
         }
         r.headers.retain(|key, _| key == "HTTP_USER_AGENT");
@@ -967,8 +1029,11 @@ impl Engine {
             context.clone(),
             Pending {
                 request: r,
-                status,
-                reason: reason.clone(),
+                status: out_status,
+                reason: out_reason.clone(),
+                would_status,
+                would_reason,
+                would_stage,
                 apply,
                 exempt,
             },
@@ -976,10 +1041,11 @@ impl Engine {
         self.processed += 1;
         serde_json::to_string(&Begin {
             context,
-            status,
-            reason,
+            status: out_status,
+            reason: out_reason,
             monitor,
             schema,
+            would_block,
         })
         .map_err(|e| e.to_string())
     }
@@ -1005,6 +1071,9 @@ impl Engine {
         if item.status != 0 {
             return Ok(json!({"status":item.status,"rule":item.reason}).to_string());
         }
+        if item.would_status != 0 {
+            return Ok("null".into());
+        }
         let limit = payload.len()
             > self
                 .profile
@@ -1019,6 +1088,7 @@ impl Engine {
         let mut finding = None;
         let mut monitored = None;
         let mut schema = None;
+        let mut inspect_stage: &'static str = "";
         if item.apply.contains("ip_keyword_block") && self.profile.sql_mode != "off" {
             finding = if limit || exhausted {
                 Some((413, "payload_inspection_limit"))
@@ -1041,6 +1111,8 @@ impl Engine {
             }
             if self.profile.sql_mode == "monitor" {
                 monitored = finding.take();
+            } else if finding.is_some() {
+                inspect_stage = "ip_keyword_block";
             }
         }
         item.request.query.clear();
@@ -1079,14 +1151,31 @@ impl Engine {
                     }
                 }
             }
+            if finding.is_some() {
+                inspect_stage = "honeypot";
+            }
         }
         if let Some((status, rule)) = finding {
-            item.status = status;
-            item.reason = rule.into();
             if status == 403 {
                 self.blocks
                     .insert(item.request.ip.clone(), now + self.profile.block_duration);
             }
+            if self.profile.monitor {
+                item.would_status = status;
+                item.would_reason = rule.into();
+                item.would_stage = inspect_stage;
+                let wb = json!({
+                    "would_block": {
+                        "status": status,
+                        "reason": rule,
+                        "stage": inspect_stage,
+                        "blocklist": (status == 403).then(|| item.request.ip.clone()),
+                    }
+                });
+                return Ok(with_schema(wb, schema).to_string());
+            }
+            item.status = status;
+            item.reason = rule.into();
             return Ok(with_schema(json!({"status":status,"rule":rule}), schema).to_string());
         }
         if let Some((status, rule)) = monitored {
@@ -1124,11 +1213,13 @@ impl Engine {
                     .get(&r.ip)
                     .copied()
                     .unwrap_or(now + self.profile.block_duration),
+                "",
             ))
         } else {
             None
         };
-        if item.status == 0
+        let allow_post = item.status == 0 && item.would_status == 0;
+        if allow_post
             && item.apply.contains("uuid_tamper")
             && r.path.starts_with(&self.profile.uuid_prefix)
         {
@@ -1149,11 +1240,12 @@ impl Engine {
                 block = Some((
                     "uuid_repeated_404".into(),
                     now + self.profile.block_duration,
+                    "uuid_tamper",
                 ));
             }
         }
         let mut learned = None;
-        if item.status == 0 && item.apply.contains("ai_anomaly") {
+        if allow_post && item.apply.contains("ai_anomaly") {
             while c
                 .history
                 .front()
@@ -1206,7 +1298,7 @@ impl Engine {
                     )
                     .is_some_and(|s| s.should_block)
                 {
-                    block = Some(("ai_anomaly".into(), now + self.profile.block_duration));
+                    block = Some(("ai_anomaly".into(), now + self.profile.block_duration, "ai_anomaly"));
                 }
             }
             if self.profile.learning
@@ -1214,7 +1306,7 @@ impl Engine {
                 && status == 404
                 && !r.exists
                 && hits > 0
-                && (host || self.learned.len() < 4096)
+                && (host || self.profile.monitor || self.learned.len() < 4096)
             {
                 // Only learn a probe segment, never arbitrary application vocabulary.
                 if let Some(segment) = r.path.split('/').find(|s| {
@@ -1225,7 +1317,7 @@ impl Engine {
                         .legitimate_keywords
                         .iter()
                         .any(|s| segment.contains(s))
-                        && (host || self.learned.insert(segment.to_owned()))
+                        && ((host && !self.profile.monitor) || (self.learned.len() < 4096 && self.learned.insert(segment.to_owned())))
                     {
                         learned = Some(segment.to_owned());
                     }
@@ -1235,17 +1327,17 @@ impl Engine {
         let mut node_learned: Vec<String> = Vec::new();
         if self.profile.learn_context == "node"
             && self.profile.learning
-            && item.status == 0
+            && allow_post
             && !item.exempt
             && status == 404
         {
             node_learned = node_segments(&self.profile, &r.path);
-            if !host {
+            if !host || self.profile.monitor {
                 node_learned.retain(|_| self.learned.len() < 4096);
                 self.learned.extend(node_learned.iter().cloned());
             }
         }
-        if let Some((_, expiry)) = &block {
+        if let Some((_, expiry, _)) = &block {
             self.blocks.insert(r.ip.clone(), *expiry);
         }
         let blocked = item.status != 0;
@@ -1268,9 +1360,15 @@ impl Engine {
         } else {
             None
         };
+        if self.profile.monitor {
+            let would_block = block.and_then(|(reason, _, stage)| {
+                (!stage.is_empty()).then(|| json!({"status":403,"reason":reason,"stage":stage,"blocklist":r.ip}))
+            });
+            return Ok(json!({"log_csv":log,"block_csv":Value::Null,"keyword_csv":Value::Null,"block":Value::Null,"keyword":Value::Null,"keywords":[],"would_block":would_block}).to_string());
+        }
         let block_csv = block
             .as_ref()
-            .map(|(reason, expiry)| csv_row(&[r.ip.clone(), expiry.to_string(), reason.clone()]));
+            .map(|(reason, expiry, _)| csv_row(&[r.ip.clone(), expiry.to_string(), reason.clone()]));
         let keyword_csv = if node_learned.is_empty() {
             learned.as_ref().map(|keyword| csv_row(&[keyword.clone()]))
         } else {
@@ -1279,11 +1377,11 @@ impl Engine {
         // Structured effects for host stores, alongside the CSV rows.
         let block_effect = block
             .as_ref()
-            .map(|(reason, expiry)| json!({"ip":r.ip,"reason":reason,"expires_at":expiry}));
+            .map(|(reason, expiry, _)| json!({"ip":r.ip,"reason":reason,"expires_at":expiry}));
         Ok(json!({"log_csv":log,"block_csv":block_csv,"keyword_csv":keyword_csv,"block":block_effect,"keyword":learned,"keywords":node_learned}).to_string())
     }
     pub fn diagnostics(&self) -> String {
-        json!({"native":true,"model":self.model.is_some(),"processed_requests":self.processed,"model_predictions":self.predictions,"clients":self.clients.len(),"pending":self.pending.len(),"blocked":self.blocks.len(),"learned_keywords":self.learned.len()}).to_string()
+        json!({"native":true,"engine":"wasm","monitor":self.profile.monitor,"model":self.model.is_some(),"processed_requests":self.processed,"model_predictions":self.predictions,"clients":self.clients.len(),"pending":self.pending.len(),"blocked":self.blocks.len(),"learned_keywords":self.learned.len()}).to_string()
     }
 }
 fn csv_row(values: &[String]) -> String {

@@ -983,3 +983,128 @@ def test_the_engine_blocks_unexpected_inputs_with_strict_inputs(tmp_path, monkey
     with caplog.at_level("WARNING"):
         assert status({"strict_inputs": True, "strict_inputs_exempt": ["/legacy/"]}, extra)[0] == 0
     assert "AIWAF_STRICT_INPUTS_EXEMPT needs aiwaf-rust 0.2.17" in caplog.text
+
+
+@pytest.mark.skipif(not rust.NativeCSVPipeline.supports("monitor"), reason="native monitor needs a newer aiwaf-rust")
+def test_native_monitor_replay_parity_and_shadow_isolation(tmp_path, monkeypatch, caplog):
+    import logging
+    from collections import defaultdict
+    from aiwaf.core.csv_pipeline import CSVPipeline
+
+    class SpyCounter:
+        def __init__(self):
+            self.keys = []
+            self.hits = defaultdict(list)
+
+        def count(self, key, now, window_seconds):
+            self.keys.append(key)
+            bucket = [t for t in self.hits[key] if now - t < window_seconds]
+            bucket.append(now)
+            self.hits[key] = bucket
+            return len(bucket)
+
+    class SpyHoneypotCache:
+        def __init__(self):
+            self.data = {}
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def set(self, key, value, timeout=None):
+            self.data[key] = value
+            return True
+
+    mon_counter, enf_counter = SpyCounter(), SpyCounter()
+    mon_hp, enf_hp = SpyHoneypotCache(), SpyHoneypotCache()
+    base = {
+        "enabled": ["ip_keyword_block", "rate_limit", "honeypot", "ai_anomaly"],
+        "exempt_paths": [],
+        "rate_window": 60,
+        "rate_max": 2,
+        "rate_flood": 3,
+        "min_form_time": 5.0,
+        "learning": True,
+        "rate_backend": "counter",
+        "honeypot_backend": "cache",
+    }
+    mon = CSVPipeline({**base, "monitor": True, "data_dir": str(tmp_path / "mon")},
+                      rate_counter=mon_counter, honeypot_cache=mon_hp)
+    enf = CSVPipeline({**base, "monitor": False, "data_dir": str(tmp_path / "enf")},
+                      rate_counter=enf_counter, honeypot_cache=enf_hp)
+
+    assert mon.diagnostics()["native"] is True
+    assert mon.diagnostics()["engine"] == "rust"
+    assert mon.diagnostics()["monitor"] is True
+    assert enf.diagnostics()["monitor"] is False
+
+    seq = [
+        ("198.51.100.1", "GET", "/ok", b"", 200, True),
+        ("198.51.100.2", "GET", "/ok", b"q=UNION%20SELECT%20*%20FROM%20users", 200, True),
+        ("198.51.100.3", "GET", "/.env", b"", 404, False),
+        ("198.51.100.3", "GET", "/ok", b"", 200, True),
+        ("198.51.100.4", "GET", "/ok", b"", 200, True),
+        ("198.51.100.4", "GET", "/ok", b"", 200, True),
+        ("198.51.100.4", "GET", "/ok", b"", 200, True),
+        ("198.51.100.5", "GET", "/form", b"", 200, True),
+        ("198.51.100.5", "POST", "/form", b"", 200, True),
+    ]
+    mon_out, enf_out = [], []
+    with caplog.at_level(logging.WARNING, "aiwaf.monitor"):
+        for ip, method, path, query, resp_status, exists in seq:
+            ctx_m, st_m, _ = mon.begin(ip=ip, path=path, method=method, headers={}, query=query, body=b"",
+                                       exists=exists, methods={"GET", "POST"})
+            f_st_m, f_pl_m = mon.finish(ctx_m, st_m or resp_status)
+            mon_out.append((st_m, f_st_m if f_pl_m != "null" else 0))
+
+            ctx_e, st_e, _ = enf.begin(ip=ip, path=path, method=method, headers={}, query=query, body=b"",
+                                       exists=exists, methods={"GET", "POST"})
+            f_st_e, f_pl_e = enf.finish(ctx_e, st_e or resp_status)
+            enf_out.append((st_e, f_st_e if f_pl_e != "null" else 0))
+
+    assert all(pair == (0, 0) for pair in mon_out)
+    assert enf_out[0] == (0, 0)
+    assert enf_out[1][0] == 403
+    assert enf_out[2][0] == 403
+    assert enf_out[3][0] == 403  # prior probe blocked IP
+    assert enf_out[6][0] == 429  # burst rate limit
+    assert enf_out[8][0] == 403  # honeypot too fast
+    assert "would block GET /ok from 198.51.100.2 with 403" in caplog.text
+    assert "would block GET /ok from 198.51.100.3 with 403" in caplog.text
+    assert "would block GET /ok from 198.51.100.4 with 429" in caplog.text
+    assert "would block POST /form from 198.51.100.5 with 403" in caplog.text
+    assert mon_counter.keys and all(k.startswith("monitor:") for k in mon_counter.keys)
+    assert mon_hp.data and all(k.startswith("aiwaf:native:monitor:honeypot:v1:") for k in mon_hp.data)
+    for fname in ("blocklist.csv", "keywords.csv"):
+        f = tmp_path / "mon" / fname
+        if f.exists():
+            assert len(f.read_text(encoding="utf-8").strip().splitlines()) <= 1
+
+    # Host-store isolation in monitor mode: stores are read, never written.
+    class SpyStores:
+        def __init__(self):
+            self.blocked = []
+            self.learned = []
+
+        def is_blocked(self, ip): return False
+        def block(self, ip, reason): self.blocked.append((ip, reason))
+        def is_exempted(self, ip, path): return False
+        def top_keywords(self, n): return []
+        def learn(self, kws): self.learned.extend(kws)
+        def blocked_countries(self): return []
+
+    stores = SpyStores()
+    host_mon = CSVPipeline({"monitor": True, "enabled": ["ip_keyword_block", "ai_anomaly"],
+                            "exempt_paths": [], "learning": True, "data_dir": str(tmp_path / "hostmon")}, stores=stores)
+    c1, s1, _ = host_mon.begin(ip="198.51.100.9", path="/.env", method="GET", headers={}, query=b"", body=b"",
+                               exists=False, methods={"GET"})
+    host_mon.finish(c1, 404)
+    c2, s2, _ = host_mon.begin(ip="198.51.100.9", path="/ok", method="GET", headers={}, query=b"", body=b"",
+                               exists=True, methods={"GET"})
+    host_mon.finish(c2, 200)
+    assert (s1, s2) == (0, 0)
+    assert stores.blocked == [] and stores.learned == []
+
+    # Outdated aiwaf-rust lacking "monitor" is refused cleanly instead of running enforcement silently.
+    monkeypatch.setattr(rust.NativeCSVPipeline, "supports", staticmethod(lambda name: name != "monitor"), raising=False)
+    with pytest.raises(RuntimeError, match="monitor"):
+        CSVPipeline({"monitor": True, "data_dir": str(tmp_path / "old")})

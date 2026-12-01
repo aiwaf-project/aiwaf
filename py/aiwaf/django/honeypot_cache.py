@@ -12,10 +12,11 @@ from django.core.exceptions import ImproperlyConfigured
 
 
 class DjangoHoneypotCache:
-    def __init__(self, alias="default", *, validate_backend=True):
+    def __init__(self, alias="default", *, validate_backend=True, namespace="aiwaf:native:honeypot:v1"):
         if not isinstance(alias, str) or not alias.strip():
             raise ImproperlyConfigured("honeypot_cache_alias must name a configured Django cache")
         self.alias = alias
+        self.namespace = str(namespace).rstrip(":")
         if not validate_backend:
             return
         backend = caches[alias]
@@ -32,8 +33,11 @@ class DjangoHoneypotCache:
         # Bounded keys also work with Memcached and Django KEY_PREFIX/VERSION.
         return "aiwaf:native:honeypot:v1:" + hashlib.sha256(ip.encode("utf-8")).hexdigest()
 
+    def _key(self, ip):
+        return f"{self.namespace}:" + hashlib.sha256(ip.encode("utf-8")).hexdigest()
+
     def get_timestamp(self, ip):
-        value = caches[self.alias].get(self.key(ip))
+        value = caches[self.alias].get(self._key(ip))
         if inspect.isawaitable(value):
             if inspect.iscoroutine(value):
                 value.close()
@@ -46,7 +50,7 @@ class DjangoHoneypotCache:
         return tuple(value)
 
     def set_timestamp(self, ip, timestamp, expires_at, ttl_seconds):
-        result = caches[self.alias].set(self.key(ip), (timestamp, expires_at), timeout=ttl_seconds)
+        result = caches[self.alias].set(self._key(ip), (timestamp, expires_at), timeout=ttl_seconds)
         if inspect.isawaitable(result):
             if inspect.iscoroutine(result):
                 result.close()

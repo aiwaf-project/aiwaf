@@ -50,10 +50,32 @@ describe('AIWAF_PROFILE', () => {
     expect(profiles.skipBlocklist('203.0.113.7', 'flood')).toBe(false);
   });
 
-  test('monitor runs the regular middleware, so an explicit native pipeline is refused', () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  test('monitor runs native WASM when explicit and reports JS engine when forced regular', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const aiwaf = require('../lib/wafMiddleware');
-    expect(() => aiwaf({ AIWAF_PROFILE: 'monitor', AIWAF_NATIVE_PIPELINE: 'from_settings' })).toThrow('leave AIWAF_NATIVE_PIPELINE unset');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-mon-prof-'));
+    try {
+      const nativeMw = aiwaf({
+        AIWAF_PROFILE: 'monitor',
+        AIWAF_NATIVE_PIPELINE: 'from_settings',
+        AIWAF_DATA_DIR: dir,
+        AIWAF_PATH_MANIFEST: path.join(dir, 'none.json')
+      });
+      const ready = await nativeMw.ready;
+      try {
+        expect(ready.diagnostics()).toMatchObject({ native: true, engine: 'wasm', monitor: true });
+      } finally {
+        ready.close();
+      }
+      const regularMw = aiwaf({ AIWAF_PROFILE: 'monitor', AIWAF_NATIVE_PIPELINE: false });
+      expect(regularMw.diagnostics()).toEqual({ native: false, engine: 'js', monitor: true });
+      expect(warn.mock.calls.map(c => c[0]).join('\n')).toMatch(/running the regular JS middleware/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
     profiles.activate('balanced');
     process.env.AIWAF_PROFILE = 'monitor';
     expect(profiles.resolve()).toBe('monitor');

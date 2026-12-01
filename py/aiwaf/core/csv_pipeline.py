@@ -111,6 +111,17 @@ def fact_value(callback, value):
     return result
 
 
+class _ShadowRateCounter:
+    """Prefixes rate keys in monitor mode so live buckets are never updated."""
+    _aiwaf_shadow_ready = True
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def count(self, key, now, window_seconds):
+        return self._inner.count(f"monitor:{key}", now, window_seconds)
+
+
 class CSVPipeline:
     """Immutable profile plus Rust-owned state. Install instead of the legacy chain.
 
@@ -124,6 +135,8 @@ class CSVPipeline:
         ``rate_counter`` (or ``rate_backend: "redis"``) shares rate counts across workers.
         """
         config = dict(config or {})
+        self.monitor = bool(config.get("monitor"))
+        self._monitor_meta = {}
         self._configure_routes(config)
         self.stores = stores
         self._plans, self._plans_lock = OrderedDict(), threading.Lock()
@@ -140,7 +153,8 @@ class CSVPipeline:
         backend = config.get("honeypot_backend", "csv")
         if backend in {"cache", "redis"}:
             from .honeypot_cache import HoneypotCache, RedisHoneypotCache
-            namespace = config.pop("honeypot_cache_namespace", "aiwaf:native:honeypot:v1")
+            default_hp_ns = "aiwaf:native:monitor:honeypot:v1" if self.monitor else "aiwaf:native:honeypot:v1"
+            namespace = config.pop("honeypot_cache_namespace", default_hp_ns)
             if backend == "redis":
                 if honeypot_cache is not None:
                     raise ValueError("Choose honeypot_backend=cache to supply a cache object")
@@ -220,12 +234,14 @@ class CSVPipeline:
     def _configure_rate_counter(config, rate_counter):
         """The shared rate counter, from ``rate_backend: "redis"`` or a counter object."""
         backend = config.get("rate_backend", "memory")
+        monitor = bool(config.get("monitor"))
         if backend == "redis":
             if rate_counter is not None:
                 raise ValueError("Choose rate_backend=counter to supply a rate_counter object")
             from .rate_counter import RedisRateCounter
+            default_ns = "aiwaf:native:monitor:rate:v1" if monitor else "aiwaf:native:rate:v1"
             rate_counter = RedisRateCounter(config.pop("rate_redis_url", None),
-                                            namespace=config.pop("rate_cache_namespace", "aiwaf:native:rate:v1"))
+                                            namespace=config.pop("rate_cache_namespace", default_ns))
             config["rate_backend"] = "counter"
         elif backend == "counter":
             if rate_counter is None:
@@ -235,6 +251,8 @@ class CSVPipeline:
         if rate_counter is not None and (not callable(getattr(rate_counter, "count", None))
                                          or inspect.iscoroutinefunction(rate_counter.count)):
             raise TypeError("rate_counter requires a synchronous count(key, now, window_seconds) method")
+        if rate_counter is not None and monitor and backend != "redis" and not getattr(rate_counter, "_aiwaf_shadow_ready", False):
+            rate_counter = _ShadowRateCounter(rate_counter)
         return rate_counter
 
     def _configure_schema(self, wire_config, supports):
@@ -286,6 +304,8 @@ class CSVPipeline:
             needed.append("host_store")
         if self.profile.get("rate_backend") == "counter":
             needed.append("rate_counter")
+        if self.profile.get("monitor"):
+            needed.append("monitor")
         missing = [name for name in needed if not (supports and supports(name))]
         if missing:
             raise RuntimeError(f"These native pipeline features need a newer aiwaf-rust: {', '.join(missing)}. "
@@ -388,13 +408,42 @@ class CSVPipeline:
         reviewed = getattr(result[0], "schema_event", None)
         if reviewed:
             SCHEMA_LOGGER.warning("%s", reviewed)
+        if self.monitor:
+            self._monitor_meta[id(result[0])] = (method, path, ip)
+            self._log_monitor_events(result[0], method, path, ip)
         self._apply_effects(result[0])
         return result
 
     def finish(self, context, status, content_length="-"):
         result = self.native.finish(context, int(status), time.time(), str(content_length), True)
+        if self.monitor:
+            method, path, ip = self._monitor_meta.pop(id(context), ("-", "-", "-"))
+            self._log_monitor_events(context, method, path, ip)
         self._apply_effects(context)
         return result
+
+    def diagnostics(self):
+        return {
+            "native": True,
+            "engine": "rust",
+            "monitor": self.monitor,
+            "processed_requests": self.native.processed_requests,
+        }
+
+    @staticmethod
+    def _log_monitor_events(context, method, path, ip):
+        take_events = getattr(context, "take_monitor_events", None)
+        if not callable(take_events):
+            return
+        would_block, would_blocklist = take_events()
+        if would_block is not None or would_blocklist is not None:
+            from . import profiles
+            if would_block is not None:
+                would_status, would_reason, _stage = would_block
+                profiles.would_block(method, path, ip, would_status, would_reason)
+            if would_blocklist is not None:
+                bl_ip, bl_reason = would_blocklist
+                profiles.LOGGER.warning("AIWAF monitor: would add %s to the blocklist (%s)", bl_ip, bl_reason)
 
     def _cached(self, name, load):
         """Keywords and countries change rarely, so they're read at most every store_cache_seconds.
@@ -418,7 +467,7 @@ class CSVPipeline:
 
     def _apply_effects(self, context):
         """Write the engine's blocks and learned keywords to the host's stores."""
-        if self.stores is None:
+        if self.stores is None or self.monitor:
             return
         for kind, values in context.take_effects():
             try:

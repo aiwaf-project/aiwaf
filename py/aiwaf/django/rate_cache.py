@@ -75,6 +75,7 @@ class DjangoRateCounter:
             raise ImproperlyConfigured("rate_cache_alias must name a configured Django cache")
         self.alias = alias
         self.namespace = namespace
+        self._aiwaf_shadow_ready = (namespace != "aiwaf:native:rate:v1")
 
     def count(self, key, now, window_seconds):
         from django.core.cache import caches

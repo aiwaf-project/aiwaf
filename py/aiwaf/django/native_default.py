@@ -38,11 +38,15 @@ def native_plan():
         return None
     from aiwaf.core.native_settings import DJANGO_LOGGER
     from aiwaf.core import profiles
+    from .settings_compat import _MONITOR_AUTO
 
     apply_legacy_settings()
-    if profiles.activate(getattr(settings, profiles.PROFILE_SETTING, None)) == "monitor":
-        return None  # Monitor runs the regular middleware, whose every block can be logged instead.
-    names = {name: getattr(settings, name) for name in dir(settings) if name.startswith("AIWAF_")}
+    profile = profiles.activate(getattr(settings, profiles.PROFILE_SETTING, None))
+    names = {
+        name: getattr(settings, name)
+        for name in dir(settings)
+        if name.startswith("AIWAF_") and (profile != "monitor" or name not in _MONITOR_AUTO)
+    }
     conversion = native_config(names, "django", middleware=middleware)
     from .csv_pipeline import _process_local
 
@@ -199,8 +203,6 @@ class NativeDefault:
 
         apply_legacy_settings()
         profiles.activate(getattr(settings, profiles.PROFILE_SETTING, None))
-        if profiles.monitoring() and (args or "get_response" in kwargs):
-            return MonitoredMiddleware(cls, args[0] if args else kwargs["get_response"])
 
         path = f"{cls.__module__}.{cls.__qualname__}"
         if path in (getattr(settings, "MIDDLEWARE", None) or []):
@@ -223,6 +225,10 @@ class NativeDefault:
                     _FAILED.add(_plan_key([str(entry) for entry in settings.MIDDLEWARE], config))
                     log_native_fallback("Django", error)
                 else:
-                    log_native_default("Django")
+                    log_native_default("Django", monitor=bool(config.get("monitor")))
                     return native
+        if profiles.monitoring() and (args or "get_response" in kwargs):
+            profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "
+                                    "what would be blocked is logged here).")
+            return MonitoredMiddleware(cls, args[0] if args else kwargs["get_response"])
         return super().__new__(cls)

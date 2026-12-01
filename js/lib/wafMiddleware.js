@@ -222,16 +222,9 @@ const recentRequests = limit => Promise.resolve().then(() => requestLogStore.rec
 
 module.exports = function aiwaf(rawOpts = {}) {
   const profiles = require('./profiles');
-  if (profiles.activate(rawOpts.AIWAF_PROFILE ?? rawOpts.profile) === 'monitor') {
-    // Monitor runs the regular middleware, whose every block can be logged instead.
-    if (rawOpts.AIWAF_NATIVE_PIPELINE !== undefined && rawOpts.AIWAF_NATIVE_PIPELINE !== false) {
-      throw new Error('AIWAF_PROFILE=monitor runs the regular middleware: leave AIWAF_NATIVE_PIPELINE unset.');
-    }
-    if (rawOpts.AIWAF_NATIVE_PIPELINE === undefined) {
-      staysRegular('AIWAF_PROFILE is monitor, which logs what it would block instead of blocking.');
-      console.warn('AIWAF monitor: nothing is blocked; what would be blocked is logged.');
-    }
-    rawOpts = { ...rawOpts, AIWAF_NATIVE_PIPELINE: false };
+  const activeProfile = profiles.activate(rawOpts.AIWAF_PROFILE ?? rawOpts.profile);
+  if (activeProfile === 'monitor' && rawOpts.AIWAF_NATIVE_PIPELINE === false) {
+    console.warn('AIWAF monitor: running the regular JS middleware; nothing is blocked; what would be blocked is logged.');
   }
   if (rawOpts.AIWAF_NATIVE_PIPELINE === false) {
     const { AIWAF_NATIVE_PIPELINE: _off, ...regularOpts } = rawOpts;
@@ -239,9 +232,13 @@ module.exports = function aiwaf(rawOpts = {}) {
   } else if (rawOpts.AIWAF_NATIVE_PIPELINE === undefined) {
     const conversion = automaticNative(rawOpts);
     if (conversion) {
-      console.info('AIWAF: using the native pipeline, since every option carries over to it. '
-        + 'Set AIWAF_NATIVE_PIPELINE: false (or the environment variable) to keep the regular middleware.');
+      console.info(activeProfile === 'monitor'
+        ? 'AIWAF: running the native WASM pipeline in monitor mode (shadow state; nothing is blocked).'
+        : 'AIWAF: using the native pipeline, since every option carries over to it. '
+          + 'Set AIWAF_NATIVE_PIPELINE: false (or the environment variable) to keep the regular middleware.');
       rawOpts = { ...rawOpts, AIWAF_NATIVE_PIPELINE: { fromSettings: true, conversion, automatic: rawOpts } };
+    } else if (activeProfile === 'monitor') {
+      console.warn('AIWAF monitor: running the regular JS middleware; nothing is blocked; what would be blocked is logged.');
     }
   }
   if (rawOpts.AIWAF_NATIVE_PIPELINE !== undefined) {
@@ -269,7 +266,7 @@ module.exports = function aiwaf(rawOpts = {}) {
         const regular = aiwaf({ ...automatic, AIWAF_NATIVE_PIPELINE: false });
         // The native methods framework adapters call.
         Object.assign(regular, { inspectBody: () => null, close: () => {}, setModel: () => {},
-          diagnostics: () => ({ native: false, fallback: error.message }) });
+          diagnostics: () => ({ native: false, engine: 'js', monitor: activeProfile === 'monitor', fallback: error.message }) });
         return regular;
       });
     }
@@ -673,6 +670,7 @@ module.exports = function aiwaf(rawOpts = {}) {
   });
   Object.defineProperty(middleware, Symbol.for('aiwaf.middleware'), { value: true });
   middleware.inspectPayload = inspectPayload;
+  middleware.diagnostics = () => ({ native: false, engine: 'js', monitor: opts.AIWAF_PROFILE === 'monitor' });
   return middleware;
 };
 

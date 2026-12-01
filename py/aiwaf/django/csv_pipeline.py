@@ -123,22 +123,23 @@ class NativeAIWAFMiddleware:
         self.get_response = get_response
         from aiwaf.core import profiles
         from aiwaf.core.native_settings import resolve
-        from .settings_compat import apply_legacy_settings
+        from .settings_compat import _MONITOR_AUTO, apply_legacy_settings
 
         apply_legacy_settings()
-        if profiles.activate(getattr(settings, profiles.PROFILE_SETTING, None)) == "monitor":
-            from django.core.exceptions import ImproperlyConfigured
-
-            raise ImproperlyConfigured("AIWAF_PROFILE=monitor runs the regular middleware: list the regular AIWAF "
-                                       "middleware in MIDDLEWARE instead of NativeAIWAFMiddleware.")
+        profile = profiles.activate(getattr(settings, profiles.PROFILE_SETTING, None))
 
         if config is None:
             # AIWAF_SETTINGS, the legacy nested form, maps onto the flat settings read below.
-            apply_legacy_settings()
-            names = {name: getattr(settings, name) for name in dir(settings) if name.startswith("AIWAF_")}
+            names = {
+                name: getattr(settings, name)
+                for name in dir(settings)
+                if name.startswith("AIWAF_") and (profile != "monitor" or name not in _MONITOR_AUTO)
+            }
             config = resolve(getattr(settings, "AIWAF_CSV_PIPELINE", {}) or {}, "django", names,
                              middleware=getattr(settings, "MIDDLEWARE", None))
         config = dict(config)
+        if profile == "monitor" and "monitor" not in config:
+            config["monitor"] = True
         config.setdefault("honeypot_backend", "django_cache")
         alias = config.pop("honeypot_cache_alias", "default")
         # "django" reads and writes the regular middleware's stores instead of native CSV files.
@@ -159,12 +160,24 @@ class NativeAIWAFMiddleware:
             config["honeypot_backend"] = "memory"
         if config.get("rate_backend") == "django_cache" and _process_local(rate_alias):
             config["rate_backend"] = "memory"
-        cache = DjangoHoneypotCache(alias, validate_backend=active) if config["honeypot_backend"] == "django_cache" else None
+        monitor = bool(config.get("monitor"))
+        cache = (
+            DjangoHoneypotCache(
+                alias,
+                validate_backend=active,
+                namespace="aiwaf:native:monitor:honeypot:v1" if monitor else "aiwaf:native:honeypot:v1",
+            )
+            if config["honeypot_backend"] == "django_cache"
+            else None
+        )
         # "django_cache" counts rate limits in a Django cache, as the regular rate limiter does.
         counter = None
         if config.get("rate_backend") == "django_cache":
             from .rate_cache import DjangoRateCounter
-            counter = DjangoRateCounter(rate_alias)
+            counter = DjangoRateCounter(
+                rate_alias,
+                namespace="aiwaf:native:monitor:rate:v1" if monitor else "aiwaf:native:rate:v1",
+            )
             config["rate_backend"] = "counter"
         self.pipeline = CSVPipeline(config, honeypot_cache=cache, rate_counter=counter,
                                     stores=DjangoStores() if store == "django" else None)
@@ -176,6 +189,9 @@ class NativeAIWAFMiddleware:
         model = model if model is not None else getattr(settings, "AIWAF_CSV_PIPELINE_MODEL", None)
         if model is not None:
             self.pipeline.native.set_model(model)
+
+    def diagnostics(self):
+        return self.pipeline.diagnostics()
 
     def __call__(self, request):
         token = _REQUEST.set(request)

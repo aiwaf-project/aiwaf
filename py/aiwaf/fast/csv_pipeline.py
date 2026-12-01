@@ -91,10 +91,6 @@ class NativeAIWAFMiddleware:
         builds its middleware, at its first request, would empty in-memory stores.
         """
         from aiwaf.core import profiles
-
-        if profiles.monitoring():
-            raise RuntimeError("AIWAF_PROFILE=monitor runs the regular middleware: use AIWAF(app) or the regular "
-                               "middleware instead of NativeAIWAFMiddleware.")
         from aiwaf.core.native_settings import resolve
 
         validate_fact_callback(country_lookup)
@@ -104,7 +100,12 @@ class NativeAIWAFMiddleware:
         if from_settings and aiwaf_config is None:
             from aiwaf.core.runtime_config import get_config
             aiwaf_config = get_config()
+        profile = profiles.activate(
+            (aiwaf_config.get(profiles.PROFILE_SETTING) or aiwaf_config.get("profile")) if aiwaf_config is not None else None
+        )
         config = dict(resolve(config, "fastapi", aiwaf_config))
+        if profile == "monitor" and "monitor" not in config:
+            config["monitor"] = True
         # "fastapi" reads and writes the regular middleware's stores instead of native CSV files.
         store = config.pop("store", "csv")
         if store not in ("csv", "fastapi"):
@@ -124,6 +125,9 @@ class NativeAIWAFMiddleware:
         self.cache_io = self.pipeline.profile.get("honeypot_backend") == "cache"
         self.country_lookup = country_lookup
         self.authenticated = authenticated
+
+    def diagnostics(self):
+        return self.pipeline.diagnostics()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":

@@ -46,9 +46,7 @@ class NativeAIWAF:
     def __init__(self, app, config=None, *, model=None, country_lookup=None, authenticated=None, honeypot_cache=None):
         from aiwaf.core import profiles
 
-        if profiles.activate(app.config.get(profiles.PROFILE_SETTING)) == "monitor":
-            raise RuntimeError("AIWAF_PROFILE=monitor runs the regular middleware: use AIWAF(app) or the regular "
-                               "middleware instead of NativeAIWAF.")
+        profile = profiles.activate(app.config.get(profiles.PROFILE_SETTING))
         validate_fact_callback(country_lookup)
         validate_fact_callback(authenticated)
         if app.extensions.get("aiwaf") or app.extensions.get("aiwaf_csv_pipeline"):
@@ -56,6 +54,8 @@ class NativeAIWAF:
         from aiwaf.core.native_settings import resolve
 
         config = dict(resolve(config, "flask", app.config))
+        if profile == "monitor" and "monitor" not in config:
+            config["monitor"] = True
         # "flask" reads and writes the regular middleware's stores instead of native CSV files.
         store = config.pop("store", "csv")
         if store not in ("csv", "flask"):
@@ -100,3 +100,6 @@ class NativeAIWAF:
             if payload != "null":
                 return Response(payload, status=status, mimetype="application/json")
             return response
+
+    def diagnostics(self):
+        return self.pipeline.diagnostics()

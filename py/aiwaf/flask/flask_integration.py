@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Iterable
 
 from .ip_and_keyword_block_middleware import IPAndKeywordBlockMiddleware
@@ -72,13 +73,10 @@ class AIWAF:
         from aiwaf.core.native_settings import (carry_model, log_native_default, log_native_fallback,
                                                 native_access_log, native_by_default, native_config)
 
-        from aiwaf.core import profiles
-
         if use_database is True:
             return None  # A database chosen in code, which the converter can't see.
-        if profiles.monitoring():
-            return None  # Monitor runs the regular middleware, whose every block can be logged instead.
-        names = {name: value for name, value in app.config.items() if name.startswith("AIWAF_")}
+        monitor_auto = getattr(self, "_monitor_auto", ())
+        names = {name: value for name, value in app.config.items() if name.startswith("AIWAF_") and name not in monitor_auto}
         conversion = native_config(names, "flask")
         # The same stages the regular middleware would register.
         stages = [stage for stage in self.AVAILABLE_MIDDLEWARES if stage in set(enabled)]
@@ -128,7 +126,7 @@ class AIWAF:
         if regular_log:
             # Registered after the native pipeline, as the regular chain registers it last.
             self.middleware_instances["logging"] = self.AVAILABLE_MIDDLEWARES["logging"](app)
-        log_native_default("Flask")
+        log_native_default("Flask", monitor=bool(conversion.config.get("monitor")))
         return native
 
     @staticmethod
@@ -169,7 +167,17 @@ class AIWAF:
         from aiwaf.core import profiles
 
         # AIWAF_PROFILE fills in what isn't set explicitly; Flask's rate defaults are 20 and 40.
-        profiles.apply(app.config, app.config.setdefault, rate_max=20, rate_flood=40)
+        monitor_auto = set()
+        had_sql = "AIWAF_SQL_INJECTION_MODE" in app.config or "AIWAF_SQL_INJECTION_MODE" in os.environ
+        had_risk = "AIWAF_INJECTION_RISK_MODE" in app.config or "AIWAF_INJECTION_RISK_MODE" in os.environ
+        profile_name = profiles.apply(app.config, app.config.setdefault, rate_max=20, rate_flood=40)
+        if profile_name == "monitor":
+            if not had_sql and "AIWAF_SQL_INJECTION_MODE" in app.config:
+                monitor_auto.add("AIWAF_SQL_INJECTION_MODE")
+            if not had_risk and "AIWAF_INJECTION_RISK_MODE" in app.config:
+                monitor_auto.add("AIWAF_INJECTION_RISK_MODE")
+        self._monitor_auto = monitor_auto
+        self._profile = profile_name
         if app.config.get('AIWAF_USE_CSV', True) and use_database is not True:
             from aiwaf.core.policy_csv_storage import PolicyCSVStorage
             from .storage import _get_data_dir
@@ -186,10 +194,15 @@ class AIWAF:
 
         self.native = self._native_default(app, enabled, use_database)
         if self.native is not None:
+            for key in monitor_auto:
+                app.config.pop(key, None)
             self._record_inputs(app)
             app.extensions = getattr(app, "extensions", {})
             app.extensions["aiwaf"] = self
             return self
+        if profile_name == "monitor":
+            profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "
+                                    "what would be blocked is logged here).")
 
         # ensure database initialized when requested
         if use_database is True:
@@ -207,6 +220,11 @@ class AIWAF:
         app.extensions = getattr(app, "extensions", {})
         app.extensions["aiwaf"] = self
         return self
+
+    def diagnostics(self):
+        if self.native is not None:
+            return self.native.diagnostics()
+        return {"native": False, "engine": "python", "monitor": getattr(self, "_profile", None) == "monitor"}
 
     @staticmethod
     def _record_inputs(app):

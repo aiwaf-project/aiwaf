@@ -151,14 +151,19 @@ class AIWAF:
             "AIWAF_HEADER_VALIDATION_ENABLED": "header_validation.enabled",
             "AIWAF_SQL_INJECTION_MODE": "ip_keyword_block.sql_injection_mode",
         }
+        self._monitor_auto = set()
         values = profiles.settings_for(name, defaults.get("rate_limiting.max_requests", 20),
                                        defaults.get("rate_limiting.flood_threshold", 40))
         for setting, value in values.items():
             if setting in nested:
                 if self.config.get(nested[setting]) == defaults.get(nested[setting]):
                     self.config.set(nested[setting], value)
+                    if name == "monitor":
+                        self._monitor_auto.add(nested[setting])
             elif self.config.get(setting) is None and setting not in os.environ:
                 self.config.set(setting, value)
+                if name == "monitor":
+                    self._monitor_auto.add(setting)
         if name == "monitor":
             profiles.LOGGER.warning("AIWAF monitor: nothing is blocked; what would be blocked is logged here")
         return name
@@ -216,6 +221,11 @@ class AIWAF:
         self.native = self._native_default(enabled, path_rules)
         if self.native:
             return
+        if self.profile == "monitor":
+            from aiwaf.core import profiles
+            profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "
+                                    "what would be blocked is logged here).")
+        self._diagnostics = {"native": False, "engine": "python", "monitor": self.profile == "monitor"}
 
         # FastAPI executes middleware in reverse registration order.
         # Register in inverse of Django-equivalent chain:
@@ -325,10 +335,26 @@ class AIWAF:
     
     def _native_default(self, enabled, path_rules=None) -> bool:
         """Run the native pipeline instead, when it can run these exact settings."""
-        from aiwaf.core.native_settings import (log_native_default, native_access_log, native_by_default,
-                                                native_config_fastapi)
+        from aiwaf.core.native_settings import (_engine_supports, log_native_default, native_access_log,
+                                                native_by_default, native_config_fastapi)
+
+        monitor_auto = getattr(self, "_monitor_auto", set())
+        saved_auto = {}
+        if self.profile == "monitor" and monitor_auto:
+            defaults = AIWAFConfig(load_from_env=False)
+            for key in monitor_auto:
+                saved_auto[key] = self.config.get(key)
+                if key == "ip_keyword_block.sql_injection_mode":
+                    self.config.set(key, defaults.get(key, "block"))
+                elif isinstance(self.config._config, dict):
+                    self.config._config.pop(key, None)
 
         conversion = native_config_fastapi(self.config)
+        if self.profile == "monitor" and not conversion.config.get("monitor"):
+            conversion.config["monitor"] = True
+            if not _engine_supports("monitor"):
+                conversion.note("AIWAF_PROFILE", "not carried",
+                                "Native monitor mode needs a newer aiwaf-rust: pip install -U aiwaf-rust")
         geo_cfg = self.config.get("geo_block", {}) or {}
         geo = should_enable_geo(
             geo_enabled_flag=bool(geo_cfg.get("enabled", False)),
@@ -381,11 +407,12 @@ class AIWAF:
         if "logging" in stages:
             log_dir = (self.config.get("logging_middleware", {}) or {}).get("log_dir", "aiwaf_logs")
             native_access_log(conversion, "logging_middleware", log_dir)
-        from aiwaf.core import profiles
+        def _restore_monitor_auto():
+            for key, value in saved_auto.items():
+                self.config.set(key, value)
 
-        if profiles.monitoring():
-            return False  # Monitor runs the regular middleware, whose every block can be logged instead.
         if not native_by_default(conversion, choice=self.native_pipeline, framework="FastAPI"):
+            _restore_monitor_auto()
             return False
         from aiwaf.core.native_settings import log_native_fallback
         from aiwaf.fast.csv_pipeline import NativeAIWAFMiddleware
@@ -393,11 +420,13 @@ class AIWAF:
         try:
             # FastAPI builds middleware when the app starts, too late to choose the regular
             # middleware instead, so build one now to see that it can start.
-            NativeAIWAFMiddleware(self.app, config=dict(conversion.config), aiwaf_config=self.config, stores_ready=True, source_app=self.app)
+            probe = NativeAIWAFMiddleware(self.app, config=dict(conversion.config), aiwaf_config=self.config, stores_ready=True, source_app=self.app)
         except Exception as error:
+            _restore_monitor_auto()
             log_native_fallback("FastAPI", error)
             return False
-        log_native_default("FastAPI")
+        log_native_default("FastAPI", monitor=bool(conversion.config.get("monitor")))
+        self._diagnostics = probe.diagnostics()
         if regular_log:
             # Registered first, innermost, where the regular chain puts it. The same logging as
             # the regular middleware's, as plain ASGI, which costs far less.
@@ -408,6 +437,9 @@ class AIWAF:
         self.app.add_middleware(NativeAIWAFMiddleware, config=dict(conversion.config), aiwaf_config=self.config,
                                 stores_ready=True, source_app=self.app)
         return True
+
+    def diagnostics(self) -> Dict[str, Any]:
+        return dict(getattr(self, "_diagnostics", {"native": bool(self.native), "monitor": self.profile == "monitor"}))
 
     def _add_lifecycle_events(self, app: FastAPI):
         """Add startup and shutdown events."""

@@ -34,6 +34,7 @@ function redisRateCounter(client, { namespace = 'aiwaf:native:rate:v1' } = {}) {
     throw new TypeError('namespace must be a nonempty string of at most 100 bytes');
   }
   return {
+    _aiwafShadowReady: namespace !== 'aiwaf:native:rate:v1',
     async count(key, now, windowSeconds) {
       const count = Number(await call(['EVAL', SCRIPT, '1', boundedKey(namespace, key), String(now), String(windowSeconds)]));
       if (!Number.isInteger(count) || count < 1) throw new Error('Invalid Redis rate count');

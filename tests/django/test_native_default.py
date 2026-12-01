@@ -408,30 +408,75 @@ class MonitorProfileTests(SimpleTestCase):
     def test_monitor_lets_through_what_it_would_block_and_says_why(self):
         with TemporaryDirectory() as directory, settings_for(directory, AIWAF_PROFILE="monitor"):
             client = Client(REMOTE_ADDR="198.51.100.161")
-            with self.assertLogs("aiwaf.monitor", "WARNING") as logs:
+            with self.assertLogs("aiwaf.native", "INFO") as native_logs, self.assertLogs("aiwaf.monitor", "WARNING") as logs:
                 names = middleware_types(client)
                 statuses = [client.get("/items").status_code for _ in range(3)]
-                # A probe blocklists the IP for later requests; in monitor it isn't blocklisted.
+                # A probe shadow-blocklists the IP in monitor mode; enforce blocks on /items next,
+                # while monitor logs what it would block without writing to the live blocklist.
                 statuses += [client.get("/.env").status_code, client.get("/items").status_code]
             self.assertEqual(statuses, [200, 200, 200, 404, 200])
-            self.assertNotIn("NativeAIWAFMiddleware", names)
-            self.assertIn("MonitoredMiddleware", names)
+            self.assertIn("NativeAIWAFMiddleware", names)
+            self.assertNotIn("MonitoredMiddleware", names)
+            self.assertIn("running the native pipeline for Django in monitor mode", "\n".join(native_logs.output))
             output = "\n".join(logs.output)
-            self.assertIn("AIWAF monitor: would block GET /items from 198.51.100.161 with 429 (RateLimitMiddleware", output)
-            self.assertIn("AIWAF monitor: would add 198.51.100.161 to the blocklist (Keyword block", output)
+            self.assertIn("AIWAF monitor: would block GET /items from 198.51.100.161 with 429", output)
+            self.assertIn("AIWAF monitor: would add 198.51.100.161 to the blocklist", output)
 
     def test_the_balanced_profile_still_blocks(self):
         with TemporaryDirectory() as directory, settings_for(directory, AIWAF_PROFILE="balanced", AIWAF_NATIVE_PIPELINE=False):
             client = Client(REMOTE_ADDR="198.51.100.162")
             self.assertEqual([client.get("/items").status_code for _ in range(2)], [200, 429])
 
-    def test_an_explicit_native_pipeline_is_refused_in_monitor(self):
-        from django.core.exceptions import ImproperlyConfigured
-
+    def test_explicit_native_pipeline_runs_in_monitor_mode_with_shadow_isolation(self):
         from aiwaf.django.csv_pipeline import NativeAIWAFMiddleware
-        with TemporaryDirectory() as directory, settings_for(directory, AIWAF_PROFILE="monitor"):
-            with self.assertRaisesMessage(ImproperlyConfigured, "AIWAF_PROFILE=monitor runs the regular middleware"):
-                NativeAIWAFMiddleware(item)
+
+        with TemporaryDirectory() as mon_dir, settings_for(mon_dir, AIWAF_PROFILE="monitor"):
+            mw = NativeAIWAFMiddleware(item)
+            self.assertEqual(mw.diagnostics()["native"], True)
+            self.assertEqual(mw.diagnostics()["engine"], "rust")
+            self.assertEqual(mw.diagnostics()["monitor"], True)
+
+        with TemporaryDirectory() as enf_dir, settings_for(enf_dir, AIWAF_PROFILE="balanced", AIWAF_STORAGE_MODE="csv"):
+            enf_client = Client()
+            enf_codes = [
+                enf_client.get("/items", REMOTE_ADDR="198.51.100.163").status_code,
+                enf_client.get("/items?q=UNION%20SELECT%20*%20FROM%20users", REMOTE_ADDR="198.51.100.164").status_code,
+                enf_client.get("/.env", REMOTE_ADDR="198.51.100.166").status_code,
+                enf_client.get("/items", REMOTE_ADDR="198.51.100.166").status_code,
+            ]
+        with TemporaryDirectory() as mon_dir, settings_for(mon_dir, AIWAF_PROFILE="monitor", AIWAF_STORAGE_MODE="csv"):
+            mon_client = Client()
+            with self.assertLogs("aiwaf.monitor", "WARNING") as logs:
+                mon_codes = [
+                    mon_client.get("/items", REMOTE_ADDR="198.51.100.163").status_code,
+                    mon_client.get("/items?q=UNION%20SELECT%20*%20FROM%20users", REMOTE_ADDR="198.51.100.164").status_code,
+                    mon_client.get("/.env", REMOTE_ADDR="198.51.100.166").status_code,
+                    mon_client.get("/items", REMOTE_ADDR="198.51.100.166").status_code,
+                ]
+            output = "\n".join(logs.output)
+            self.assertEqual(enf_codes, [200, 403, 403, 403])
+            self.assertEqual(mon_codes, [200, 200, 404, 200])
+            self.assertIn("AIWAF monitor: would block GET /items from 198.51.100.164 with 403", output)
+            self.assertIn("AIWAF monitor: would block GET /.env from 198.51.100.166 with 403", output)
+            self.assertIn("AIWAF monitor: would block GET /items from 198.51.100.166 with 403", output)
+            for name in ("blocklist.csv", "blacklist.csv"):
+                csv_path = os.path.join(mon_dir, name)
+                if os.path.exists(csv_path):
+                    with open(csv_path, encoding="utf-8") as fh:
+                        self.assertLessEqual(len(fh.read().strip().splitlines()), 1)
+
+    def test_monitor_regular_fallback_still_logs_engine(self):
+        with TemporaryDirectory() as directory, settings_for(
+            directory, AIWAF_PROFILE="monitor", AIWAF_NATIVE_PIPELINE=False
+        ):
+            client = Client(REMOTE_ADDR="198.51.100.165")
+            with self.assertLogs("aiwaf.monitor", "WARNING") as logs:
+                names = middleware_types(client)
+                status = client.get("/.env").status_code
+            self.assertEqual(status, 404)
+            self.assertNotIn("NativeAIWAFMiddleware", names)
+            self.assertIn("MonitoredMiddleware", names)
+            self.assertIn("running the regular Python middleware", "\n".join(logs.output))
 
     def test_process_view_blocks_are_logged_and_let_through(self):
         from django.core.exceptions import PermissionDenied

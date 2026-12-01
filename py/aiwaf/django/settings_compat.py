@@ -5,6 +5,7 @@ from aiwaf.core.middleware_plan import should_enable_uuid_tamper
 from aiwaf.core.route_capabilities import detect_uuid_routes_in_django_resolver
 
 _APPLIED = False
+_MONITOR_AUTO = set()
 
 
 def apply_legacy_settings() -> None:
@@ -12,6 +13,7 @@ def apply_legacy_settings() -> None:
     if _APPLIED:
         return
     _APPLIED = True
+    _MONITOR_AUTO.clear()
 
     def set_if_missing(name, value):
         if not hasattr(settings, name):
@@ -22,8 +24,17 @@ def apply_legacy_settings() -> None:
     # AIWAF_PROFILE fills in what isn't set explicitly; Django's rate defaults are 20 and 40.
     from aiwaf.core import profiles
 
-    profiles.apply({name: getattr(settings, name) for name in dir(settings) if name == profiles.PROFILE_SETTING},
-                   set_if_missing, rate_max=20, rate_flood=40)
+    had_sql = hasattr(settings, "AIWAF_SQL_INJECTION_MODE")
+    had_risk = hasattr(settings, "AIWAF_INJECTION_RISK_MODE")
+    applied_profile = profiles.apply(
+        {name: getattr(settings, name) for name in dir(settings) if name == profiles.PROFILE_SETTING},
+        set_if_missing, rate_max=20, rate_flood=40,
+    )
+    if applied_profile == "monitor":
+        if not had_sql and hasattr(settings, "AIWAF_SQL_INJECTION_MODE"):
+            _MONITOR_AUTO.add("AIWAF_SQL_INJECTION_MODE")
+        if not had_risk and hasattr(settings, "AIWAF_INJECTION_RISK_MODE"):
+            _MONITOR_AUTO.add("AIWAF_INJECTION_RISK_MODE")
 
     legacy = getattr(settings, "AIWAF_SETTINGS", None)
     if not isinstance(legacy, dict):

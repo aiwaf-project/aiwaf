@@ -414,21 +414,37 @@ module.exports = async function createNativeMiddleware(options = {}) {
     }
   }
   // With stores, blocks and learned keywords live in the stores instead of dataDir.
+  if (profile.monitor) {
+    const probe = await createRequestPipeline({});
+    const supported = typeof probe.native.supports === 'function' && probe.native.supports('monitor');
+    probe.native.free();
+    if (!supported) throw new Error('monitor needs a newer aiwaf-wasm. Run: npm install aiwaf-wasm@latest');
+    if (rateCounter && !rateCounter._aiwafShadowReady) {
+      const innerCounter = rateCounter;
+      rateCounter = { count: (key, now, window) => innerCounter.count(`monitor:${key}`, now, window) };
+    }
+  }
   const persist = !stores && options.persistBlocks !== false;
   if (stores) profile.policy_store = 'host';
   const opened = [];
   let log, blocks, keywords, engine;
   try {
     if (persist) {
-      blocks = writer(blockPath, BLOCK_HEADER, true); opened.push(blocks);
-      keywords = writer(keywordPath, KEYWORD_HEADER, true); opened.push(keywords);
-      const blocklist = { ...(profile.blocklist || {}) };
-      for (const row of readRows(blockPath, ['ip','expires_at','reason'])) {
-        if (!row.ip || !row.expires_at || !Number.isFinite(Number(row.expires_at))) throw new Error('Invalid persisted block row');
-        blocklist[row.ip] = Number(row.expires_at);
+      if (!profile.monitor) {
+        blocks = writer(blockPath, BLOCK_HEADER, true); opened.push(blocks);
+        keywords = writer(keywordPath, KEYWORD_HEADER, true); opened.push(keywords);
       }
-      profile.blocklist = blocklist;
-      profile.dynamic_keywords = [...new Set([...(profile.dynamic_keywords || []), ...readRows(keywordPath, ['keyword']).map(r => r.keyword)])];
+      if (!profile.monitor || fs.existsSync(blockPath)) {
+        const blocklist = { ...(profile.blocklist || {}) };
+        for (const row of readRows(blockPath, ['ip','expires_at','reason'])) {
+          if (!row.ip || !row.expires_at || !Number.isFinite(Number(row.expires_at))) throw new Error('Invalid persisted block row');
+          blocklist[row.ip] = Number(row.expires_at);
+        }
+        profile.blocklist = blocklist;
+      }
+      if (!profile.monitor || fs.existsSync(keywordPath)) {
+        profile.dynamic_keywords = [...new Set([...(profile.dynamic_keywords || []), ...readRows(keywordPath, ['keyword']).map(r => r.keyword)])];
+      }
     }
     let model = options.model;
     if (options.modelFile != null) model = await readModelFile(options.modelFile);
@@ -457,7 +473,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
     if (!result || !result.schema) return result;
     try { logger.warn?.(result.schema); } catch (_) { /* Logging must not decide the outcome. */ }
     const { schema, ...rest } = result;
-    return rest.rule ? rest : null;
+    return (rest.rule || rest.would_block) ? rest : null;
   };
   const monitored = finding => {
     if (finding?.mode !== 'monitor') return finding;
@@ -500,7 +516,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // Blocklist and exemption answers, per IP and per IP and path, for storeCacheSeconds. A block
   // or exemption made elsewhere can take that long to apply; this worker's own blocks apply at once.
   const blockedIps = recentAnswers(storeCacheSeconds);
+  const monitorBlockedIps = profile.monitor ? new Map() : null;
   const exempted = recentAnswers(storeCacheSeconds);
+  const recordMonitor = (wb, req) => {
+    if (!wb) return;
+    require('./profiles').wouldBlock(String(req?.method || '-'), String(req?.path || req?.url || '-').split('?')[0],
+      clientIp(req), wb.status, wb.reason);
+    if (wb.blocklist) {
+      monitorBlockedIps?.set(wb.blocklist, true);
+      console.warn(`AIWAF monitor: would add ${wb.blocklist} to the blocklist (${wb.reason})`);
+    }
+  };
   const stageOn = (route, name) => route.plan.shouldApply(name) && (!profile.enabled || profile.enabled.includes(name));
   // The host stores' facts for one request. A store read that fails is reported and treated
   // as not blocked, not exempt and nothing learned, so storage outages don't block traffic.
@@ -524,7 +550,9 @@ module.exports = async function createNativeMiddleware(options = {}) {
     const exempt = await read(() => exempted.get(`${ip}\u0000${rawPath}`, () => stores.isExempted(ip, rawPath)), false);
     if (exempt) return { exempt: true };
     const [blocked, keywords, countries] = await Promise.all([
-      active.includes('ip_keyword_block') || active.includes('ai_anomaly') ? read(() => blockedIps.get(ip, () => stores.isBlocked(ip)), false) : false,
+      active.includes('ip_keyword_block') || active.includes('ai_anomaly')
+        ? (monitorBlockedIps?.get(ip) || read(() => blockedIps.get(ip, () => stores.isBlocked(ip)), false))
+        : false,
       active.includes('ip_keyword_block') ? read(activeKeywords, []) : [],
       active.includes('geo_block') ? read(() => cached('countries', () => stores.blockedCountries()), []) : []
     ]);
@@ -609,6 +637,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
             report(error);
             // As the regular rate limiter does: closed answers 503, open lets the request through.
             if (rateFailureMode === 'closed') {
+              if (profile.monitor) {
+                recordMonitor({ status: 503, reason: 'temporarily_unavailable', stage: 'rate_limit' }, req);
+                return next();
+              }
               markBlocked(res, 'rate_cache_unavailable');
               return res.status(503).json({ error: 'temporarily_unavailable' });
             }
@@ -631,8 +663,12 @@ module.exports = async function createNativeMiddleware(options = {}) {
           && (!profile.enabled || profile.enabled.includes('ip_keyword_block'))) {
         const riskFinding = observeRisks(req);
         if (riskFinding) {
-          markBlocked(res, riskFinding.rule);
-          return res.status(riskFinding.status).json({ error: riskFinding.rule });
+          if (profile.monitor) {
+            recordMonitor({ status: riskFinding.status, reason: riskFinding.rule, stage: 'ip_keyword_block' }, req);
+          } else {
+            markBlocked(res, riskFinding.rule);
+            return res.status(riskFinding.status).json({ error: riskFinding.rule });
+          }
         }
       }
       const rawPath = String(req.path || req.url || '/').split('?')[0];
@@ -653,6 +689,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
       })));
     } catch (error) { return next(error); }
     if (decision.monitor) monitored({ rule: decision.monitor, mode: 'monitor' });
+    if (decision.would_block) recordMonitor(decision.would_block, req);
     if (decision.schema) reviewed(decision);
     pending.add(decision.context);
     req[contextKey] = decision.context;
@@ -662,13 +699,14 @@ module.exports = async function createNativeMiddleware(options = {}) {
       done = true; pending.delete(decision.context);
       try {
         const effects = JSON.parse(native.finish(decision.context, aborted ? 499 : res.statusCode || 200, performance.now() - start, Date.now() / 1000));
+        if (effects.would_block) recordMonitor(effects.would_block, req);
         if (blocks && effects.block_csv) blocks.append(effects.block_csv);
         if (keywords && effects.keyword_csv) keywords.append(effects.keyword_csv);
         if (log && effects.log_csv) {
           // A request log that can't be written (a full disk, say) is reported once, not per request.
           try { log.append(effects.log_csv); } catch (error) { if (!logFailed) { logFailed = true; report(error); } }
         }
-        if (stores) writeEffects(effects, req);
+        if (stores && !profile.monitor) writeEffects(effects, req);
       } catch (error) { report(error); }
     };
     res.on('finish', () => finalize(false));
@@ -681,6 +719,15 @@ module.exports = async function createNativeMiddleware(options = {}) {
       const ip = clientIp(req);
       return regularAnomaly.check(req, ip).then(reason => {
         if (!reason) return next();
+        if (profile.monitor) {
+          recordMonitor({
+            status: 403,
+            reason: 'blocked',
+            stage: 'ai_anomaly',
+            blocklist: profile.ip_blocking !== false ? ip : undefined
+          }, req);
+          return next();
+        }
         if (stores) {
           blockedIps.set(ip, true);
           Promise.resolve().then(() => stores.block(ip, reason, undefined, req)).catch(report);
@@ -716,15 +763,23 @@ module.exports = async function createNativeMiddleware(options = {}) {
   middleware.inspectPayload = req => {
     if (profile.enabled && !profile.enabled.includes('ip_keyword_block')) return null;
     if (!routePlan(req).plan.shouldApply('ip_keyword_block')) return null;
-    const riskFinding = observeRisks ? observeRisks(req) : null;
-    if (riskFinding) return riskFinding;
-    return payload(req);
+    const finding = (observeRisks ? observeRisks(req) : null) || payload(req);
+    if (finding && profile.monitor) {
+      recordMonitor({ status: finding.status, reason: finding.rule, stage: 'ip_keyword_block' }, req);
+      return null;
+    }
+    return finding;
   };
   middleware.diagnostics = () => JSON.parse(native.diagnostics());
   middleware.inspectBody = (req, body) => {
     const captured = safeBody({body,headers:{}},maxBytes);
-    return monitored(reviewed(JSON.parse(native.inspect_body(req[contextKey], JSON.stringify(captured.body), captured.exhausted,
-      !!synchronous(options.authenticated,req,false), Date.now()/1000))));
+    const parsed = reviewed(JSON.parse(native.inspect_body(req[contextKey], JSON.stringify(captured.body), captured.exhausted,
+      !!synchronous(options.authenticated,req,false), Date.now()/1000)));
+    if (parsed?.would_block) {
+      recordMonitor(parsed.would_block, req);
+      return null;
+    }
+    return monitored(parsed);
   };
   middleware.setModel = setModel;
   Object.defineProperty(middleware, Symbol.for('aiwaf.middleware'), { value: true });
