@@ -1,11 +1,19 @@
 # Changelog
 
-## Python 1.3.5 / aiwaf-rust 0.2.19 / Node.js 1.3.5 / WASM 0.2.15 / Java 1.4.0 — prepared release
+## Python 1.3.6 / aiwaf-rust 0.2.20 / Node.js 1.3.6 / WASM 0.2.16 / Java 1.4.0 — prepared release
 
-- **Release note:** aiwaf-rust 0.2.18 and aiwaf-wasm 0.2.14 are published. Publish aiwaf-rust
-  0.2.19 (`rust-v0.2.19`) before tagging `python-v1.3.5`: Python 1.3.5 requires
-  `aiwaf-rust>=0.2.19`, the first engine that reads the renamed list files. npm 1.3.5 requires
-  `aiwaf-wasm ^0.2.15`, so `js-v1.3.5` can follow `wasm-v0.2.15`.
+- **Release note:** publish aiwaf-rust 0.2.20 (`rust-v0.2.20`) before tagging `python-v1.3.6`:
+  Python 1.3.6 requires `aiwaf-rust>=0.2.20`, whose native pipeline runs in monitor mode. Publish
+  aiwaf-wasm 0.2.16 (`wasm-v0.2.16`) before npm 1.3.6, then run `npm install
+  aiwaf-wasm@^0.2.16` in `js/` and commit the updated `package.json` and lockfile before tagging
+  `js-v1.3.6`. Until 0.2.16 is on npm, the lockfile can't require it: `npm ci` in the WASM
+  publish workflow would fail. Java 1.4.0 isn't on Maven Central yet.
+- **Monitor mode runs the native pipeline:** with `AIWAF_PROFILE=monitor`, Django, Flask, FastAPI
+  and Node.js fell back to the regular middleware. The Rust and WASM pipelines now run in monitor
+  mode, logging what they would block (`would_block`) without blocking. Their rate and honeypot
+  state live under separate monitor namespaces, so a monitored run never touches the live
+  buckets, and Node.js caps how many would-be blocks it keeps. A setting the monitor profile
+  filled in is not treated as one you chose.
 - **WebSocket handshakes are checked, in every runtime:** the guards only checked messages, so
   a page on another site could open a socket to the app, and one client could hold open as many
   connections as it liked, unless the app or its proxy stopped them. Each guard now also checks
@@ -33,6 +41,28 @@
   wrapped handler took partial messages. The wrapper now asks Spring for whole messages, and puts
   together any parts that still arrive, up to `requestBodyInspectionBytes`, as `AiwafEndpoint`
   does.
+- **Express middleware mounted with `app.use(path, fn)` counts for its routes:** Node.js `init`
+  now applies a mounted middleware's reads to every route under its mount path, and marks those
+  routes incomplete when it can't read the middleware.
+- **Django's legacy `AIWAF_SETTINGS["PATH_RULES"]` is honored** when `AIWAF_PATH_RULES` isn't set.
+- **Node.js `init` loads apps more safely:** `listen()` stays recorded, not bound, until `init`
+  finishes, so an app that starts listening after its startup awaits doesn't take a port. An
+  exported function runs as an app factory only when it's anonymous, the default export, or
+  named like one (`create…`, `build…`, `make…`), so an exported `main()` or `migrate()` isn't
+  run.
+- **Jakarta WebSocket sessions closed for a finding no longer end with 1006:** `AiwafEndpoint`
+  waits for the session's sends in flight before closing, so the client gets the 1008 close
+  frame.
+- **Smaller fixes:** the isolation forest's Euler constant has its full precision in Rust and
+  Node.js (scores change by about 1e-12, no retraining needed), and path manifests are written
+  with the process umask applied.
+
+## Python 1.3.5 / aiwaf-rust 0.2.19 / Node.js 1.3.5 / WASM 0.2.15 — published
+
+- **Release note:** aiwaf-rust 0.2.18 and aiwaf-wasm 0.2.14 are published. Publish aiwaf-rust
+  0.2.19 (`rust-v0.2.19`) before tagging `python-v1.3.5`: Python 1.3.5 requires
+  `aiwaf-rust>=0.2.19`, the first engine that reads the renamed list files. npm 1.3.5 requires
+  `aiwaf-wasm ^0.2.15`, so `js-v1.3.5` can follow `wasm-v0.2.15`.
 - **Hapi's `request.payload` is read as the body:** Node.js `init` skipped it, so a Hapi handler
   that read `request.payload.sku` listed nothing, and one that handed the whole payload on was
   marked complete. Named payload reads are now inputs at the body location, and a payload used

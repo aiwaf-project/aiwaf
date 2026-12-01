@@ -391,10 +391,14 @@ class AiwafEndpointTest {
             SEEN.clear();
             Client client = new Client();
             WebSocket socket = connect(path, client);
+            // Each reply is awaited: the endpoints answer with async sends, and Tomcat refuses one
+            // that starts while another is still being written, closing the connection abnormally.
             socket.sendText("one", true).get(10, TimeUnit.SECONDS);
+            waitFor(() -> client.replies.size() == 1);
             // A message in parts counts once.
             socket.sendText("tw", false).get(10, TimeUnit.SECONDS);
             socket.sendText("o", true).get(10, TimeUnit.SECONDS);
+            waitFor(() -> client.replies.size() == 2);
             socket.sendText("three", true).get(10, TimeUnit.SECONDS);
             assertEquals(1008, client.closed.get(10, TimeUnit.SECONDS));
             assertEquals(path.equals("/rate") ? List.of("one", "two") : List.of("final:one", "final:two"), SEEN);
