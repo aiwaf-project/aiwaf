@@ -69,4 +69,32 @@ class WebSocketHandshakeCoreTest {
         assertEquals(List.of("https://a.example.com", "https://*.example.org"), env.websocketAllowedOrigins);
         assertEquals(3, env.websocketMaxConnectionsPerIp);
     }
+
+    @Test
+    void messagesAreCountedOverASlidingWindow() {
+        long[] now = {0};
+        WebSocketHandshakeCore.MessageRate rate = new WebSocketHandshakeCore.MessageRate(2, 10, () -> now[0]);
+        assertTrue(rate.allow());
+        assertTrue(rate.allow());
+        assertFalse(rate.allow());
+        now[0] = 10_000_000_000L;
+        assertTrue(rate.allow());
+        assertTrue(rate.allow());
+        assertFalse(rate.allow());
+        AiwafConfig config = new AiwafConfig();
+        assertEquals(null, WebSocketHandshakeCore.messageRate(config));
+        config.websocketMaxMessages = 5;
+        assertTrue(WebSocketHandshakeCore.messageRate(config) != null);
+        config.websocketMessageWindowSeconds = 0;
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> WebSocketHandshakeCore.messageRate(config));
+        AiwafConfig env = AiwafConfigCompatCore.fromStructuredAndEnv(Map.of(), Map.of(
+                "AIWAF_WEBSOCKET_MAX_MESSAGES", "30", "AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS", "2.5"));
+        assertEquals(30, env.websocketMaxMessages);
+        assertEquals(2.5, env.websocketMessageWindowSeconds);
+        WebSocketHandshakeCore.Connections connections = new WebSocketHandshakeCore.Connections();
+        assertFalse(connections.atLimit("a", 1));
+        connections.acquire("a", 1);
+        assertTrue(connections.atLimit("a", 1));
+        assertFalse(connections.atLimit("a", 0));
+    }
 }

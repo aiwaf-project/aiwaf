@@ -79,6 +79,8 @@ public class AiwafEndpoint extends Endpoint {
     /** The address each counted session holds; sessions refused at open, which the app never saw. */
     private final Map<Session, String> counted = new ConcurrentHashMap<>();
     private final java.util.Set<Session> refused = ConcurrentHashMap.newKeySet();
+    /** Each session's message count, when websocketMaxMessages sets a limit. */
+    private final Map<Session, com.aiwaf.core.WebSocketHandshakeCore.MessageRate> rates = new ConcurrentHashMap<>();
     static final String IP_PROPERTY = "aiwaf.handshake.ip";
     static final String AUTHORIZED_PROPERTY = "aiwaf.handshake.authorized";
     private static final java.util.concurrent.atomic.AtomicBoolean WARNED_NO_ADDRESS = new java.util.concurrent.atomic.AtomicBoolean();
@@ -203,6 +205,7 @@ public class AiwafEndpoint extends Endpoint {
     public void onClose(Session session, CloseReason closeReason) {
         sending.remove(session);
         partialBuffers.remove(session);
+        rates.remove(session);
         String ip = counted.remove(session);
         if (ip != null) connections.release(ip);
         // A session refused as it opened was never the wrapped endpoint's.
@@ -242,6 +245,16 @@ public class AiwafEndpoint extends Endpoint {
         }
     }
 
+    /** True when the session may send another message; otherwise (unless monitored) it's closed. */
+    boolean withinRate(Session session) {
+        com.aiwaf.core.WebSocketHandshakeCore.MessageRate rate =
+                rates.computeIfAbsent(session, key -> com.aiwaf.core.WebSocketHandshakeCore.messageRate(config));
+        if (rate == null || rate.allow()) return true;
+        if (!com.aiwaf.core.WebSocketHandshakeCore.refuse(config, sessionPath(session), "websocket_message_rate")) return true;
+        closeWithRule(session, "websocket_message_rate");
+        return false;
+    }
+
     /** True to let the message through; otherwise the session is closed. */
     boolean allowed(Session session, Object message) {
         Object payload = message instanceof ByteBuffer ? toBytes(message) : message;
@@ -257,6 +270,13 @@ public class AiwafEndpoint extends Endpoint {
             PartialBuffer buffer = new PartialBuffer();
             partialBuffers.computeIfAbsent(session, key -> new CopyOnWriteArrayList<>()).add(buffer);
             return (MessageHandler.Partial<Object>) (part, last) -> {
+                // A message counts once, as its last part arrives.
+                if (last && !withinRate(session)) {
+                    synchronized (buffer) {
+                        buffer.reset();
+                    }
+                    return;
+                }
                 String mode = config.sqlInjectionMode == null ? "block" : config.sqlInjectionMode;
                 if ("off".equals(mode)) {
                     partial.onMessage(part, last);
@@ -325,7 +345,7 @@ public class AiwafEndpoint extends Endpoint {
         }
         MessageHandler.Whole whole = (MessageHandler.Whole) handler;
         return (MessageHandler.Whole<Object>) message -> {
-            if (allowed(session, message)) whole.onMessage(message);
+            if (withinRate(session) && allowed(session, message)) whole.onMessage(message);
         };
     }
 

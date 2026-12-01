@@ -356,3 +356,87 @@ describe('handshake checks', () => {
     expect(three.close).not.toHaveBeenCalled();
   });
 });
+
+describe('message rate', () => {
+  const http = require('http');
+  const WebSocket = require('ws');
+  const { Server } = require('socket.io');
+  const ioClient = require('socket.io-client');
+  const { messageRate } = require('../lib/webSocketGuard');
+  const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+
+  test('counts each connection in a sliding window', () => {
+    let now = 0;
+    const allow = messageRate({ maxMessages: 2, messageWindowSeconds: 10 }, () => now).counter();
+    expect([allow(), allow(), allow()]).toEqual([true, true, false]);
+    now = 10;
+    expect([allow(), allow(), allow()]).toEqual([true, true, false]);
+    expect(messageRate().active).toBe(false);
+    expect(() => messageRate({ maxMessages: 1, messageWindowSeconds: 0 })).toThrow('MESSAGE_WINDOW');
+    expect(() => messageRate({ maxMessages: -1 })).toThrow('MAX_MESSAGES');
+    process.env.AIWAF_WEBSOCKET_MAX_MESSAGES = '30';
+    process.env.AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS = '5';
+    try {
+      expect(messageRate()).toMatchObject({ active: true, limit: 30, window: 5 });
+    } finally {
+      delete process.env.AIWAF_WEBSOCKET_MAX_MESSAGES;
+      delete process.env.AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS;
+    }
+  });
+
+  test('ws: a client sending too fast is closed with 1008, even with message checks off', async () => {
+    for (const mode of ['block', 'off']) {
+      const server = http.createServer();
+      const wss = new WebSocket.Server({ server });
+      const warn = jest.fn();
+      await guardWebSocketServer(wss, { AIWAF_SQL_INJECTION_MODE: mode, maxMessages: 2, messageWindowSeconds: 60, logger: { warn } });
+      const seen = [];
+      wss.on('connection', socket => socket.on('message', data => seen.push(String(data))));
+      const port = await listen(server);
+      try {
+        const client = new WebSocket(`ws://127.0.0.1:${port}/chat`);
+        await new Promise(resolve => client.on('open', resolve));
+        const closed = new Promise(resolve => client.on('close', code => resolve(code)));
+        for (const text of ['one', 'two', 'three']) client.send(text);
+        expect(await closed).toBe(1008);
+        expect(seen).toEqual(['one', 'two']);
+        expect(warn).toHaveBeenCalledWith({ event: 'aiwaf.websocket', mode, path: '/chat', rule: 'websocket_message_rate' });
+      } finally {
+        wss.close();
+        server.close();
+      }
+    }
+  });
+
+  test('socket.io: a client sending too fast is disconnected; monitor logs and passes', async () => {
+    for (const mode of ['block', 'monitor']) {
+      const server = http.createServer();
+      const io = new Server(server);
+      const warn = jest.fn();
+      await guardSocketIo(io, { AIWAF_SQL_INJECTION_MODE: mode, maxMessages: 2, messageWindowSeconds: 60, logger: { warn } });
+      const seen = [];
+      io.on('connection', socket => socket.on('chat', (data, ack) => { seen.push(data); if (ack) ack('ok'); }));
+      const port = await listen(server);
+      const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'], reconnection: false });
+      try {
+        await new Promise(resolve => client.on('connect', resolve));
+        expect(await client.emitWithAck('chat', 1)).toBe('ok');
+        expect(await client.emitWithAck('chat', 2)).toBe('ok');
+        if (mode === 'block') {
+          const gone = new Promise(resolve => client.on('disconnect', reason => resolve(reason)));
+          client.emit('chat', 3);
+          expect(await gone).toBe('io server disconnect');
+          expect(seen).toEqual([1, 2]);
+        } else {
+          expect(await client.emitWithAck('chat', 3)).toBe('ok');
+          expect(seen).toEqual([1, 2, 3]);
+        }
+        expect(warn.mock.calls.map(([event]) => event.rule)).toEqual(['websocket_message_rate']);
+      } finally {
+        client.close();
+        io.close();
+        server.close();
+      }
+    }
+  });
+});

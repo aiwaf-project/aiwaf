@@ -245,6 +245,8 @@ public final class AiwafConfigFileCore {
                 "strict_inputs_exempt", config.strictInputsExempt,
                 "websocket_allowed_origins", config.websocketAllowedOrigins,
                 "websocket_max_connections_per_ip", config.websocketMaxConnectionsPerIp,
+                "websocket_max_messages", config.websocketMaxMessages,
+                "websocket_message_window_seconds", config.websocketMessageWindowSeconds,
                 "allow_compressed_request_bodies", config.allowCompressedRequestBodies,
                 "max_parameter_count", config.maxParameterCount,
                 "max_parameter_bytes", config.maxParameterBytes,

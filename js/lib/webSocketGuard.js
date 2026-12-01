@@ -3,10 +3,9 @@
 // WebSocket messages, checked like request bodies. HTTP checks never see what a WebSocket
 // carries after its handshake, so this checks each message a client sends with the payload
 // check in aiwaf-wasm: SQL injection, remote code execution and their disguises, and JSON
-// messages by their values. These guards do not validate the WebSocket handshake (Origin,
-// auth, or connection limits) — enforce those in an upgrade/connect hook (e.g. server 'upgrade'
-// before wss.handleUpgrade, or io.use / allowRequest for Socket.IO). AIWAF_PAYLOAD_MAX_BYTES
-// caps per-message inspection size (closing with 1009), not message rate limits. A message with
+// messages by their values. The handshake is checked too (see handshakeGate), and each
+// connection's message rate (see messageRate). AIWAF_PAYLOAD_MAX_BYTES caps per-message
+// inspection size (closing with 1009). A message with
 // a finding closes the socket with 1008 (or 1009 when too large) and never reaches handlers.
 // When AIWAF_SQL_INJECTION_MODE is unset, it inherits AIWAF_PROFILE (monitor logs without
 // closing). Log events carry the rule and path only, never message content.
@@ -64,6 +63,35 @@ function handshakeGate(options = {}) {
       const held = (open.get(ip) || 0) - 1;
       if (held > 0) open.set(ip, held);
       else open.delete(ip);
+    }
+  };
+}
+
+/**
+ * How many messages one connection may send in any window of seconds: maxMessages (or
+ * AIWAF_WEBSOCKET_MAX_MESSAGES) in messageWindowSeconds (or AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS,
+ * default 10). Off until set. counter() gives one connection's count: call it for each message,
+ * false once the client is past the limit.
+ */
+function messageRate(options = {}, clock = () => performance.now() / 1000) {
+  const limit = Number(options.maxMessages ?? process.env.AIWAF_WEBSOCKET_MAX_MESSAGES ?? 0) || 0;
+  if (!Number.isInteger(limit) || limit < 0) throw new Error('AIWAF_WEBSOCKET_MAX_MESSAGES must be 0 (no limit) or more');
+  const rawWindow = options.messageWindowSeconds ?? process.env.AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS;
+  const window = rawWindow === undefined || String(rawWindow).trim() === '' ? 10 : Number(rawWindow);
+  if (!(window > 0)) throw new Error('AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS must be more than 0');
+  return {
+    active: limit > 0,
+    limit,
+    window,
+    counter() {
+      const sent = [];
+      return () => {
+        const now = clock();
+        while (sent.length && now - sent[0] >= window) sent.shift();
+        if (sent.length >= limit) return false;
+        sent.push(now);
+        return true;
+      };
     }
   };
 }
@@ -149,16 +177,26 @@ async function guardWebSocketServer(wss, options = {}) {
       return undefined;
     });
   }
-  if (config.pinned && config.mode === 'off') return wss;
+  const rate = messageRate(options);
+  if (config.pinned && config.mode === 'off' && !rate.active) return wss;
   await wasmChecks.load();
   wss.on('connection', (socket, req) => {
     const path = String(req?.url || '').split('?')[0];
+    const allow = rate.active ? rate.counter() : null;
     let closed = false;
     const emit = socket.emit;
     socket.emit = function emitChecked(event, ...args) {
       if (event === 'message') {
         if (closed) return false;
         const mode = config.pinned ? config.mode : settings(options).mode;
+        if (allow && !allow()) {
+          report(config.logger, mode, path, { rule: 'websocket_message_rate' });
+          if (mode !== 'monitor') {
+            closed = true;
+            socket.close(1008, 'aiwaf');
+            return false;
+          }
+        }
         if (mode !== 'off') {
           const finding = inspectMessage(args[0], options);
           if (finding) {
@@ -201,12 +239,22 @@ async function guardSocketIo(io, options = {}) {
       return undefined;
     });
   }
-  if (config.pinned && config.mode === 'off') return io;
+  const rate = messageRate(options);
+  if (config.pinned && config.mode === 'off' && !rate.active) return io;
   await wasmChecks.load();
   io.on('connection', socket => {
     const path = String(socket.handshake?.url || '').split('?')[0];
+    const allow = rate.active ? rate.counter() : null;
     socket.use(([event, ...args], next) => {
       const mode = config.pinned ? config.mode : settings(options).mode;
+      if (allow && !allow()) {
+        report(config.logger, mode, path, { rule: 'websocket_message_rate' });
+        if (mode !== 'monitor') {
+          next(new Error('websocket_message_rate'));
+          socket.disconnect(true);
+          return undefined;
+        }
+      }
       if (mode === 'off') return next();
       // The event name and its arguments, except an acknowledgement callback.
       const finding = inspectMessage([event, ...args.filter(item => typeof item !== 'function')], options);
@@ -220,4 +268,4 @@ async function guardSocketIo(io, options = {}) {
   return io;
 }
 
-module.exports = { guardSocketIo, guardWebSocketServer, handshakeGate, inspectMessage, originAllowed };
+module.exports = { guardSocketIo, guardWebSocketServer, handshakeGate, inspectMessage, messageRate, originAllowed };

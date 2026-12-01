@@ -18,6 +18,16 @@
   `AiwafEndpoint.Handshake` configurator. Java reads `websocketAllowedOrigins` and
   `websocketMaxConnectionsPerIp` from the environment, `security` config, and Spring's
   `aiwaf.websocket.*` properties.
+- **WebSocket message rate limits:** the size cap (`AIWAF_PAYLOAD_MAX_BYTES`) was the only
+  bound on what a connection could send, so a client could send small messages as fast as it
+  liked. `AIWAF_WEBSOCKET_MAX_MESSAGES` per `AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS` (default 10)
+  now limits each connection, over a sliding window, in every guard. A client past it is closed
+  with 1008 (`websocket_message_rate`). It's off until set and is its own setting, so turning
+  message checks off doesn't turn it off.
+- **Spring can refuse a handshake with 403:** `AiwafWebSocketHandler` closed a refused session
+  with 1008 after the upgrade. `guarded.handshakeInterceptor(...)` refuses before the upgrade
+  instead, for an origin not allowed, an `authorize` hook on the HTTP request, and an address at
+  the connection limit.
 - **Spring WebSocket messages sent in parts are checked whole:** `AiwafWebSocketHandler`
   checked each partial callback on its own, so an attack split across frames passed when the
   wrapped handler took partial messages. The wrapper now asks Spring for whole messages, and puts

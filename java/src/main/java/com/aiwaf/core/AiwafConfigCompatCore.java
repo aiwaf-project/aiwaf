@@ -169,6 +169,8 @@ public final class AiwafConfigCompatCore {
             cfg.websocketAllowedOrigins = new ArrayList<>(list(security.get("websocket_allowed_origins")).stream().map(String::valueOf).toList());
         }
         cfg.websocketMaxConnectionsPerIp = intval(security.get("websocket_max_connections_per_ip"), cfg.websocketMaxConnectionsPerIp);
+        cfg.websocketMaxMessages = intval(security.get("websocket_max_messages"), cfg.websocketMaxMessages);
+        cfg.websocketMessageWindowSeconds = dbl(security.get("websocket_message_window_seconds"), cfg.websocketMessageWindowSeconds);
         if (list(security.get("strict_inputs_exempt")) != null) {
             cfg.strictInputsExempt = new ArrayList<>(list(security.get("strict_inputs_exempt")).stream().map(String::valueOf).toList());
         }
@@ -254,6 +256,8 @@ public final class AiwafConfigCompatCore {
         get(env, "AIWAF_WEBSOCKET_ALLOWED_ORIGINS").ifPresent(v -> cfg.websocketAllowedOrigins = new ArrayList<>(
                 java.util.Arrays.stream(v.split(",")).map(String::trim).filter(name -> !name.isEmpty()).toList()));
         get(env, "AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP").ifPresent(v -> cfg.websocketMaxConnectionsPerIp = parseInt(v, cfg.websocketMaxConnectionsPerIp));
+        get(env, "AIWAF_WEBSOCKET_MAX_MESSAGES").ifPresent(v -> cfg.websocketMaxMessages = parseInt(v, cfg.websocketMaxMessages));
+        get(env, "AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS").ifPresent(v -> cfg.websocketMessageWindowSeconds = dbl(v, cfg.websocketMessageWindowSeconds));
         get(env, "AIWAF_STRICT_INPUTS_EXEMPT").ifPresent(v -> cfg.strictInputsExempt = new ArrayList<>(
                 java.util.Arrays.stream(v.split(",")).map(String::trim).filter(name -> !name.isEmpty()).toList()));
         get(env, "AIWAF_STORAGE_FILE_PATH").ifPresent(v -> cfg.storageFilePath = v);

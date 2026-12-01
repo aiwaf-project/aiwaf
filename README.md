@@ -317,9 +317,17 @@ reaches your handlers; log events carry the rule and path, never the message.
 
 What the message checks cover:
 
-- **Size cap vs. rate limit:** `AIWAF_PAYLOAD_MAX_BYTES` (Java `requestBodyInspectionBytes`) caps
-  how large a single message can be before closing with `1009`. It is not a message-rate or
-  flood limit; add per-connection / per-IP message throttling in your handler or proxy if needed.
+- **Size cap:** `AIWAF_PAYLOAD_MAX_BYTES` (Java `requestBodyInspectionBytes`) caps how large a
+  single message can be before closing with `1009`.
+- **Message rate:** `AIWAF_WEBSOCKET_MAX_MESSAGES` limits how many messages one connection may
+  send in any `AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS` (default 10). It's off until set. A client
+  past it is closed with `1008` (rule `websocket_message_rate`), and in monitor mode it's logged
+  and the message passes. A message sent in parts counts once. Pass `max_messages` and
+  `message_window` to the Python guards, `maxMessages` and `messageWindowSeconds` to the Node.js
+  guards, or set Java's `websocketMaxMessages` and `websocketMessageWindowSeconds`
+  (`aiwaf.websocket.max-messages` and `aiwaf.websocket.message-window-seconds` in Spring). The
+  count is per connection: with `AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP` it bounds what one
+  address can send.
 - **Split messages:** a message sent in parts is checked whole. Spring's wrapper asks for whole
   messages, and Jakarta's `AiwafEndpoint` puts `MessageHandler.Partial` parts together, up to
   `requestBodyInspectionBytes` in all, before any reach your handler. An annotated
@@ -352,8 +360,12 @@ connection allowed.
   (`aiwaf.websocket.allowed-origins` and `aiwaf.websocket.max-connections-per-ip`, or
   `websocket_allowed_origins` and `websocket_max_connections_per_ip` under `security`).
   `new AiwafWebSocketHandler(handler, config, session -> ...)` closes a refused session with
-  `1008` before your handler's `afterConnectionEstablished`. To answer `403` during the handshake
-  instead, Spring's `setAllowedOriginPatterns(...)` and a `HandshakeInterceptor` still apply.
+  `1008` after the upgrade, before your handler's `afterConnectionEstablished`. To answer `403`
+  during the handshake instead, add the handler's own interceptor:
+  `registry.addHandler(guarded, "/ws").addInterceptors(guarded.handshakeInterceptor(request -> ...))`.
+  It refuses an origin not allowed, a request its hook turns away, and an address already at the
+  connection limit. It shares the handler's count, and the handler still counts each session as
+  it opens.
 - **Jakarta WebSocket:** register `ServerEndpointConfig.Builder.create(AiwafEndpoint.class,
   "/chat").configurator(new AiwafEndpoint.Handshake(new ChatEndpoint(), config, request -> ...))`.
   An origin not allowed is refused with `403` during the handshake; authorization and the limit

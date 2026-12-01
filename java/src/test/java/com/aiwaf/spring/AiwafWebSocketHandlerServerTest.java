@@ -70,6 +70,7 @@ class AiwafWebSocketHandlerServerTest {
     }
 
     static final Opened GATED = new Opened();
+    static final Opened FORBIDDING = new Opened();
 
     @Configuration
     @EnableWebSocket
@@ -88,6 +89,13 @@ class AiwafWebSocketHandlerServerTest {
             // Spring's own Origin check lets every origin through, so AIWAF's is the one tested.
             registry.addHandler(new AiwafWebSocketHandler(GATED, gated,
                     session -> !"nope".equals(session.getHandshakeHeaders().getFirst("X-Token"))), "/gated").setAllowedOriginPatterns("*");
+            AiwafWebSocketHandler forbidding = new AiwafWebSocketHandler(FORBIDDING, gated);
+            registry.addHandler(forbidding, "/forbidding").setAllowedOriginPatterns("*")
+                    .addInterceptors(forbidding.handshakeInterceptor(request -> !"nope".equals(request.getHeaders().getFirst("X-Token"))));
+            AiwafConfig rate = new AiwafConfig();
+            rate.websocketMaxMessages = 2;
+            rate.websocketMessageWindowSeconds = 60;
+            registry.addHandler(new AiwafWebSocketHandler(new Echo(), rate), "/rate");
         }
     }
 
@@ -211,5 +219,40 @@ class AiwafWebSocketHandlerServerTest {
     private static void waitFor(java.util.function.BooleanSupplier done) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
+    }
+
+    private static int refusedWith(String path, String... headers) {
+        Exception refused = org.junit.jupiter.api.Assertions.assertThrows(Exception.class, () -> connect(path, new Client(), headers));
+        return ((java.net.http.WebSocketHandshakeException) refused.getCause()).getResponse().statusCode();
+    }
+
+    @Test
+    void theInterceptorRefusesWith403DuringTheHandshake() throws Exception {
+        FORBIDDING.events.clear();
+        assertEquals(403, refusedWith("/forbidding", "Origin", "https://evil.example.net"));
+        assertEquals(403, refusedWith("/forbidding", "X-Token", "nope"));
+        Client first = new Client();
+        WebSocket held = connect("/forbidding", first, "Origin", "https://app.example.com");
+        waitFor(() -> FORBIDDING.events.size() == 1);
+        // The address holds its one connection: the next is refused before the upgrade.
+        assertEquals(403, refusedWith("/forbidding"));
+        held.sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        first.closed.get(10, TimeUnit.SECONDS);
+        waitFor(() -> FORBIDDING.events.size() == 2);
+        connect("/forbidding", new Client()).sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        waitFor(() -> FORBIDDING.events.size() == 4);
+        assertEquals(List.of("open", "close", "open", "close"), FORBIDDING.events);
+    }
+
+    @Test
+    void aClientSendingTooFastIsClosed() throws Exception {
+        SEEN.clear();
+        Client client = new Client();
+        WebSocket socket = connect("/rate", client);
+        socket.sendText("one", true).get(10, TimeUnit.SECONDS);
+        socket.sendText("two", true).get(10, TimeUnit.SECONDS);
+        socket.sendText("three", true).get(10, TimeUnit.SECONDS);
+        assertClosedForPolicy(client.closed.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of("one", "two"), SEEN);
     }
 }

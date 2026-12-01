@@ -229,3 +229,52 @@ def test_the_asgi_handshake_is_checked_before_the_app(caplog):
     entered.clear()
     asyncio.run(odd())
     assert entered == ["websocket.disconnect"]
+
+
+def test_a_client_sending_too_fast_is_closed(caplog):
+    from aiwaf.core.websocket import MessageRate
+
+    now = [0.0]
+    rate = MessageRate(2, 10, clock=lambda: now[0])
+    allow = rate.counter()
+    assert allow() and allow() and not allow()
+    now[0] = 10.0  # The first two have left the window.
+    assert allow() and allow() and not allow()
+    assert not MessageRate().active
+    with pytest.raises(ValueError):
+        MessageRate(2, 0)
+
+    app = Starlette(routes=[WebSocketRoute("/ws", echo)])
+    app.add_middleware(WebSocketGuard, mode="block", max_messages=2, message_window=60)
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        with TestClient(app).websocket_connect("/ws") as ws:
+            for text in ("one", "two"):
+                ws.send_text(text)
+                assert ws.receive_text() == "got " + text
+            ws.send_text("three")
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1008
+    assert json.loads(caplog.records[-1].getMessage())["rule"] == "websocket_message_rate"
+    # Each connection has its own count; off still limits the rate, monitor logs and passes.
+    for mode in ("off", "monitor"):
+        app = Starlette(routes=[WebSocketRoute("/ws", echo)])
+        app.add_middleware(WebSocketGuard, mode=mode, max_messages=1, message_window=60)
+        with TestClient(app).websocket_connect("/ws") as ws:
+            ws.send_text("one")
+            assert ws.receive_text() == "got one"
+            ws.send_text("two")
+            if mode == "monitor":
+                assert ws.receive_text() == "got two"
+            else:
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_text()
+
+
+def test_the_message_rate_comes_from_the_environment(monkeypatch):
+    from aiwaf.core.websocket import MessageRate
+
+    monkeypatch.setenv("AIWAF_WEBSOCKET_MAX_MESSAGES", "30")
+    monkeypatch.setenv("AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS", "5")
+    rate = MessageRate()
+    assert (rate.limit, rate.window) == (30, 5.0)

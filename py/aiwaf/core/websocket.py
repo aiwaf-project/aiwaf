@@ -10,8 +10,10 @@ Starlette (``app.add_middleware(WebSocketGuard)``) and Django Channels (wrap the
 the Origin (``allowed_origins`` / ``AIWAF_WEBSOCKET_ALLOWED_ORIGINS``), the app's
 ``authorize(scope)`` hook, and connections per client address (``max_connections_per_ip`` /
 ``AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP``). Each is off until set; a refusal closes with 1008.
-``max_bytes`` caps per-message inspection size (closing with 1009), not message rate or
-throughput.
+``max_bytes`` caps per-message inspection size (closing with 1009). Message rate is its own
+limit: ``max_messages`` (``AIWAF_WEBSOCKET_MAX_MESSAGES``) per connection in any
+``message_window`` seconds (``AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS``, default 10), off until
+set; a client past it is closed with 1008 (rule ``websocket_message_rate``).
 
 A message with a finding closes the socket with 1008 (policy violation), or 1009 when it's too
 large to check, and the application sees a disconnect instead of the message. When ``mode`` and
@@ -29,6 +31,8 @@ import logging
 import os
 import re
 import threading
+import time
+from collections import deque
 from typing import Any, Callable, Iterable, Optional
 
 from . import profiles
@@ -75,6 +79,44 @@ def resolve_websocket_mode(mode: Optional[str] = None, profile: Optional[str] = 
 
 ORIGINS_SETTING = "AIWAF_WEBSOCKET_ALLOWED_ORIGINS"
 CONNECTIONS_SETTING = "AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP"
+MESSAGES_SETTING = "AIWAF_WEBSOCKET_MAX_MESSAGES"
+WINDOW_SETTING = "AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS"
+
+
+class MessageRate:
+    """How many messages one connection may send in any window of seconds
+    (``AIWAF_WEBSOCKET_MAX_MESSAGES`` in ``AIWAF_WEBSOCKET_MESSAGE_WINDOW_SECONDS``, default 10).
+    Off (0) until set. ``counter()`` gives one connection's count."""
+
+    def __init__(self, max_messages: Any = None, window_seconds: Any = None, clock: Callable[[], float] = time.monotonic):
+        limit = max_messages if max_messages is not None else os.getenv(MESSAGES_SETTING, "")
+        self.limit = int(limit) if str(limit).strip() else 0
+        window = window_seconds if window_seconds is not None else os.getenv(WINDOW_SETTING, "")
+        self.window = float(window) if str(window).strip() else 10.0
+        if self.limit < 0:
+            raise ValueError(f"{MESSAGES_SETTING} must be 0 (no limit) or more")
+        if self.window <= 0:
+            raise ValueError(f"{WINDOW_SETTING} must be more than 0")
+        self.clock = clock
+
+    @property
+    def active(self) -> bool:
+        return self.limit > 0
+
+    def counter(self) -> Callable[[], bool]:
+        """One connection's count: call it for each message, False once the client is past the limit."""
+        sent: deque = deque()
+
+        def allow() -> bool:
+            now = self.clock()
+            while sent and now - sent[0] >= self.window:
+                sent.popleft()
+            if len(sent) >= self.limit:
+                return False
+            sent.append(now)
+            return True
+
+        return allow
 
 
 def _names(value: Any) -> list:
@@ -183,16 +225,20 @@ class WebSocketGuard:
 
     def __init__(self, app, mode: Optional[str] = None, max_bytes: Optional[int] = None,
                  *, profile: Optional[str] = None, allowed_origins: Any = None,
-                 max_connections_per_ip: Any = None, authorize: Optional[Callable[[Any], Any]] = None):
+                 max_connections_per_ip: Any = None, authorize: Optional[Callable[[Any], Any]] = None,
+                 max_messages: Any = None, message_window: Any = None):
         """allowed_origins, max_connections_per_ip and authorize(scope) (sync or async, true to
         let the connection in) check the handshake: see HandshakeGate. The first two default to
-        AIWAF_WEBSOCKET_ALLOWED_ORIGINS and AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP."""
+        AIWAF_WEBSOCKET_ALLOWED_ORIGINS and AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP.
+        max_messages in message_window seconds limits each connection's message rate: see
+        MessageRate."""
         self.app = app
         self._mode = mode
         self._max_bytes = max_bytes
         self._profile = profile
         self.policy = SQLInjectionPolicy(resolve_websocket_mode(mode, profile, app=app), max_bytes)
         self.gate = HandshakeGate(allowed_origins, max_connections_per_ip, authorize)
+        self.rate = MessageRate(max_messages, message_window)
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "websocket":
@@ -229,9 +275,10 @@ class WebSocketGuard:
                 self.gate.release(ip)
 
     async def _checked(self, scope, receive, send, policy, path):
-        if policy.mode == "off":
+        if policy.mode == "off" and not self.rate.active:
             return await self.app(scope, receive, send)
         closed = False
+        allow = self.rate.counter() if self.rate.active else None
 
         async def checked_receive():
             nonlocal closed
@@ -239,6 +286,14 @@ class WebSocketGuard:
                 return {"type": "websocket.disconnect", "code": 1008}
             message = await receive()
             if message.get("type") != "websocket.receive":
+                return message
+            if allow is not None and not allow():
+                report_refusal(policy.mode, path, "websocket_message_rate")
+                if policy.mode != "monitor":
+                    closed = True
+                    await send({"type": "websocket.close", "code": 1008})
+                    return {"type": "websocket.disconnect", "code": 1008}
+            if policy.mode == "off":
                 return message
             data = message.get("text")
             if data is None:

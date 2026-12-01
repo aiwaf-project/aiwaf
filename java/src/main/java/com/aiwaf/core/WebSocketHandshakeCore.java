@@ -73,9 +73,49 @@ public final class WebSocketHandshakeCore {
             return counted[0];
         }
 
+        /** Whether ip holds limit connections already (never, with no limit). */
+        public boolean atLimit(String ip, int limit) {
+            Integer held = open.get(ip);
+            return limit > 0 && held != null && held >= limit;
+        }
+
         public void release(String ip) {
             open.computeIfPresent(ip, (key, held) -> held > 1 ? held - 1 : null);
         }
+    }
+
+    /**
+     * One connection's message count over a sliding window: {@code config.websocketMaxMessages} in
+     * any {@code config.websocketMessageWindowSeconds}. Null from {@link #messageRate} when off.
+     */
+    public static final class MessageRate {
+        private final int limit;
+        private final long windowNanos;
+        private final java.util.function.LongSupplier clock;
+        private final java.util.ArrayDeque<Long> sent = new java.util.ArrayDeque<>();
+
+        public MessageRate(int limit, double windowSeconds, java.util.function.LongSupplier clock) {
+            if (limit < 1) throw new IllegalArgumentException("websocketMaxMessages must be 1 or more for a limit");
+            if (!(windowSeconds > 0)) throw new IllegalArgumentException("websocketMessageWindowSeconds must be more than 0");
+            this.limit = limit;
+            this.windowNanos = (long) (windowSeconds * 1_000_000_000L);
+            this.clock = clock;
+        }
+
+        /** Counts one message; false, counting nothing, once the client is past the limit. */
+        public synchronized boolean allow() {
+            long now = clock.getAsLong();
+            while (!sent.isEmpty() && now - sent.peekFirst() >= windowNanos) sent.pollFirst();
+            if (sent.size() >= limit) return false;
+            sent.addLast(now);
+            return true;
+        }
+    }
+
+    /** A new connection's message count, or null when the config sets no limit. */
+    public static MessageRate messageRate(AiwafConfig config) {
+        return config.websocketMaxMessages > 0
+                ? new MessageRate(config.websocketMaxMessages, config.websocketMessageWindowSeconds, System::nanoTime) : null;
     }
 
     /** Logs a refusal; true when the connection should be refused (not in monitor mode). */

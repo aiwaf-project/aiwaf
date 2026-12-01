@@ -153,6 +153,11 @@ class AiwafEndpointTest {
         watched.websocketMaxConnectionsPerIp = 1;
         watched.websocketAllowedOrigins = List.of("https://app.example.com");
         container.addEndpoint(gated("/gated-monitor", watched, request -> false));
+        AiwafConfig rate = new AiwafConfig();
+        rate.websocketMaxMessages = 2;
+        rate.websocketMessageWindowSeconds = 60;
+        container.addEndpoint(endpoint("/rate", new Echo(), rate));
+        container.addEndpoint(endpoint("/rate-partial", new PartialText(), rate));
         port = tomcat.getConnector().getLocalPort();
     }
 
@@ -378,5 +383,21 @@ class AiwafEndpointTest {
     private static void waitFor(java.util.function.BooleanSupplier done) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
+    }
+
+    @Test
+    void aClientSendingTooFastIsClosedWith1008() throws Exception {
+        for (String path : List.of("/rate", "/rate-partial")) {
+            SEEN.clear();
+            Client client = new Client();
+            WebSocket socket = connect(path, client);
+            socket.sendText("one", true).get(10, TimeUnit.SECONDS);
+            // A message in parts counts once.
+            socket.sendText("tw", false).get(10, TimeUnit.SECONDS);
+            socket.sendText("o", true).get(10, TimeUnit.SECONDS);
+            socket.sendText("three", true).get(10, TimeUnit.SECONDS);
+            assertEquals(1008, client.closed.get(10, TimeUnit.SECONDS));
+            assertEquals(path.equals("/rate") ? List.of("one", "two") : List.of("final:one", "final:two"), SEEN);
+        }
     }
 }

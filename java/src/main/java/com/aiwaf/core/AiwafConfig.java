@@ -230,6 +230,13 @@ public final class AiwafConfig {
      */
     public List<String> websocketAllowedOrigins = new ArrayList<>();
     public int websocketMaxConnectionsPerIp = 0;
+    /**
+     * How many messages one WebSocket connection may send in any {@code websocketMessageWindowSeconds}
+     * (0, the default, for no limit). A client past it is closed with 1008
+     * ({@code websocket_message_rate}); in monitor mode it's logged and the message passes.
+     */
+    public int websocketMaxMessages = 0;
+    public double websocketMessageWindowSeconds = 10;
     public boolean allowCompressedRequestBodies = false;
     public int maxRuntimeStateEntries = 10_000;
     public int maxParameterCount = 200;

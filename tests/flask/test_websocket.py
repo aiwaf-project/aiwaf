@@ -174,3 +174,18 @@ def test_a_monitored_handshake_is_logged_and_allowed(caplog):
         client = socketio.test_client(app, headers={"Origin": "https://evil.example"})
     assert client.is_connected()
     assert json.loads(caplog.records[-1].getMessage())["rule"] == "websocket_origin"
+
+
+def test_a_client_sending_events_too_fast_is_disconnected(caplog):
+    app, socketio, seen = server(max_messages=2, message_window=60)
+    client = socketio.test_client(app)
+    other = socketio.test_client(app)
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        for n in range(3):
+            client.emit("chat", n)
+    assert seen == [0, 1]
+    assert not client.is_connected()
+    assert json.loads(caplog.records[-1].getMessage())["rule"] == "websocket_message_rate"
+    # Each connection has its own count.
+    other.emit("chat", "x")
+    assert other.is_connected() and seen[-1] == "x"
