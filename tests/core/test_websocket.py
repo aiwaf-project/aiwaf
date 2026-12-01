@@ -137,3 +137,16 @@ def test_guard_inherits_app_profile_monitor_unless_overridden(monkeypatch, caplo
     with TestClient(app2).websocket_connect("/ws") as ws:
         ws.send_text("x;id")
         assert ws.receive_text() == "got x;id"
+
+
+def test_the_apps_own_setting_outranks_the_environment(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiwaf.core.websocket import resolve_websocket_mode
+
+    monkeypatch.setenv("AIWAF_SQL_INJECTION_MODE", "block")
+    flask_like = SimpleNamespace(config={"AIWAF_SQL_INJECTION_MODE": "monitor"})
+    assert resolve_websocket_mode(app=flask_like) == "monitor"
+    assert resolve_websocket_mode("off", app=flask_like) == "off"
+    assert resolve_websocket_mode(app=SimpleNamespace(config={})) == "block"
+

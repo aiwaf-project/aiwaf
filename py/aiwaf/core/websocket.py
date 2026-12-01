@@ -37,9 +37,7 @@ def resolve_websocket_mode(mode: Optional[str] = None, profile: Optional[str] = 
     """Effective SQL inspection mode for WebSocket guards: explicit override, else app profile."""
     if mode is not None:
         return mode
-    env_mode = os.getenv("AIWAF_SQL_INJECTION_MODE")
-    if env_mode is not None and env_mode.strip() != "":
-        return env_mode
+    # The app's own setting first, then the environment, as the HTTP middleware reads them.
     if app is not None:
         cfg = getattr(app, "config", None)
         if isinstance(cfg, Mapping) and cfg.get("AIWAF_SQL_INJECTION_MODE"):
@@ -50,6 +48,9 @@ def resolve_websocket_mode(mode: Optional[str] = None, profile: Optional[str] = 
             sql_mode = acfg.get("AIWAF_SQL_INJECTION_MODE")
             if sql_mode:
                 return sql_mode
+    env_mode = os.getenv("AIWAF_SQL_INJECTION_MODE")
+    if env_mode is not None and env_mode.strip() != "":
+        return env_mode
     chosen = profile
     if chosen in (None, "") and app is not None:
         cfg = getattr(app, "config", None)
