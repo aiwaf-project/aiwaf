@@ -54,6 +54,23 @@ class AiwafWebSocketHandlerServerTest {
         }
     }
 
+    /** Records each connection it hears of opening and closing. */
+    static final class Opened extends AbstractWebSocketHandler {
+        final List<String> events = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void afterConnectionEstablished(WebSocketSession session) {
+            events.add("open");
+        }
+
+        @Override
+        public void afterConnectionClosed(WebSocketSession session, org.springframework.web.socket.CloseStatus status) {
+            events.add("close");
+        }
+    }
+
+    static final Opened GATED = new Opened();
+
     @Configuration
     @EnableWebSocket
     static class Sockets implements WebSocketConfigurer {
@@ -65,6 +82,12 @@ class AiwafWebSocketHandlerServerTest {
         @Override
         public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
             registry.addHandler(new AiwafWebSocketHandler(new Echo(), aiwafConfig()), "/ws");
+            AiwafConfig gated = new AiwafConfig();
+            gated.websocketAllowedOrigins = List.of("https://app.example.com");
+            gated.websocketMaxConnectionsPerIp = 1;
+            // Spring's own Origin check lets every origin through, so AIWAF's is the one tested.
+            registry.addHandler(new AiwafWebSocketHandler(GATED, gated,
+                    session -> !"nope".equals(session.getHandshakeHeaders().getFirst("X-Token"))), "/gated").setAllowedOriginPatterns("*");
         }
     }
 
@@ -150,5 +173,43 @@ class AiwafWebSocketHandlerServerTest {
      */
     private static void assertClosedForPolicy(int code) {
         org.junit.jupiter.api.Assertions.assertTrue(code == 1008 || code == 1006, "closed with " + code);
+    }
+
+    private static WebSocket connect(String path, Client client, String... headers) throws Exception {
+        WebSocket.Builder builder = HttpClient.newHttpClient().newWebSocketBuilder();
+        for (int i = 0; i < headers.length; i += 2) builder.header(headers[i], headers[i + 1]);
+        return builder.buildAsync(URI.create("ws://127.0.0.1:" + port + path), client).get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void handshakesAreCheckedBeforeTheHandlerHearsOfTheConnection() throws Exception {
+        GATED.events.clear();
+        // An origin not allowed, and a client authorize turns away: closed before the handler opens.
+        Client foreign = new Client();
+        connect("/gated", foreign, "Origin", "https://evil.example.net");
+        assertClosedForPolicy(foreign.closed.get(10, TimeUnit.SECONDS));
+        Client unauthorized = new Client();
+        connect("/gated", unauthorized, "Origin", "https://app.example.com", "X-Token", "nope");
+        assertClosedForPolicy(unauthorized.closed.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(), GATED.events);
+        // One connection per address: a second is refused, and the place is free once the first closes.
+        Client first = new Client();
+        WebSocket held = connect("/gated", first, "Origin", "https://app.example.com");
+        Client second = new Client();
+        connect("/gated", second);
+        assertClosedForPolicy(second.closed.get(10, TimeUnit.SECONDS));
+        held.sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        first.closed.get(10, TimeUnit.SECONDS);
+        waitFor(() -> GATED.events.size() == 2);
+        Client third = new Client();
+        connect("/gated", third).sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        assertEquals(1000, third.closed.get(10, TimeUnit.SECONDS));
+        waitFor(() -> GATED.events.size() == 4);
+        assertEquals(List.of("open", "close", "open", "close"), GATED.events);
+    }
+
+    private static void waitFor(java.util.function.BooleanSupplier done) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
     }
 }

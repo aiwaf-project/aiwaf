@@ -147,3 +147,30 @@ def test_flask_socket_guards_inherit_app_profile_unless_overridden(monkeypatch, 
         monkeypatch.setenv("AIWAF_SQL_INJECTION_MODE", "block")
         c_dec.emit("chat", "1 OR 1=1")
         assert dec_seen == ["x;id"] and not c_dec.is_connected()
+
+
+def test_the_handshake_is_checked_before_the_connect_handler(caplog):
+    app, socketio, _seen = server(allowed_origins="https://app.example.com", max_connections_per_ip=1,
+                                  authorize=lambda request: request.args.get("token") != "bad")
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        foreign = socketio.test_client(app, headers={"Origin": "https://evil.example"})
+        assert not foreign.is_connected()
+        refused = socketio.test_client(app, query_string="token=bad")
+        assert not refused.is_connected()
+        first = socketio.test_client(app, headers={"Origin": "https://app.example.com"})
+        assert first.is_connected()
+        second = socketio.test_client(app)
+        assert not second.is_connected()
+        first.disconnect()
+        third = socketio.test_client(app)
+        assert third.is_connected()
+    rules = [json.loads(record.getMessage())["rule"] for record in caplog.records]
+    assert rules == ["websocket_origin", "websocket_unauthorized", "websocket_connection_limit"]
+
+
+def test_a_monitored_handshake_is_logged_and_allowed(caplog):
+    app, socketio, _seen = server(mode="monitor", allowed_origins=["https://app.example.com"])
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        client = socketio.test_client(app, headers={"Origin": "https://evil.example"})
+    assert client.is_connected()
+    assert json.loads(caplog.records[-1].getMessage())["rule"] == "websocket_origin"

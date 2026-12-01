@@ -315,38 +315,51 @@ Java uses `config.applyProfile(...)`. A message with a finding closes the socket
 (`1009` when it exceeds `AIWAF_PAYLOAD_MAX_BYTES` / `requestBodyInspectionBytes`) and never
 reaches your handlers; log events carry the rule and path, never the message.
 
-These guards inspect **message payloads only**:
+What the message checks cover:
 
 - **Size cap vs. rate limit:** `AIWAF_PAYLOAD_MAX_BYTES` (Java `requestBodyInspectionBytes`) caps
   how large a single message can be before closing with `1009`. It is not a message-rate or
   flood limit; add per-connection / per-IP message throttling in your handler or proxy if needed.
-- **Handshake, origin, authentication, and connection limits:** the message guards do **not**
-  validate the WebSocket upgrade handshake (`Origin` headers, auth/session checks, or concurrent
-  connection limits). Protect the upgrade separately per adapter:
-  - **Python ASGI (`WebSocketGuard` / Starlette / FastAPI / Django Channels):** regular ASGI HTTP
-    middleware skips `scope["type"] == "websocket"` and `WebSocketGuard` only inspects frames after
-    connect. Check `Origin`, authenticate, and limit connections on `websocket.connect` before
-    calling `accept()` (or at your reverse proxy).
-  - **Python Flask-SocketIO (`guard_socketio` / `@aiwaf_message`):** both skip Socket.IO `connect`
-    and `disconnect` lifecycle events. Validate `Origin` (`cors_allowed_origins` on `SocketIO`),
-    authenticate, and limit connections in `@socketio.on("connect")` and Flask's `before_request`
-    on the HTTP Engine.IO handshake.
-  - **Node.js `ws` (`guardWebSocketServer`):** `ws` attaches directly to `http.Server`'s
-    `upgrade` event and bypasses Express `aiwaf(...)` middleware completely. Add a
-    `server.on('upgrade', ...)` (or `verifyClient`) hook before `wss.handleUpgrade(...)` for
-    `Origin` validation, authentication, and connection limits.
-  - **Node.js Socket.IO (`guardSocketIo`):** `guardSocketIo` attaches `socket.use(...)` only after
-    connection. Configure `cors: { origin: ... }` / `allowRequest` and `io.use(...)` connection
-    middleware for `Origin` checks, authentication, and connection limits.
-  - **Java Spring WebSocket (`AiwafWebSocketHandler`):** pair `AiwafWebSocketHandler` with a
-    `HandshakeInterceptor`, `setAllowedOriginPatterns(...)`, and Spring Security (or servlet filters
-    on the upgrade endpoint) for `Origin`, auth, and connection limits.
-  - **Java Jakarta WebSocket (`AiwafEndpoint`):** `AiwafEndpoint` buffers `MessageHandler.Partial`
-    parts up to the cumulative `requestBodyInspectionBytes` limit so split attacks cannot bypass
-    inspection (annotated `@ServerEndpoint` classes calling `AiwafMessageCore.check` should require
-    whole messages). Pair it with `ServerEndpointConfig.Configurator.checkOrigin` /
-    `modifyHandshake` (or servlet filters on the upgrade path) for `Origin`, auth, and connection
-    limits.
+- **Split messages:** a message sent in parts is checked whole. Spring's wrapper asks for whole
+  messages, and Jakarta's `AiwafEndpoint` puts `MessageHandler.Partial` parts together, up to
+  `requestBodyInspectionBytes` in all, before any reach your handler. An annotated
+  `@ServerEndpoint` calling `AiwafMessageCore.check` should take whole messages.
+
+The guards also check the handshake, before your app hears of the connection. Each check is
+off until you set it:
+
+| Check | Setting | Rule |
+| --- | --- | --- |
+| Origin | `AIWAF_WEBSOCKET_ALLOWED_ORIGINS` (comma-separated; exact, `https://*.example.com`, or `*`) | `websocket_origin` |
+| Your own authorization | an `authorize` hook passed to the guard (true lets the client in) | `websocket_unauthorized` |
+| Connections per client address | `AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP` | `websocket_connection_limit` |
+
+A handshake without an Origin header passes the origin check: browsers always send one, and other
+clients can send anything. Client addresses come through `AIWAF_TRUSTED_PROXIES` as they do for
+HTTP requests. A hook that throws lets no one in. In monitor mode a refusal is logged and the
+connection allowed.
+
+- **Python ASGI:** `WebSocketGuard(app, allowed_origins=[...], max_connections_per_ip=5,
+  authorize=check)`, where `check(scope)` may be async. Refused on `websocket.connect` with `1008`.
+- **Flask-SocketIO:** `guard_socketio(socketio, allowed_origins=..., max_connections_per_ip=...,
+  authorize=check)`, where `check(request)` gets the handshake's Flask request. Refused before your
+  `connect` handler runs.
+- **Node.js:** `guardWebSocketServer(wss, { allowedOrigins, maxConnectionsPerIp, authorize })`
+  (refused with `403` in `verifyClient`; your own `verifyClient` still runs), and the same
+  options for `guardSocketIo(io, ...)` (refused in `allowRequest`). `authorize(req)` may be async.
+  A client over the limit is closed with `1008` once connected.
+- **Spring:** Java config is `websocketAllowedOrigins` and `websocketMaxConnectionsPerIp`
+  (`aiwaf.websocket.allowed-origins` and `aiwaf.websocket.max-connections-per-ip`, or
+  `websocket_allowed_origins` and `websocket_max_connections_per_ip` under `security`).
+  `new AiwafWebSocketHandler(handler, config, session -> ...)` closes a refused session with
+  `1008` before your handler's `afterConnectionEstablished`. To answer `403` during the handshake
+  instead, Spring's `setAllowedOriginPatterns(...)` and a `HandshakeInterceptor` still apply.
+- **Jakarta WebSocket:** register `ServerEndpointConfig.Builder.create(AiwafEndpoint.class,
+  "/chat").configurator(new AiwafEndpoint.Handshake(new ChatEndpoint(), config, request -> ...))`.
+  An origin not allowed is refused with `403` during the handshake; authorization and the limit
+  close with `1008` before your endpoint's `onOpen`. The client address is read from Tomcat's
+  handshake request; on a container where it can't be, the limit isn't applied and a warning
+  says so once.
 
 - Python (FastAPI, Starlette, Django Channels): `app.add_middleware(WebSocketGuard)`, from
   `aiwaf.core.websocket` (also `aiwaf.fast.WebSocketGuard`), or wrap your ASGI application.

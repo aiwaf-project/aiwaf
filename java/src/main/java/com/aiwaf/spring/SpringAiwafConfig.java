@@ -89,6 +89,8 @@ public final class SpringAiwafConfig {
         config.strictInputs = bool(environment, "aiwaf.strict-inputs", config.strictInputs);
         config.strictInputsAllow.addAll(csv(environment.getProperty("aiwaf.strict-inputs-allow")));
         config.strictInputsExempt.addAll(csv(environment.getProperty("aiwaf.strict-inputs-exempt")));
+        config.websocketAllowedOrigins.addAll(csv(environment.getProperty("aiwaf.websocket.allowed-origins")));
+        config.websocketMaxConnectionsPerIp = integer(environment, "aiwaf.websocket.max-connections-per-ip", config.websocketMaxConnectionsPerIp);
         config.storageBackend = text(environment, "aiwaf.storage.backend", config.storageBackend);
         config.storageFilePath = text(environment, "aiwaf.storage.file-path", config.storageFilePath);
         config.storageRedisUrl = text(environment, "aiwaf.storage.redis-url", config.storageRedisUrl);

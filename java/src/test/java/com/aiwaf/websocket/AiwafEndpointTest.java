@@ -84,6 +84,29 @@ class AiwafEndpointTest {
         }
     }
 
+    /** Records each connection it hears of opening and closing. */
+    public static final class Opened extends Endpoint {
+        final List<String> events = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void onOpen(Session session, EndpointConfig config) {
+            events.add("open");
+        }
+
+        @Override
+        public void onClose(Session session, jakarta.websocket.CloseReason reason) {
+            events.add("close");
+        }
+    }
+
+    static final Opened GATED = new Opened();
+
+    private static ServerEndpointConfig gated(String path, AiwafConfig config,
+                                              java.util.function.Predicate<jakarta.websocket.server.HandshakeRequest> authorize) {
+        return ServerEndpointConfig.Builder.create(AiwafEndpoint.class, path)
+                .configurator(new AiwafEndpoint.Handshake(GATED, config, authorize)).build();
+    }
+
     private static ServerEndpointConfig endpoint(String path, Endpoint inner, AiwafConfig config) {
         return ServerEndpointConfig.Builder.create(AiwafEndpoint.class, path).configurator(new ServerEndpointConfig.Configurator() {
             @Override
@@ -118,6 +141,18 @@ class AiwafEndpointTest {
         AiwafConfig monitor = new AiwafConfig().applyProfile("monitor");
         monitor.requestBodyInspectionBytes = 64;
         container.addEndpoint(endpoint("/partial-monitor", new PartialText(), monitor));
+        AiwafConfig origins = new AiwafConfig();
+        origins.websocketAllowedOrigins = List.of("https://app.example.com", "https://*.example.org");
+        container.addEndpoint(gated("/gated-origin", origins, null));
+        container.addEndpoint(gated("/gated-auth", new AiwafConfig(),
+                request -> List.of("ok").equals(request.getHeaders().get("x-token"))));
+        AiwafConfig limited = new AiwafConfig();
+        limited.websocketMaxConnectionsPerIp = 1;
+        container.addEndpoint(gated("/gated-limit", limited, null));
+        AiwafConfig watched = new AiwafConfig().applyProfile("monitor");
+        watched.websocketMaxConnectionsPerIp = 1;
+        watched.websocketAllowedOrigins = List.of("https://app.example.com");
+        container.addEndpoint(gated("/gated-monitor", watched, request -> false));
         port = tomcat.getConnector().getLocalPort();
     }
 
@@ -273,5 +308,75 @@ class AiwafEndpointTest {
             Thread.sleep(20);
         }
         assertEquals(List.of("part:" + "a".repeat(40), "final:" + "b".repeat(40)), SEEN);
+    }
+
+    private static WebSocket connect(String path, Client client, String... headers) throws Exception {
+        WebSocket.Builder builder = HttpClient.newHttpClient().newWebSocketBuilder();
+        for (int i = 0; i < headers.length; i += 2) builder.header(headers[i], headers[i + 1]);
+        return builder.buildAsync(URI.create("ws://127.0.0.1:" + port + path), client).get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void anOriginNotAllowedIsRefusedDuringTheHandshake() throws Exception {
+        GATED.events.clear();
+        Exception refused = assertThrows(Exception.class, () -> connect("/gated-origin", new Client(), "Origin", "https://evil.example.net"));
+        assertEquals(403, ((java.net.http.WebSocketHandshakeException) refused.getCause()).getResponse().statusCode());
+        connect("/gated-origin", new Client(), "Origin", "https://app.example.com").sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        connect("/gated-origin", new Client(), "Origin", "https://chat.example.org").sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        // A client sending no Origin isn't a browser on another site.
+        connect("/gated-origin", new Client()).sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        waitFor(() -> GATED.events.size() == 6);
+        assertEquals(List.of("open", "close", "open", "close", "open", "close"), GATED.events);
+    }
+
+    @Test
+    void anUnauthorizedHandshakeClosesWith1008BeforeTheEndpointOpens() throws Exception {
+        GATED.events.clear();
+        Client client = new Client();
+        connect("/gated-auth", client, "X-Token", "nope");
+        assertEquals(1008, client.closed.get(10, TimeUnit.SECONDS));
+        Client allowed = new Client();
+        connect("/gated-auth", allowed, "X-Token", "ok").sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        waitFor(() -> GATED.events.size() == 2);
+        assertEquals(List.of("open", "close"), GATED.events);
+    }
+
+    @Test
+    void connectionsPastThePerAddressLimitCloseWith1008AndFreeTheirPlaceOnClose() throws Exception {
+        GATED.events.clear();
+        Client first = new Client();
+        WebSocket held = connect("/gated-limit", first);
+        Client second = new Client();
+        connect("/gated-limit", second);
+        assertEquals(1008, second.closed.get(10, TimeUnit.SECONDS));
+        held.sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        first.closed.get(10, TimeUnit.SECONDS);
+        waitFor(() -> GATED.events.size() == 2);
+        // The first one's place is free again.
+        Client third = new Client();
+        connect("/gated-limit", third).sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        assertEquals(1000, third.closed.get(10, TimeUnit.SECONDS));
+        waitFor(() -> GATED.events.size() == 4);
+        assertEquals(List.of("open", "close", "open", "close"), GATED.events);
+    }
+
+    @Test
+    void monitorModeLogsHandshakeRefusalsAndLetsTheConnectionIn() throws Exception {
+        GATED.events.clear();
+        Client first = new Client();
+        WebSocket one = connect("/gated-monitor", first, "Origin", "https://evil.example.net");
+        Client second = new Client();
+        WebSocket two = connect("/gated-monitor", second, "Origin", "https://evil.example.net");
+        waitFor(() -> GATED.events.size() == 2);
+        assertEquals(List.of("open", "open"), GATED.events);
+        one.sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        two.sendClose(1000, "").get(10, TimeUnit.SECONDS);
+        assertEquals(1000, first.closed.get(10, TimeUnit.SECONDS));
+        assertEquals(1000, second.closed.get(10, TimeUnit.SECONDS));
+    }
+
+    private static void waitFor(java.util.function.BooleanSupplier done) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
     }
 }

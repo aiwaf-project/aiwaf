@@ -195,3 +195,164 @@ describe('real servers', () => {
     }
   });
 });
+
+describe('handshake checks', () => {
+  const http = require('http');
+  const { WebSocketServer, WebSocket } = require('ws');
+  const { originAllowed, handshakeGate } = require('../lib/webSocketGuard');
+
+  test('origins match exactly, by subdomain, or any', () => {
+    expect(originAllowed('https://a.example.com', ['https://*.example.com'])).toBe(true);
+    expect(originAllowed('https://a.example.com:8443', ['https://*.example.com'])).toBe(false);
+    expect(originAllowed(undefined, ['https://app.example.com'])).toBe(true);
+    expect(originAllowed('https://x', ['*'])).toBe(true);
+    expect(originAllowed('https://x', [])).toBe(true);
+    expect(() => handshakeGate({ maxConnectionsPerIp: -1 })).toThrow('AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP');
+    const gate = handshakeGate({ maxConnectionsPerIp: 1 });
+    expect(gate.acquire('a')).toBe(true);
+    expect(gate.acquire('a')).toBe(false);
+    gate.release('a');
+    gate.release('a');
+    expect(gate.acquire('a')).toBe(true);
+  });
+
+  const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  const attempt = (port, headers = {}, path = '/ws') => new Promise(resolve => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+    socket.once('open', () => resolve({ status: 101, socket }));
+    socket.once('unexpected-response', (_req, res) => resolve({ status: res.statusCode }));
+    socket.once('error', () => resolve({ status: 0 }));
+  });
+
+  test('ws: refused handshakes get 403 before the app sees them; the count is per address', async () => {
+    const server = http.createServer();
+    const wss = new WebSocketServer({ server, verifyClient: (info, done) => done(info.req.headers['x-app'] !== 'no', 401) });
+    const connections = [];
+    wss.on('connection', socket => connections.push(socket));
+    const warn = jest.fn();
+    await guardWebSocketServer(wss, { allowedOrigins: 'https://app.example.com', maxConnectionsPerIp: 1, logger: { warn },
+      authorize: async req => !String(req.url).includes('token=bad') });
+    const port = await listen(server);
+    try {
+      expect((await attempt(port, { Origin: 'https://evil.example' })).status).toBe(403);
+      expect((await attempt(port, {}, '/ws?token=bad')).status).toBe(403);
+      expect((await attempt(port, { 'x-app': 'no' })).status).toBe(401); // The app's own verifyClient still runs.
+      const first = await attempt(port, { Origin: 'https://app.example.com' });
+      expect(first.status).toBe(101);
+      expect((await attempt(port)).status).toBe(403);
+      first.socket.close();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const again = await attempt(port);
+      expect(again.status).toBe(101);
+      again.socket.close();
+      expect(connections.length).toBe(2);
+      expect(warn.mock.calls.map(([event]) => event.rule)).toEqual(['websocket_origin', 'websocket_unauthorized', 'websocket_connection_limit']);
+    } finally {
+      wss.close();
+      server.close();
+    }
+  });
+
+  test('ws: monitor logs refusals and lets them in; a failing hook refuses', async () => {
+    const server = http.createServer();
+    const wss = new WebSocketServer({ server });
+    const warn = jest.fn();
+    await guardWebSocketServer(wss, { AIWAF_SQL_INJECTION_MODE: 'monitor', allowedOrigins: ['https://app.example.com'], logger: { warn } });
+    const strict = new WebSocketServer({ noServer: true, verifyClient: info => info.req.headers['x-app'] !== 'no' });
+    await guardWebSocketServer(strict, { authorize: () => { throw new Error('down'); }, logger: { warn() {} } });
+    const plain = http.createServer();
+    plain.on('upgrade', (req, socket, head) => strict.handleUpgrade(req, socket, head, ws => ws.close()));
+    const port = await listen(server);
+    const other = await listen(plain);
+    try {
+      const allowed = await attempt(port, { Origin: 'https://evil.example' });
+      expect(allowed.status).toBe(101);
+      allowed.socket.close();
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ mode: 'monitor', rule: 'websocket_origin' }));
+      expect((await attempt(other)).status).toBe(403);
+    } finally {
+      wss.close();
+      server.close();
+      strict.close();
+      plain.close();
+    }
+  });
+
+  test('ws: a connection past the limit since its handshake is closed', async () => {
+    const wss = new EventEmitter();
+    wss.options = {};
+    await guardWebSocketServer(wss, { maxConnectionsPerIp: 1, logger: { warn() {} } });
+    const socket = () => Object.assign(new EventEmitter(), { close: jest.fn() });
+    const req = { socket: { remoteAddress: '127.0.0.1' }, headers: {}, url: '/ws' };
+    const one = socket();
+    const two = socket();
+    wss.emit('connection', one, req);
+    wss.emit('connection', two, req);
+    expect(one.close).not.toHaveBeenCalled();
+    expect(two.close).toHaveBeenCalledWith(1008, 'aiwaf');
+    const monitored = new EventEmitter();
+    monitored.options = { verifyClient: info => Boolean(info) };
+    await guardWebSocketServer(monitored, { AIWAF_SQL_INJECTION_MODE: 'monitor', maxConnectionsPerIp: 1, logger: { warn() {} } });
+    const three = socket();
+    monitored.emit('connection', socket(), req);
+    monitored.emit('connection', three, req);
+    expect(three.close).not.toHaveBeenCalled();
+    const done = jest.fn();
+    monitored.options.verifyClient({ req }, done);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(done).toHaveBeenCalledWith(true, 401);
+  });
+
+  test('socket.io: Engine.IO refuses handshakes before any namespace', async () => {
+    const { Server } = require('socket.io');
+    const { io: connect } = require('socket.io-client');
+    const server = http.createServer();
+    const io = new Server(server, { allowRequest: (req, done) => done(null, req.headers['x-app'] !== 'no') });
+    const warn = jest.fn();
+    await guardSocketIo(io, { allowedOrigins: 'https://app.example.com', maxConnectionsPerIp: 1, logger: { warn } });
+    const port = await listen(server);
+    const open = (extraHeaders = {}) => new Promise(resolve => {
+      const client = connect(`http://127.0.0.1:${port}`, { transports: ['websocket'], extraHeaders, reconnection: false, timeout: 2000 });
+      client.once('connect', () => resolve({ ok: true, client }));
+      client.once('connect_error', () => { client.close(); resolve({ ok: false }); });
+    });
+    try {
+      expect((await open({ Origin: 'https://evil.example' })).ok).toBe(false);
+      expect((await open({ 'x-app': 'no' })).ok).toBe(false);
+      const first = await open({ Origin: 'https://app.example.com' });
+      expect(first.ok).toBe(true);
+      expect((await open()).ok).toBe(false);
+      first.client.close();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const again = await open();
+      expect(again.ok).toBe(true);
+      again.client.close();
+      expect(warn.mock.calls.map(([event]) => event.rule)).toEqual(['websocket_origin', 'websocket_connection_limit']);
+    } finally {
+      io.close();
+      server.close();
+    }
+  });
+
+  test('socket.io: an engine connection past the limit is closed, unless monitored', async () => {
+    const make = () => Object.assign(new EventEmitter(), { engine: Object.assign(new EventEmitter(), { opts: {} }) });
+    const raw = () => Object.assign(new EventEmitter(), { close: jest.fn(), request: { socket: { remoteAddress: '127.0.0.1' }, headers: {} } });
+    const io = make();
+    await guardSocketIo(io, { maxConnectionsPerIp: 1, authorize: () => { throw new Error('down'); }, logger: { warn() {} } });
+    const one = raw();
+    const two = raw();
+    io.engine.emit('connection', one);
+    io.engine.emit('connection', two);
+    expect(two.close).toHaveBeenCalled();
+    const done = jest.fn();
+    io.engine.opts.allowRequest({ headers: {}, url: '/' }, done);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(done).toHaveBeenCalledWith('Forbidden', false);
+    const monitored = make();
+    await guardSocketIo(monitored, { AIWAF_SQL_INJECTION_MODE: 'monitor', maxConnectionsPerIp: 1, logger: { warn() {} } });
+    const three = raw();
+    monitored.engine.emit('connection', raw());
+    monitored.engine.emit('connection', three);
+    expect(three.close).not.toHaveBeenCalled();
+  });
+});

@@ -10,7 +10,11 @@ import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Checks each message a client sends before the wrapped handler sees it, as request bodies are
@@ -18,21 +22,107 @@ import java.nio.ByteBuffer;
  * message with a finding closes the session with 1008 (1009 when too large to check). It follows
  * {@code sqlInjectionMode}: "monitor" logs and passes the message, "off" checks nothing.
  *
- * <p>Inspects message payloads only after the handshake: configure a Spring
- * {@code HandshakeInterceptor} and {@code setAllowedOriginPatterns(...)} / Spring Security for
- * Origin checks, authentication, and connection limits, and enforce message rate limits separately
- * from {@code requestBodyInspectionBytes}.
+ * <p>Messages are checked whole. The wrapper asks the container for whole messages
+ * ({@link #supportsPartialMessages()} is false), so an attack split across frames is checked as
+ * one message; the wrapped handler gets each message whole, with {@code isLast()} true. Parts that
+ * still arrive (from another decorator in front) are put together up to
+ * {@code requestBodyInspectionBytes} before the check, as {@code AiwafEndpoint} does.
+ *
+ * <p>Each connection is checked as it opens, before the wrapped handler hears of it: its Origin
+ * must be in {@code websocketAllowedOrigins}, {@code authorize} (when given) must accept the
+ * session, and its client address may hold at most {@code websocketMaxConnectionsPerIp}
+ * connections. A refusal closes it with 1008 (in monitor mode it's logged and allowed). For a
+ * refusal with 403 during the handshake itself, Spring's {@code setAllowedOriginPatterns(...)} and
+ * a {@code HandshakeInterceptor} still apply. Message rate limits are separate from
+ * {@code requestBodyInspectionBytes}.
  */
 public class AiwafWebSocketHandler extends WebSocketHandlerDecorator {
     private final AiwafConfig config;
+    /** Parts of a message still arriving, by session id. */
+    private final Map<String, Parts> parts = new ConcurrentHashMap<>();
+    private final java.util.function.Predicate<WebSocketSession> authorize;
+    private final com.aiwaf.core.WebSocketHandshakeCore.Connections connections = new com.aiwaf.core.WebSocketHandshakeCore.Connections();
+    /** The address each counted session holds; sessions refused as they opened. */
+    private final Map<String, String> counted = new ConcurrentHashMap<>();
+    private final java.util.Set<String> refused = ConcurrentHashMap.newKeySet();
+
+    private static final class Parts {
+        final StringBuilder text = new StringBuilder();
+        final ByteArrayOutputStream binary = new ByteArrayOutputStream();
+        boolean isBinary;
+        int bytes;
+        /** Monitor mode, past the size limit: the rest of the message is handed on as it comes. */
+        boolean passing;
+    }
 
     public AiwafWebSocketHandler(WebSocketHandler delegate, AiwafConfig config) {
+        this(delegate, config, null);
+    }
+
+    /** As above, with authorize deciding which sessions may connect (true to let one in). */
+    public AiwafWebSocketHandler(WebSocketHandler delegate, AiwafConfig config, java.util.function.Predicate<WebSocketSession> authorize) {
         super(delegate);
         this.config = config;
+        this.authorize = authorize;
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        String rule = refusal(session);
+        if (rule != null && com.aiwaf.core.WebSocketHandshakeCore.refuse(config, path(session), rule)) {
+            refused.add(session.getId());
+            session.close(new CloseStatus(1008, "aiwaf"));
+            return;
+        }
+        super.afterConnectionEstablished(session);
+    }
+
+    /** The rule a new session's handshake breaks, counting it when none, or null. */
+    private String refusal(WebSocketSession session) {
+        org.springframework.http.HttpHeaders headers = session.getHandshakeHeaders();
+        if (!com.aiwaf.core.WebSocketHandshakeCore.originAllowed(headers == null ? null : headers.getOrigin(), config.websocketAllowedOrigins)) {
+            return "websocket_origin";
+        }
+        if (authorize != null) {
+            boolean allowed;
+            try {
+                allowed = authorize.test(session);
+            } catch (RuntimeException ex) {
+                allowed = false; // A failing hook lets no one in.
+            }
+            if (!allowed) return "websocket_unauthorized";
+        }
+        if (config.websocketMaxConnectionsPerIp > 0) {
+            java.net.InetSocketAddress remote = session.getRemoteAddress();
+            String peer = remote == null || remote.getAddress() == null ? null : remote.getAddress().getHostAddress();
+            String ip = com.aiwaf.core.WebSocketHandshakeCore.clientIp(peer,
+                    headers == null ? null : headers.getFirst("X-Forwarded-For"), headers == null ? null : headers.getFirst("X-Real-IP"), config);
+            if (!connections.acquire(ip, config.websocketMaxConnectionsPerIp)) return "websocket_connection_limit";
+            counted.put(session.getId(), ip);
+        }
+        return null;
+    }
+
+    /** Whole messages only, so each is checked as one: the container puts frames together. */
+    @Override
+    public boolean supportsPartialMessages() {
+        return false;
     }
 
     @Override
     public void handleMessage(WebSocketSession session, WebSocketMessage<?> message) throws Exception {
+        if (refused.contains(session.getId())) return;
+        String mode = config.sqlInjectionMode == null ? "block" : config.sqlInjectionMode;
+        if (!"off".equals(mode) && (!message.isLast() || parts.containsKey(session.getId()))) {
+            Parts pending = parts.get(session.getId());
+            if (pending != null && pending.passing) {
+                if (message.isLast()) parts.remove(session.getId());
+                super.handleMessage(session, message);
+                return;
+            }
+            message = assembled(session, message);
+            if (message == null) return;
+        }
         Object payload = null;
         if (message instanceof TextMessage text) {
             payload = text.getPayload();
@@ -42,12 +132,71 @@ public class AiwafWebSocketHandler extends WebSocketHandlerDecorator {
             buffer.get(bytes);
             payload = bytes;
         }
-        String path = session.getUri() == null ? "" : session.getUri().getPath();
-        String rule = payload == null ? null : AiwafMessageCore.check(payload, config, path);
+        String rule = payload == null ? null : AiwafMessageCore.check(payload, config, path(session));
         if (rule != null) {
             session.close(new CloseStatus(AiwafMessageCore.closeCode(rule), "aiwaf"));
             return;
         }
         super.handleMessage(session, message);
+    }
+
+    /**
+     * A part added to its message: the whole message once its last part arrives, else null. A
+     * message past {@code requestBodyInspectionBytes} closes the session with 1009 (in monitor
+     * mode it's logged and handed on whole).
+     */
+    private WebSocketMessage<?> assembled(WebSocketSession session, WebSocketMessage<?> message) throws Exception {
+        Parts pending = parts.computeIfAbsent(session.getId(), key -> new Parts());
+        byte[] chunk;
+        if (message instanceof BinaryMessage binary) {
+            ByteBuffer buffer = binary.getPayload().asReadOnlyBuffer();
+            chunk = new byte[buffer.remaining()];
+            buffer.get(chunk);
+            pending.isBinary = true;
+            pending.binary.write(chunk, 0, chunk.length);
+        } else if (message instanceof TextMessage text) {
+            chunk = text.getPayload().getBytes(StandardCharsets.UTF_8);
+            pending.text.append(text.getPayload());
+        } else {
+            parts.remove(session.getId());
+            return message;
+        }
+        pending.bytes += chunk.length;
+        if (pending.bytes > Math.max(1, config.requestBodyInspectionBytes)) {
+            String rule = AiwafMessageCore.checkTooLarge(config, path(session));
+            if (rule != null) {
+                parts.remove(session.getId());
+                session.close(new CloseStatus(AiwafMessageCore.closeCode(rule), "aiwaf"));
+                return null;
+            }
+            // Monitor mode: logged; what's put together goes on, and the rest of the message as it comes.
+            WebSocketMessage<?> sofar = pending.isBinary ? new BinaryMessage(pending.binary.toByteArray(), message.isLast())
+                    : new TextMessage(pending.text.toString(), message.isLast());
+            if (message.isLast()) parts.remove(session.getId());
+            else {
+                pending.passing = true;
+                pending.text.setLength(0);
+                pending.binary.reset();
+            }
+            super.handleMessage(session, sofar);
+            return null;
+        }
+        if (!message.isLast()) return null;
+        parts.remove(session.getId());
+        return pending.isBinary ? new BinaryMessage(pending.binary.toByteArray(), true) : new TextMessage(pending.text.toString(), true);
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
+        parts.remove(session.getId());
+        String ip = counted.remove(session.getId());
+        if (ip != null) connections.release(ip);
+        // A session refused as it opened was never the wrapped handler's.
+        if (refused.remove(session.getId())) return;
+        super.afterConnectionClosed(session, closeStatus);
+    }
+
+    private static String path(WebSocketSession session) {
+        return session.getUri() == null ? "" : session.getUri().getPath();
     }
 }

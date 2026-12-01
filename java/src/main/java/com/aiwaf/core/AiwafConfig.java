@@ -222,6 +222,14 @@ public final class AiwafConfig {
     public List<String> strictInputsAllow = new ArrayList<>();
     /** Path prefixes strict inputs skips, as /webhooks/ or /legacy/*. */
     public List<String> strictInputsExempt = new ArrayList<>();
+    /**
+     * WebSocket handshakes: the Origins allowed (exact, https://*.example.com for any subdomain,
+     * or *; empty allows any), and how many connections one client address may hold open (0 for
+     * no limit). Checked by AiwafWebSocketHandler and AiwafEndpoint before the app sees the
+     * connection; a refusal closes it with 1008 (in monitor mode it's logged and allowed).
+     */
+    public List<String> websocketAllowedOrigins = new ArrayList<>();
+    public int websocketMaxConnectionsPerIp = 0;
     public boolean allowCompressedRequestBodies = false;
     public int maxRuntimeStateEntries = 10_000;
     public int maxParameterCount = 200;

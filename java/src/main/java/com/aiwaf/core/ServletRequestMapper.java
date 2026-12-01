@@ -113,7 +113,7 @@ public final class ServletRequestMapper {
         return (remote == null || remote.isBlank()) ? "127.0.0.1" : remote;
     }
 
-    private static boolean isIpLiteral(String value) {
+    static boolean isIpLiteral(String value) {
         return CidrUtil.isLiteral(value);
     }
 

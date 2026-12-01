@@ -6,6 +6,23 @@
   0.2.19 (`rust-v0.2.19`) before tagging `python-v1.3.5`: Python 1.3.5 requires
   `aiwaf-rust>=0.2.19`, the first engine that reads the renamed list files. npm 1.3.5 requires
   `aiwaf-wasm ^0.2.15`, so `js-v1.3.5` can follow `wasm-v0.2.15`.
+- **WebSocket handshakes are checked, in every runtime:** the guards only checked messages, so
+  a page on another site could open a socket to the app, and one client could hold open as many
+  connections as it liked, unless the app or its proxy stopped them. Each guard now also checks
+  the handshake before the app hears of the connection: its Origin
+  (`AIWAF_WEBSOCKET_ALLOWED_ORIGINS`), an `authorize` hook the app passes, and connections per
+  client address (`AIWAF_WEBSOCKET_MAX_CONNECTIONS_PER_IP`). Each is off until set, and monitor
+  mode logs a refusal and lets the connection in. This covers ASGI `WebSocketGuard`,
+  Flask-SocketIO's `guard_socketio`, Node.js `ws` (in `verifyClient`) and Socket.IO (in
+  `allowRequest`), Spring's `AiwafWebSocketHandler`, and Jakarta's new
+  `AiwafEndpoint.Handshake` configurator. Java reads `websocketAllowedOrigins` and
+  `websocketMaxConnectionsPerIp` from the environment, `security` config, and Spring's
+  `aiwaf.websocket.*` properties.
+- **Spring WebSocket messages sent in parts are checked whole:** `AiwafWebSocketHandler`
+  checked each partial callback on its own, so an attack split across frames passed when the
+  wrapped handler took partial messages. The wrapper now asks Spring for whole messages, and puts
+  together any parts that still arrive, up to `requestBodyInspectionBytes`, as `AiwafEndpoint`
+  does.
 - **Hapi's `request.payload` is read as the body:** Node.js `init` skipped it, so a Hapi handler
   that read `request.payload.sku` listed nothing, and one that handed the whole payload on was
   marked complete. Named payload reads are now inputs at the body location, and a payload used

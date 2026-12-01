@@ -69,6 +69,11 @@ public final class AiwafMessageCore {
         return "monitor".equals(mode) ? null : "payload_inspection_limit";
     }
 
+    /** Logs a handshake refusal or other WebSocket event, as findings are logged. */
+    static void report(String mode, String path, String rule) {
+        logFinding(mode, path, rule);
+    }
+
     private static void logFinding(String mode, String path, String rule) {
         Map<String, String> line = new LinkedHashMap<>();
         line.put("event", "aiwaf.websocket");

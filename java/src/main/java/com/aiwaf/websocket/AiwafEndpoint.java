@@ -33,10 +33,9 @@ import java.util.concurrent.TimeUnit;
  * session with 1008 (1009 when too large to check). It follows {@code sqlInjectionMode} (including
  * via {@link AiwafConfig#applyProfile(String)}).
  *
- * <p>This wrapper inspects post-handshake messages only: use
- * {@code ServerEndpointConfig.Configurator.checkOrigin} / {@code modifyHandshake} (or servlet
- * filters mapped to the upgrade path) for Origin checks, authentication, and connection limits.
- * {@code requestBodyInspectionBytes} caps per-message inspection size, not message rate limits.
+ * <p>To check the handshake too (Origin, an authorize hook, connections per client address),
+ * register it through {@link Handshake} instead. {@code requestBodyInspectionBytes} caps
+ * per-message inspection size, not message rate limits.
  *
  * <p>The wrapped endpoint's message handlers are checked: text ({@code String}) and binary
  * ({@code ByteBuffer} or {@code byte[]}). {@link MessageHandler.Partial} parts are buffered up to
@@ -75,13 +74,128 @@ public class AiwafEndpoint extends Endpoint {
         }
     }
 
+    /** Connections open per client address, shared by the endpoints one Handshake makes. */
+    private final com.aiwaf.core.WebSocketHandshakeCore.Connections connections;
+    /** The address each counted session holds; sessions refused at open, which the app never saw. */
+    private final Map<Session, String> counted = new ConcurrentHashMap<>();
+    private final java.util.Set<Session> refused = ConcurrentHashMap.newKeySet();
+    static final String IP_PROPERTY = "aiwaf.handshake.ip";
+    static final String AUTHORIZED_PROPERTY = "aiwaf.handshake.authorized";
+    private static final java.util.concurrent.atomic.AtomicBoolean WARNED_NO_ADDRESS = new java.util.concurrent.atomic.AtomicBoolean();
+
     public AiwafEndpoint(Endpoint delegate, AiwafConfig config) {
+        this(delegate, config, new com.aiwaf.core.WebSocketHandshakeCore.Connections());
+    }
+
+    AiwafEndpoint(Endpoint delegate, AiwafConfig config, com.aiwaf.core.WebSocketHandshakeCore.Connections connections) {
         this.delegate = delegate;
         this.config = config;
+        this.connections = connections;
+    }
+
+    /**
+     * A configurator that checks each handshake before the app sees the connection, and makes
+     * the AiwafEndpoint for it: use it as {@code ServerEndpointConfig.Builder.create(AiwafEndpoint.class,
+     * "/chat").configurator(new AiwafEndpoint.Handshake(new ChatEndpoint(), config))}. Its Origin
+     * must be in {@code websocketAllowedOrigins} (refused with 403 during the handshake);
+     * {@code authorize}, when given, must accept the handshake request, and the client's address
+     * may hold at most {@code websocketMaxConnectionsPerIp} connections (both refused with 1008
+     * as the connection opens, before the wrapped endpoint's onOpen). The address comes from the
+     * container (Tomcat's handshake request), through trusted proxies as HTTP requests resolve it;
+     * where the container doesn't give it, the limit isn't applied and a warning says so once.
+     */
+    public static class Handshake extends jakarta.websocket.server.ServerEndpointConfig.Configurator {
+        private final Endpoint inner;
+        private final AiwafConfig config;
+        private final java.util.function.Predicate<jakarta.websocket.server.HandshakeRequest> authorize;
+        private final com.aiwaf.core.WebSocketHandshakeCore.Connections connections = new com.aiwaf.core.WebSocketHandshakeCore.Connections();
+
+        public Handshake(Endpoint inner, AiwafConfig config) {
+            this(inner, config, null);
+        }
+
+        public Handshake(Endpoint inner, AiwafConfig config, java.util.function.Predicate<jakarta.websocket.server.HandshakeRequest> authorize) {
+            this.inner = inner;
+            this.config = config;
+            this.authorize = authorize;
+        }
+
+        @Override
+        public <T> T getEndpointInstance(Class<T> type) {
+            return type.cast(new AiwafEndpoint(inner, config, connections));
+        }
+
+        @Override
+        public boolean checkOrigin(String origin) {
+            if (com.aiwaf.core.WebSocketHandshakeCore.originAllowed(origin, config.websocketAllowedOrigins)) return true;
+            return !com.aiwaf.core.WebSocketHandshakeCore.refuse(config, "", "websocket_origin");
+        }
+
+        @Override
+        public void modifyHandshake(jakarta.websocket.server.ServerEndpointConfig sec, jakarta.websocket.server.HandshakeRequest request,
+                                    jakarta.websocket.HandshakeResponse response) {
+            if (authorize != null) {
+                boolean allowed;
+                try {
+                    allowed = authorize.test(request);
+                } catch (RuntimeException ex) {
+                    allowed = false; // A failing hook lets no one in.
+                }
+                sec.getUserProperties().put(AUTHORIZED_PROPERTY, allowed);
+            }
+            String peer = peerAddress(request);
+            if (peer != null) {
+                sec.getUserProperties().put(IP_PROPERTY, com.aiwaf.core.WebSocketHandshakeCore.clientIp(
+                        peer, first(request, "X-Forwarded-For"), first(request, "X-Real-IP"), config));
+            }
+        }
+
+        private static String first(jakarta.websocket.server.HandshakeRequest request, String name) {
+            for (Map.Entry<String, List<String>> header : request.getHeaders().entrySet()) {
+                if (header.getKey() != null && header.getKey().equalsIgnoreCase(name) && !header.getValue().isEmpty()) {
+                    return header.getValue().get(0);
+                }
+            }
+            return null;
+        }
+
+        /** The peer's address from the container's handshake request (Tomcat keeps the servlet request), or null. */
+        static String peerAddress(jakarta.websocket.server.HandshakeRequest request) {
+            try {
+                java.lang.reflect.Field field = request.getClass().getDeclaredField("request");
+                field.setAccessible(true);
+                return field.get(request) instanceof jakarta.servlet.ServletRequest servlet ? servlet.getRemoteAddr() : null;
+            } catch (ReflectiveOperationException | RuntimeException ex) {
+                return null;
+            }
+        }
     }
 
     @Override
     public void onOpen(Session session, EndpointConfig endpointConfig) {
+        String rule = null;
+        Map<String, Object> handshake = session.getUserProperties();
+        if (handshake == null) handshake = Map.of();
+        if (Boolean.FALSE.equals(handshake.get(AUTHORIZED_PROPERTY))) rule = "websocket_unauthorized";
+        Object ip = handshake.get(IP_PROPERTY);
+        if (rule == null && config.websocketMaxConnectionsPerIp > 0) {
+            if (ip instanceof String address) {
+                if (connections.acquire(address, config.websocketMaxConnectionsPerIp)) counted.put(session, address);
+                else rule = "websocket_connection_limit";
+            } else if (WARNED_NO_ADDRESS.compareAndSet(false, true)) {
+                java.util.logging.Logger.getLogger("com.aiwaf.websocket").warning("AIWAF can't limit WebSocket connections per address: "
+                        + "the container doesn't give AiwafEndpoint.Handshake the client's address. Limit them at the proxy.");
+            }
+        }
+        if (rule != null && com.aiwaf.core.WebSocketHandshakeCore.refuse(config, sessionPath(session), rule)) {
+            refused.add(session);
+            try {
+                session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "aiwaf"));
+            } catch (IOException ignored) {
+                // The client is gone already.
+            }
+            return;
+        }
         delegate.onOpen(checkedSession(session), endpointConfig);
     }
 
@@ -89,6 +203,10 @@ public class AiwafEndpoint extends Endpoint {
     public void onClose(Session session, CloseReason closeReason) {
         sending.remove(session);
         partialBuffers.remove(session);
+        String ip = counted.remove(session);
+        if (ip != null) connections.release(ip);
+        // A session refused as it opened was never the wrapped endpoint's.
+        if (refused.remove(session)) return;
         delegate.onClose(session, closeReason);
     }
 

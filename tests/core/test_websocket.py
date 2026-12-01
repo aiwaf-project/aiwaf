@@ -150,3 +150,82 @@ def test_the_apps_own_setting_outranks_the_environment(monkeypatch):
     assert resolve_websocket_mode("off", app=flask_like) == "off"
     assert resolve_websocket_mode(app=SimpleNamespace(config={})) == "block"
 
+
+
+def test_the_asgi_handshake_is_checked_before_the_app(caplog):
+    import asyncio
+
+    from aiwaf.core.websocket import HandshakeGate, WebSocketGuard, origin_allowed
+
+    assert origin_allowed("https://a.example.com", ["https://*.example.com"])
+    assert not origin_allowed("https://a.example.com:8443", ["https://*.example.com"])
+    assert origin_allowed(None, ["https://app.example.com"]) and origin_allowed("https://x", [])
+    assert origin_allowed("https://x", ["*"])
+    with pytest.raises(ValueError):
+        HandshakeGate(max_connections_per_ip=-1)
+
+    entered = []
+
+    async def app(scope, receive, send):
+        entered.append((await receive())["type"])
+        await send({"type": "websocket.accept"})
+
+    async def authorize(scope):
+        return scope.get("query_string") != b"token=bad"
+
+    guard = WebSocketGuard(app, allowed_origins="https://app.example.com", max_connections_per_ip=1, authorize=authorize)
+
+    async def connect(origin=None, query=b"", client=("203.0.113.9", 1)):
+        sent = []
+        headers = [(b"origin", origin.encode())] if origin else []
+        scope = {"type": "websocket", "path": "/ws", "headers": headers, "client": client, "query_string": query}
+        queue = [{"type": "websocket.connect"}]
+
+        async def receive():
+            return queue.pop(0) if queue else {"type": "websocket.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await guard(scope, receive, send)
+        return sent
+
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        assert asyncio.run(connect("https://evil.example")) == [{"type": "websocket.close", "code": 1008}]
+        assert asyncio.run(connect(query=b"token=bad")) == [{"type": "websocket.close", "code": 1008}]
+        assert asyncio.run(connect("https://app.example.com")) == [{"type": "websocket.accept"}]
+    assert entered == ["websocket.connect"]
+    # The count is released when the connection ends; at the limit, the next is refused.
+    gate = guard.gate
+    assert gate.acquire("203.0.113.9") and not gate.acquire("203.0.113.9")
+    with caplog.at_level(logging.WARNING, logger="aiwaf.websocket"):
+        assert asyncio.run(connect()) == [{"type": "websocket.close", "code": 1008}]
+    gate.release("203.0.113.9")
+    gate.release("203.0.113.9")
+    assert asyncio.run(connect()) == [{"type": "websocket.accept"}]
+    rules = [json.loads(record.getMessage())["rule"] for record in caplog.records]
+    assert rules == ["websocket_origin", "websocket_unauthorized", "websocket_connection_limit"]
+    # Monitor: logged and let in; a scope that doesn't start with connect goes straight on.
+    monitored = WebSocketGuard(app, mode="monitor", allowed_origins=["https://app.example.com"])
+    guard = monitored
+    assert asyncio.run(connect("https://evil.example")) == [{"type": "websocket.accept"}]
+    sync_gate = HandshakeGate(authorize=lambda subject: subject == "ok")
+    assert sync_gate.refusal_sync(None, "ok") is None and sync_gate.refusal_sync(None, "no") == "websocket_unauthorized"
+    assert HandshakeGate(allowed_origins="https://a").refusal_sync("https://b", None) == "websocket_origin"
+
+    async def odd():
+        sent = []
+        scope = {"type": "websocket", "path": "/ws", "headers": [], "client": None}
+
+        async def receive():
+            return {"type": "websocket.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await WebSocketGuard(app, allowed_origins="https://a")(scope, receive, send)
+        return sent
+
+    entered.clear()
+    asyncio.run(odd())
+    assert entered == ["websocket.disconnect"]
