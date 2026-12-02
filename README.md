@@ -82,9 +82,10 @@ FastAPI's `AIWAFConfig` (or `AIWAF(app, profile=...)`), the Node.js options, the
 
 Use `monitor` to try AIWAF on real traffic before turning it on. Its log lines go to the
 `aiwaf.monitor` logger in Python, `console.warn` in Node.js and `com.aiwaf.monitor` in Java.
-Monitor runs the regular middleware, where every block decision can be logged instead: the
-automatic native pipeline stays off, and a native pipeline chosen explicitly refuses to start.
-Java's request body size limit still applies.
+Monitor runs in the native pipeline too (aiwaf-rust 0.2.20 and aiwaf-wasm 0.2.16 or later), which
+logs what it would block; its rate and honeypot state live under separate monitor namespaces, so a
+monitored run never touches the live counters. Where the native pipeline can't start, the regular
+middleware runs in monitor mode instead. Java's request body size limit still applies.
 
 ## Client IP addresses and proxies
 
@@ -2257,9 +2258,9 @@ This release is Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
 `aiwaf-wasm 0.2.16`: WebSocket handshake checks (Origin, an authorize hook, connections per
 address) and message-rate limits in every runtime, and a native monitor mode that logs what it
 would block. Publish `aiwaf-rust 0.2.20` before Python 1.3.6, whose native monitor mode needs it.
-Publish `aiwaf-wasm 0.2.16` before npm 1.3.6, then run `npm install aiwaf-wasm@^0.2.16` in `js/`
-so `package.json` and the lockfile require it, and commit that before tagging `js-v1.3.6`. Java
-1.4.0 isn't on Maven Central yet, so it keeps its number.
+npm 1.3.6 declares `aiwaf-wasm ^0.2.15`, which installs 0.2.16; before the next npm release, run
+`npm install aiwaf-wasm@^0.2.16` in `js/` so `package.json` and the lockfile require it. Java 1.4.0,
+with the WebSocket handshake checks, message rate and Spring's 403 interceptor, is on Maven Central.
 
 ## Security and limitations
 

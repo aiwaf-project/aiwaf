@@ -1,13 +1,13 @@
 # Changelog
 
-## Python 1.3.6 / aiwaf-rust 0.2.20 / Node.js 1.3.6 / WASM 0.2.16 / Java 1.4.0 — prepared release
+## Python 1.3.6 / aiwaf-rust 0.2.20 / Node.js 1.3.6 / WASM 0.2.16 / Java 1.4.0 — released
 
 - **Release note:** publish aiwaf-rust 0.2.20 (`rust-v0.2.20`) before tagging `python-v1.3.6`:
   Python 1.3.6 requires `aiwaf-rust>=0.2.20`, whose native pipeline runs in monitor mode. Publish
   aiwaf-wasm 0.2.16 (`wasm-v0.2.16`) before npm 1.3.6, then run `npm install
   aiwaf-wasm@^0.2.16` in `js/` and commit the updated `package.json` and lockfile before tagging
   `js-v1.3.6`. Until 0.2.16 is on npm, the lockfile can't require it: `npm ci` in the WASM
-  publish workflow would fail. Java 1.4.0 isn't on Maven Central yet.
+  publish workflow would fail. Java 1.4.0 is on Maven Central.
 - **Monitor mode runs the native pipeline:** with `AIWAF_PROFILE=monitor`, Django, Flask, FastAPI
   and Node.js fell back to the regular middleware. The Rust and WASM pipelines now run in monitor
   mode, logging what they would block (`would_block`) without blocking. Their rate and honeypot
