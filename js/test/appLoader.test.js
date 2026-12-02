@@ -83,8 +83,45 @@ describe('loadApp', () => {
     await fastify.app.close();
   });
 
+  test('finds a Fastify, Hapi or Koa app that starts serving without exporting itself', async () => {
+    const fastify = await loadApp({ app: fixture('noexport', 'fastify.js') });
+    expect(fastify.framework).toBe('fastify');
+    expect(fastify.app.printRoutes({ commonPrefix: false })).toContain('/orders');
+    expect(fastify.app.server.listening).toBe(false);
+    const hapi = await loadApp({ app: fixture('noexport', 'hapi.js') });
+    expect(hapi.framework).toBe('hapi');
+    expect(hapi.app.table().map(route => route.path).sort()).toEqual(['/items', '/items/{id}']);
+    expect(hapi.app.listener.listening).toBe(false);
+    const koa = await loadApp({ app: fixture('noexport', 'koa.js') });
+    expect(koa.framework).toBe('koa');
+    expect(koa.app.middleware[0].router.stack.map(layer => layer.path)).toEqual(['/items/:id', '/items']);
+    // http.createServer(app.callback()): the app serving, not the one made after it.
+    const callback = await loadApp({ app: fixture('noexport', 'koa-callback.js') });
+    expect(callback.app.middleware[0].router.stack[0].path).toBe('/served');
+    // An instance made but never started is still the app, once the wait is over.
+    const unstarted = await loadApp({ app: fixture('noexport', 'fastify-unstarted.js'), waitMs: 50 });
+    expect(unstarted.app.printRoutes({ commonPrefix: false })).toContain('/later');
+    await Promise.all([fastify.app.close(), unstarted.app.close()]);
+  });
+
+  test('an exported app comes before one only created, and --export doesn\'t fall back', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-created-'));
+    try {
+      const file = path.join(dir, 'app.js');
+      fs.writeFileSync(file, `const Koa = require(${JSON.stringify(require.resolve('koa'))});
+const express = require(${JSON.stringify(require.resolve('express'))});
+new Koa();
+module.exports = { app: express(), notApp: 1 };
+`);
+      expect((await loadApp({ app: file, waitMs: 0 })).framework).toBe('express');
+      await expect(loadApp({ app: file, exportName: 'notApp', waitMs: 0 })).rejects.toThrow(/its export notApp isn't/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('explains what went wrong', async () => {
-    await expect(loadApp({ app: fixture('express', 'notapp.js'), waitMs: 0 })).rejects.toThrow(/exports no Express, Fastify, Hapi, Koa, Nest or Sails app/);
+    await expect(loadApp({ app: fixture('express', 'notapp.js'), waitMs: 0 })).rejects.toThrow(/exports no Express, Fastify, Hapi, Koa, Nest or Sails app, and neither starts nor creates one/);
     await expect(loadApp({ app: fixture('express', 'notapp.js'), exportName: 'app', waitMs: 0 })).rejects.toThrow(/its export app isn't/);
     await expect(loadApp({ app: fixture('express', 'broken.js') })).rejects.toThrow(/Couldn't load .*database unreachable/);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-ts-'));
@@ -132,6 +169,47 @@ describe('captureFastifyRoutes', () => {
     const cache = { [resolved]: { exports: {} } };
     captureFastifyRoutes(fixture('fastify', 'app.js'), cache, () => ({}))();
     expect(cache[resolved].exports).toEqual({});
+  });
+});
+
+describe('captureAppInstances', () => {
+  test('records each Hapi server and Koa app made, marks Koa handlers with their app, and undoes it', () => {
+    const { captureAppInstances } = require('../lib/appLoader');
+    const at = fixture('noexport', 'koa.js');
+    const hapiFile = require.resolve('@hapi/hapi', { paths: [fixture('noexport')] });
+    const koaFile = require.resolve('koa', { paths: [fixture('noexport')] });
+    const server = function server(options) { return { options, table() {}, route() {} }; };
+    const hapi = { server, Server: server, version: '21' };
+    class Koa {
+      constructor() { this.middleware = []; }
+      callback() { return () => {}; }
+      static get default() { return this; }
+    }
+    Koa.HttpError = Error;
+    const cache = { [hapiFile]: { exports: hapi }, [koaFile]: { exports: Koa } };
+    const load = file => cache[file].exports;
+    const made = [];
+    const restore = captureAppInstances(at, app => made.push(app), cache, load);
+    const Hapi = cache[hapiFile].exports;
+    const WrappedKoa = cache[koaFile].exports;
+    expect(Hapi.server).toBe(Hapi.Server);
+    expect(Hapi.version).toBe('21');
+    const first = Hapi.server({ port: 1 });
+    const second = new Hapi.Server({ port: 2 });
+    class MyApp extends WrappedKoa {}
+    const app = new WrappedKoa();
+    const sub = new MyApp();
+    expect([WrappedKoa.default, WrappedKoa.HttpError, app instanceof Koa, sub instanceof MyApp]).toEqual([WrappedKoa, Error, true, true]);
+    expect(made).toEqual([first, second, app, sub]);
+    expect(app.callback()[Symbol.for('aiwaf.init.koaApp')]).toBe(app);
+    restore();
+    expect(cache[hapiFile].exports).toBe(hapi);
+    expect(cache[koaFile].exports).toBe(Koa);
+  });
+
+  test('leaves things alone when neither framework is there', () => {
+    const { captureAppInstances } = require('../lib/appLoader');
+    expect(() => captureAppInstances(path.join(os.tmpdir(), 'no-such-app', 'app.js'), () => {})()).not.toThrow();
   });
 });
 

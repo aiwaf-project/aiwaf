@@ -1,5 +1,18 @@
 # Changelog
 
+## Node.js 1.3.7 — unreleased
+
+- **Release note:** npm 1.3.7 requires `aiwaf-wasm ^0.2.16`, already on npm; no other package
+  changes. Tag `js-v1.3.7`.
+- **Node.js `init` and `manifest` find unexported Fastify, Hapi and Koa apps:** an app that only
+  called `app.listen()`, `server.start()` or `http.createServer(app.callback()).listen()` was
+  found only for Express, so these failed with "No app found" unless the app was exported or
+  routes were passed with `--routes`. While the app loads, the project's own Fastify factory,
+  `Hapi.server` / `Hapi.Server` and Koa class now record each instance they make. The app is the
+  one serving a recorded server, or, once the wait is over, the last one made. Exports still
+  come first, `--export` never falls back, and `listen()` is still recorded rather than bound.
+  The "No app found" message now says the file "neither starts nor creates" an app.
+
 ## Python 1.3.6 / aiwaf-rust 0.2.20 / Node.js 1.3.6 / WASM 0.2.16 / Java 1.4.0 — released
 
 - **Release note:** publish aiwaf-rust 0.2.20 (`rust-v0.2.20`) before tagging `python-v1.3.6`:

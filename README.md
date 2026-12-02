@@ -44,7 +44,7 @@ Python 1.3.5, Rust/Python 0.2.19, Node.js 1.3.5, WASM 0.2.15, and Java 1.4.0 are
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
 | Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.6` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.6` | Express and Node framework middleware |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.7` | Express and Node framework middleware |
 | Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.20` | Native Python acceleration and JSON model inference |
 | WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.16` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.0` | Spring MVC and Jakarta Servlet protection |
@@ -2243,7 +2243,7 @@ Release versions and tags must match the relevant manifest.
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
 | Python `aiwaf` | `pyproject.toml` | `python-v1.3.6` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.3.6` | `npm-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.3.7` | `npm-publish.yml` |
 | PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.20` | `rust-publish.yml` |
 | npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.16` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.0` | `java-publish.yml` |
@@ -2258,9 +2258,11 @@ This release is Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
 `aiwaf-wasm 0.2.16`: WebSocket handshake checks (Origin, an authorize hook, connections per
 address) and message-rate limits in every runtime, and a native monitor mode that logs what it
 would block. Publish `aiwaf-rust 0.2.20` before Python 1.3.6, whose native monitor mode needs it.
-npm 1.3.6 declares `aiwaf-wasm ^0.2.15`, which installs 0.2.16; before the next npm release, run
-`npm install aiwaf-wasm@^0.2.16` in `js/` so `package.json` and the lockfile require it. Java 1.4.0,
+npm 1.3.6 declares `aiwaf-wasm ^0.2.15`, which installs 0.2.16. Java 1.4.0,
 with the WebSocket handshake checks, message rate and Spring's 403 interceptor, is on Maven Central.
+
+npm `aiwaf 1.3.7` follows on its own: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi and Koa
+apps that start serving without exporting themselves, and it requires `aiwaf-wasm ^0.2.16`.
 
 ## Security and limitations
 

@@ -5,9 +5,10 @@
 //
 // Loading runs the app's own module code. Servers it starts are stopped from binding a port:
 // listen() is recorded instead, which is also how an app that only calls app.listen() without
-// exporting anything is found. Its callback still runs, and 'listening' is still emitted, with
-// address() giving the port asked for: an app that waits for them (Sails' lift(), a factory
-// awaiting app.listen()) gets ready without serving.
+// exporting anything is found (Fastify, Hapi and Koa ones through the instances their own
+// factories made while the app loaded). Its callback still runs, and 'listening' is still
+// emitted, with address() giving the port asked for: an app that waits for them (Sails' lift(),
+// a factory awaiting app.listen()) gets ready without serving.
 
 const fs = require('fs');
 const net = require('net');
@@ -85,12 +86,20 @@ function exportCandidates(namespace, exportName) {
     .filter(item => item !== undefined);
 }
 
-// The Express app a server started with app.listen() or http.createServer(app) serves.
-function appFromServer(server) {
+// The app a Koa request handler (app.callback()) serves, so a server started with app.listen()
+// or http.createServer(app.callback()) leads back to it.
+const SERVES = Symbol.for('aiwaf.init.koaApp');
+
+/**
+ * The app a recorded server serves: an Express app (app.listen(), http.createServer(app)), a Koa
+ * app's handler, or a Fastify or Hapi instance the app created whose server it is.
+ */
+function appFromServer(server, created = []) {
   for (const listener of server.listeners('request')) {
     if (frameworkOf(listener)) return listener;
+    if (listener && frameworkOf(listener[SERVES])) return listener[SERVES];
   }
-  return null;
+  return created.find(app => app.server === server || app.listener === server) || null;
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -109,23 +118,25 @@ const OWNER = Symbol.for('aiwaf.fastify.routeOwner');
  */
 const NOTHING = () => {};
 
-function captureFastifyRoutes(file, cache = require.cache, load = require) {
-  let resolved;
+// The app's own copy of a package, loaded, with its require.cache entry; null if it has none.
+function loadPackage(file, name, cache, load) {
   try {
-    resolved = require('module').createRequire(file).resolve('fastify');
+    const resolved = require('module').createRequire(file).resolve(name);
+    const exports = load(resolved);
+    const cached = cache[resolved];
+    return cached ? { exports, cached } : null;
   } catch (_) {
-    return NOTHING;
+    return null;
   }
-  let original;
-  try {
-    original = load(resolved);
-  } catch (_) {
-    return NOTHING;
-  }
-  const cached = cache[resolved];
-  if (typeof original !== 'function' || !cached) return NOTHING;
+}
+
+function captureFastifyRoutes(file, cache = require.cache, load = require, onCreate = NOTHING) {
+  const found = loadPackage(file, 'fastify', cache, load);
+  if (!found || typeof found.exports !== 'function') return NOTHING;
+  const { exports: original, cached } = found;
   const wrapped = function aiwafCapturingFastify(...args) {
     const instance = original.apply(this, args);
+    onCreate(instance);
     try {
       const routes = [];
       Object.defineProperty(instance, ROUTES, { value: routes, enumerable: false });
@@ -140,6 +151,71 @@ function captureFastifyRoutes(file, cache = require.cache, load = require) {
   wrapped.fastify = wrapped;
   cached.exports = wrapped;
   return () => { cached.exports = original; };
+}
+
+// Calls onCreate with each instance a constructor or factory makes, called or used with new
+// (a subclass's super() included); reading a property that is the original gives the wrapper.
+function recordingProxy(original, onCreate) {
+  const proxy = new Proxy(original, {
+    apply(target, self, args) {
+      const instance = Reflect.apply(target, self, args);
+      onCreate(instance);
+      return instance;
+    },
+    construct(target, args, newTarget) {
+      const instance = Reflect.construct(target, args, newTarget === proxy ? target : newTarget);
+      onCreate(instance);
+      return instance;
+    },
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      return value === target ? proxy : value;
+    }
+  });
+  return proxy;
+}
+
+/**
+ * Wraps the app's own Hapi (Hapi.server, Hapi.Server) and Koa (the Application class) while it
+ * loads, calling onCreate with each server or app they make, so an app that starts listening
+ * without exporting itself is still found. A Koa app's callback() handler is marked with the
+ * app it serves. Returns the function that undoes it.
+ */
+function captureAppInstances(file, onCreate, cache = require.cache, load = require) {
+  const undo = [];
+  const hapi = loadPackage(file, '@hapi/hapi', cache, load);
+  if (hapi && hapi.exports && typeof hapi.exports === 'object') {
+    const original = hapi.exports;
+    const wrapped = { ...original };
+    for (const name of ['server', 'Server']) {
+      if (typeof original[name] === 'function') wrapped[name] = recordingProxy(original[name], onCreate);
+    }
+    if (original.server === original.Server && wrapped.server) wrapped.Server = wrapped.server;
+    hapi.cached.exports = wrapped;
+    undo.push(() => { hapi.cached.exports = original; });
+  }
+  const koa = loadPackage(file, 'koa', cache, load);
+  if (koa && typeof koa.exports === 'function') {
+    const original = koa.exports;
+    koa.cached.exports = recordingProxy(original, app => {
+      onCreate(app);
+      if (!app || typeof app.callback !== 'function') return;
+      const callback = app.callback;
+      try {
+        Object.defineProperty(app, 'callback', {
+          configurable: true,
+          writable: true,
+          value: function callbackMarkingApp(...args) {
+            const handler = callback.apply(this, args);
+            try { Object.defineProperty(handler, SERVES, { value: this }); } catch (_) { /* a frozen handler */ }
+            return handler;
+          }
+        });
+      } catch (_) { /* a sealed app: it can still be found by being the last one made */ }
+    });
+    undo.push(() => { koa.cached.exports = original; });
+  }
+  return () => undo.forEach(restore => restore());
 }
 
 /**
@@ -165,7 +241,12 @@ async function loadApp(options = {}) {
   const file = resolveAppFile(options.app, cwd);
   const waitMs = Number.isFinite(options.waitMs) ? options.waitMs : 3000;
   const servers = [];
-  const restoreFastify = captureFastifyRoutes(file);
+  // Fastify, Hapi and Koa instances the app makes, in order: an app that listens without
+  // exporting itself is the one serving a recorded server, else the last one made.
+  const created = [];
+  const record = instance => { if (frameworkOf(instance)) created.push(instance); };
+  const restoreFastify = captureFastifyRoutes(file, require.cache, require, record);
+  const restoreInstances = captureAppInstances(file, record);
   const listen = net.Server.prototype.listen;
   // Records the server instead of binding a port. Its callback, and 'listening', still run (with
   // address() giving the port asked for), so an app waiting on them is ready; errors they throw
@@ -211,16 +292,18 @@ async function loadApp(options = {}) {
     const deadline = Date.now() + waitMs;
     while (!app) {
       for (const server of servers) {
-        app = appFromServer(server);
+        app = appFromServer(server, created);
         if (app) break;
       }
       if (app || Date.now() >= deadline) break;
       await sleep(25);
     }
+    // One the app made but hasn't started serving yet (or serves another way): the last one.
+    if (!app && !options.exportName && created.length) app = created[created.length - 1];
     if (!app) {
       const hint = options.exportName
         ? `its export ${options.exportName} isn't an Express, Fastify, Hapi, Koa, Nest or Sails app, or a function returning one`
-        : 'it exports no Express, Fastify, Hapi, Koa, Nest or Sails app and started no Express server';
+        : 'it exports no Express, Fastify, Hapi, Koa, Nest or Sails app, and neither starts nor creates one';
       throw new AppLoadError(`No app found in ${path.relative(cwd, file) || file}: ${hint}. `
         + 'Export the app (module.exports = app) or name it with --export.');
     }
@@ -243,9 +326,10 @@ async function loadApp(options = {}) {
     return { app, framework, file, exportName: options.exportName || null };
   } finally {
     restoreFastify();
+    restoreInstances();
     if (options.keepListenStub) originalListen = originalListen || listen;
     else net.Server.prototype.listen = listen;
   }
 }
 
-module.exports = { loadApp, restoreListen, frameworkOf, isSails, resolveAppFile, AppLoadError, ROUTES, OWNER, captureFastifyRoutes };
+module.exports = { loadApp, restoreListen, frameworkOf, isSails, resolveAppFile, AppLoadError, ROUTES, OWNER, captureFastifyRoutes, captureAppInstances };

@@ -64,6 +64,28 @@ describe('aiwaf init', () => {
     expect(lines.out.join('\n')).toMatch(/App: .*factory\.js \(export createApp\)/);
   });
 
+  test.each([
+    ['fastify.js', 'fastify', { '/health': ['GET'], '/orders': ['POST'] }],
+    ['hapi.js', 'hapi', { '/items/{id}': ['GET'], '/items': ['POST'] }],
+    ['koa.js', 'koa', { '/items/:id': ['GET'], '/items': ['POST'] }],
+    ['koa-callback.js', 'koa', { '/served': ['GET'] }]
+  ])('init and manifest find an unexported app started by %s', async (file, framework, expected) => {
+    const output = path.join(dir, 'paths.json');
+    const { lines, io } = capture();
+    expect(await runInit(['--app', fixture('noexport', file), '-o', output, '--no-audit'], io)).toBe(0);
+    expect(lines.out.join('\n')).toContain(`Framework: ${framework}`);
+    const routes = readRoutes(output);
+    expect(Object.keys(routes).sort()).toEqual(Object.keys(expected).sort());
+    for (const [route, methods] of Object.entries(expected)) expect(routes[route].methods).toEqual(methods);
+    // The module already ran here, so manifest loads it as a new CLI run does.
+    const manifest = path.join(dir, 'manifest.json');
+    const out = execFileSync(process.execPath, [CLI, 'manifest', '--app', fixture('noexport', file), '--output', manifest, '--no-audit'], {
+      cwd: dir, encoding: 'utf8', timeout: 30000
+    });
+    expect(JSON.parse(out)).toMatchObject({ ok: true, framework, routes: Object.keys(expected).length });
+    expect(Object.keys(readRoutes(manifest)).sort()).toEqual(Object.keys(expected).sort());
+  });
+
   test('says why when a Koa app has no router', async () => {
     const app = path.join(FIXTURES, 'koa', 'bare.js');
     fs.writeFileSync(app, "const Koa = require('koa');\nmodule.exports = new Koa();\n");
