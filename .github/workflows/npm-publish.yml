@@ -98,6 +98,7 @@ jobs:
           '
 
       - name: Verify packaged npm tarball in clean environment
+        timeout-minutes: 20
         run: python3 ../scripts/verify_release_artifacts.py --target npm --npm-tarball "${{ steps.pack.outputs.tarball }}"
 
       - name: Stage package for npm approval

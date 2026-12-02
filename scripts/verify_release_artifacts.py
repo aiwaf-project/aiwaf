@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import shutil
+import signal
 import site
 import subprocess
 import sys
@@ -18,8 +19,51 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, cwd=str(cwd), env=env, text=True, capture_output=True)
+# How long one command may take before the gate stops it and fails, printing what it wrote.
+COMMAND_TIMEOUT = int(os.environ.get("AIWAF_RELEASE_GATE_TIMEOUT", "600"))
+
+
+def run(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    timeout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Runs cmd with no stdin, in its own process group, killed with its children after timeout."""
+    limit = timeout or COMMAND_TIMEOUT
+    print(f"[release-gate] $ {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=os.name == "posix",
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        # Kill the whole group: a child left holding the pipes would otherwise block communicate().
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        try:
+            stdout, stderr = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", ""
+        raise RuntimeError(
+            f"Command timed out after {limit}s: {' '.join(cmd)}\n"
+            f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+        ) from None
+    proc = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
@@ -50,7 +94,9 @@ def verify_npm_artifact(tmp: Path, tarball_path: Path | None = None) -> None:
 
         pack_proc = run(["npm", "pack", "--json"], cwd=stage)
         pack_info = json.loads(pack_proc.stdout)
-        tarball = stage / pack_info[0]["filename"]
+        # npm 11 prints a list; npm 12 an object keyed by package name.
+        pack_entry = pack_info[0] if isinstance(pack_info, list) else pack_info["aiwaf"]
+        tarball = stage / pack_entry["filename"]
         assert tarball.is_file(), f"Missing tarball {tarball}"
 
     with tarfile.open(tarball, "r:gz") as tf:
@@ -133,6 +179,7 @@ const cli = path.join(consumerDir, 'node_modules', 'aiwaf', 'bin', 'aiwaf.js');
 
 async function main() {{
   // 1. Typo & complete: false on Express app
+  console.log('[npm gate] init with inputs files');
   const expressDir = path.join(consumerDir, 'express-typo');
   fs.mkdirSync(expressDir, {{ recursive: true }});
   fs.writeFileSync(path.join(expressDir, 'app.js'), `
@@ -150,7 +197,8 @@ module.exports = app;
   const typoRun = spawnSync(process.execPath, [cli, 'init', '--app', 'app.js', '--source', '.', '--output', manifestPath], {{
     cwd: expressDir,
     env: {{ ...process.env, AIWAF_INPUTS_FILE: typoFile }},
-    encoding: 'utf8'
+    encoding: 'utf8',
+    timeout: 120000
   }});
   assert.equal(typoRun.status, 1, `Expected exit 1 on typo, got ${{typoRun.status}}: ${{typoRun.stderr}}`);
   assert.match(typoRun.stderr, /typo-inputs\\.json/);
@@ -163,7 +211,8 @@ module.exports = app;
   const okRun = spawnSync(process.execPath, [cli, 'init', '--app', 'app.js', '--source', '.', '--output', manifestPath], {{
     cwd: expressDir,
     env: {{ ...process.env, AIWAF_INPUTS_FILE: validFile }},
-    encoding: 'utf8'
+    encoding: 'utf8',
+    timeout: 120000
   }});
   assert.equal(okRun.status, 0, okRun.stderr);
   const validManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -173,6 +222,7 @@ module.exports = app;
   assert.doesNotMatch(okRun.stdout, /Routes needing an explicit declaration/);
 
   // 2. Open-webhook check (omitted, true, false) in regular & WASM modes
+  console.log('[npm gate] open webhooks');
   for (const [label, extraProp, expectedComplete, expectedStatus] of [
     ['omitted', undefined, false, 200],
     ['true', true, false, 200],
@@ -198,7 +248,8 @@ module.exports = app;
     const gen = spawnSync(process.execPath, [cli, 'init', '--app', 'app.js', '--source', '.', '--output', hookManifest], {{
       cwd: hookDir,
       env: {{ ...process.env, AIWAF_OPENAPI_SPEC: specFile }},
-      encoding: 'utf8'
+      encoding: 'utf8',
+      timeout: 120000
     }});
     assert.equal(gen.status, 0, gen.stderr);
     const parsed = JSON.parse(fs.readFileSync(hookManifest, 'utf8'));
@@ -212,6 +263,7 @@ module.exports = app;
     }}
 
     for (const mode of ['regular', 'wasm']) {{
+      console.log(`[npm gate] webhook ${{label}} ${{mode}}`);
       const app = express();
       app.set('trust proxy', true);
       app.use(express.json());
@@ -238,6 +290,7 @@ module.exports = app;
   }}
 
   // 3. Next.js basePath check from installed CLI
+  console.log('[npm gate] Next.js basePath');
   const nextDir = path.join(consumerDir, 'next-basepath');
   fs.mkdirSync(path.join(nextDir, 'app', 'api', 'reports'), {{ recursive: true }});
   fs.writeFileSync(path.join(nextDir, 'package.json'), JSON.stringify({{ private: true }}));
@@ -246,7 +299,8 @@ module.exports = app;
   const nextManifest = path.join(nextDir, 'paths.json');
   const nextFail = spawnSync(process.execPath, [cli, 'init', '--framework', 'next', '--source', nextDir, '--output', nextManifest], {{
     cwd: nextDir,
-    encoding: 'utf8'
+    encoding: 'utf8',
+    timeout: 120000
   }});
   assert.notEqual(nextFail.status, 0);
   assert.match(nextFail.stderr, /basePath.*build metadata/i);
@@ -256,7 +310,8 @@ module.exports = app;
   fs.writeFileSync(path.join(nextDir, '.next', 'routes-manifest.json'), JSON.stringify({{ basePath: '/portal' }}));
   const nextOk = spawnSync(process.execPath, [cli, 'init', '--framework', 'next', '--source', nextDir, '--output', nextManifest], {{
     cwd: nextDir,
-    encoding: 'utf8'
+    encoding: 'utf8',
+    timeout: 120000
   }});
   assert.equal(nextOk.status, 0, nextOk.stderr);
   const nextRoutes = JSON.parse(fs.readFileSync(nextManifest, 'utf8')).routes;
