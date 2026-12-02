@@ -2254,15 +2254,16 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-This release is Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
+The current release is npm `aiwaf 1.3.7`: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi
+and Koa apps that start serving without exporting themselves, and it requires
+`aiwaf-wasm ^0.2.16`.
+
+The release before it was Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
 `aiwaf-wasm 0.2.16`: WebSocket handshake checks (Origin, an authorize hook, connections per
 address) and message-rate limits in every runtime, and a native monitor mode that logs what it
-would block. Publish `aiwaf-rust 0.2.20` before Python 1.3.6, whose native monitor mode needs it.
-npm 1.3.6 declares `aiwaf-wasm ^0.2.15`, which installs 0.2.16. Java 1.4.0,
+would block. Python 1.3.6 requires `aiwaf-rust 0.2.20` for its native monitor mode.
+npm 1.3.6 declared `aiwaf-wasm ^0.2.15`, which installed 0.2.16. Java 1.4.0,
 with the WebSocket handshake checks, message rate and Spring's 403 interceptor, is on Maven Central.
-
-npm `aiwaf 1.3.7` follows on its own: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi and Koa
-apps that start serving without exporting themselves, and it requires `aiwaf-wasm ^0.2.16`.
 
 ## Security and limitations
 

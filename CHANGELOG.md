@@ -1,9 +1,13 @@
 # Changelog
 
-## Node.js 1.3.7 — unreleased
+## Node.js 1.3.7 — released
 
-- **Release note:** npm 1.3.7 requires `aiwaf-wasm ^0.2.16`, already on npm; no other package
+- **Release note:** npm 1.3.7 is on npm and requires `aiwaf-wasm ^0.2.16`; no other package
   changes. Tag `js-v1.3.7`.
+- **Release gate:** each command `scripts/verify_release_artifacts.py` runs is stopped after
+  10 minutes (`AIWAF_RELEASE_GATE_TIMEOUT`), with its children, and fails printing what it
+  wrote; the Node check bounds each `aiwaf init` at 2 minutes and prints its progress. It also
+  reads npm 12's `npm pack --json` output.
 - **Node.js `init` and `manifest` find unexported Fastify, Hapi and Koa apps:** an app that only
   called `app.listen()`, `server.start()` or `http.createServer(app.callback()).listen()` was
   found only for Express, so these failed with "No app found" unless the app was exported or
