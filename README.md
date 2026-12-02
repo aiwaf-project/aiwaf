@@ -2297,3 +2297,6 @@ overrides file exists. To intentionally remove a rule, pass `--remove-list-rules
 with exact route/method/field acknowledgements such as `{"/items":{"GET":["id"]}}`.
 Empty or partial overrides cannot silently remove existing list rules. Route renames that retire
 an old rule also require this acknowledgement after updating the overrides.
+### Access-log timestamp compatibility
+
+Access logs emitted by the middleware now use UTC timestamps. Logs written before this change may use the host's local timezone on non-UTC servers, so consumers that parse or compare timestamps should account for that format and timezone transition.
