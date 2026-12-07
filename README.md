@@ -39,15 +39,15 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.3.7, Node.js 1.3.8 and Java 1.4.1 are the next releases; Rust/Python 0.2.20 and WASM 0.2.16 are unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Node.js 1.3.9 and Java 1.4.2 are the next releases (Python 1.3.7 is current); Rust/Python 0.2.20 and WASM 0.2.16 are unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
 | Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.7` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.8` | Express and Node framework middleware |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.9` | Express and Node framework middleware |
 | Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.20` | Native Python acceleration and JSON model inference |
 | WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.16` | Rust detection and model primitives for JavaScript |
-| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.1` | Spring MVC and Jakarta Servlet protection |
+| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.2` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
 
@@ -708,13 +708,13 @@ npm approve-scripts sqlite3
 npm rebuild sqlite3
 ```
 
-Java 1.4.1, after it is published to Maven Central:
+Java 1.4.2, after it is published to Maven Central:
 
 ```xml
 <dependency>
   <groupId>io.github.aiwaf-project</groupId>
   <artifactId>aiwaf-java</artifactId>
-  <version>1.4.1</version>
+  <version>1.4.2</version>
 </dependency>
 ```
 
@@ -1845,7 +1845,7 @@ cp -R ../licenses crates/aiwaf_wasm/pkg/
 
 ## Java package
 
-AIWAF Java 1.4.1 targets Java 17, Spring Framework 7.0, and Jakarta Servlet 6.1. It is a native Java implementation and does not load the Rust library.
+AIWAF Java 1.4.2 targets Java 17, Spring Framework 7.0, and Jakarta Servlet 6.1. It is a native Java implementation and does not load the Rust library.
 
 ### Core engine
 
@@ -1934,7 +1934,7 @@ UUID protection uses Python-compatible weighted signals: malformed input, valid 
 Generate a route manifest from the live Spring application rather than supplying controller methods manually:
 
 ```bash
-java -cp "your-app.jar:aiwaf-java-1.4.1.jar" \
+java -cp "your-app.jar:aiwaf-java-1.4.2.jar" \
   com.aiwaf.cli.AiwafConsole init \
   --app com.example.Application \
   --output .aiwaf/paths.json
@@ -2243,10 +2243,10 @@ Release versions and tags must match the relevant manifest.
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
 | Python `aiwaf` | `pyproject.toml` | `python-v1.3.7` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.3.8` | `npm-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.3.9` | `npm-publish.yml` |
 | PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.20` | `rust-publish.yml` |
 | npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.16` | `wasm-publish.yml` |
-| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.1` | `java-publish.yml` |
+| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.2` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
 
@@ -2254,11 +2254,15 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is Python `aiwaf 1.3.7`, npm `aiwaf 1.3.8` and Java `aiwaf-java 1.4.1`: `aiwaf init`
+The next release is npm `aiwaf 1.3.9` and Java `aiwaf-java 1.4.2`: the path manifest's
+`payload_type` is the type of request body the route accepts, taken from its body parsers
+(Express) or `consumes` and parameter annotations (Spring). Python stays at 1.3.7.
+
+Before it came Python `aiwaf 1.3.7`, npm `aiwaf 1.3.8` and Java `aiwaf-java 1.4.1`: `aiwaf init`
 reports to the optional `aiwaf-telemetry` package when it is installed (see Telemetry). It needs
 no new Rust or WASM release.
 
-The release before it was npm `aiwaf 1.3.7`: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi
+The release before that was npm `aiwaf 1.3.7`: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi
 and Koa apps that start serving without exporting themselves, and it requires
 `aiwaf-wasm ^0.2.16`.
 

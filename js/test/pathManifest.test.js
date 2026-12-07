@@ -36,10 +36,11 @@ describe('path manifest', () => {
   it('extracts Express routes with source-based API and form signals', () => {
     const app = express();
     app.get('/api/users', (_req, res) => res.json([]));
-    app.post('/contact', (req, res) => {
+    app.post('/contact', express.urlencoded({ extended: false }), (req, res) => {
       const name = req.body?.name;
       return res.render('contact', { name });
     });
+    app.post('/unparsed', (req, res) => res.render('contact', { name: req.body?.name }));
 
     const routes = extractExpressRoutes(app);
 
@@ -47,6 +48,40 @@ describe('path manifest', () => {
     expect(routes['/api/users'].response_type).toBe('json');
     expect(routes['/contact'].category).toBe('form');
     expect(routes['/contact'].payload_type).toBe('form');
+    // No body parser runs for the route, so Express never fills req.body: no payload type.
+    expect(routes['/unparsed'].category).toBe('form');
+    expect(routes['/unparsed'].payload_type).toBeUndefined();
+  });
+
+  it('reports the payload type the mounted body parsers accept', () => {
+    // multer's middleware, by the name multer gives it (multer isn't a dependency here).
+    const upload = function multerMiddleware(_req, _res, next) { next(); };
+    const app = express();
+    app.post('/login', express.urlencoded({ extended: false }), (req, res) => res.json({ user: req.body.username }));
+    app.post('/upload', upload, (req, res) => res.json({ title: req.body.title }));
+    const api = express.Router();
+    api.use(express.json());
+    api.put('/items/:id', (req, res) => res.json({ name: req.body.name }));
+    api.post('/either', express.urlencoded({ extended: false }), (req, res) => res.json(req.body));
+    api.get('/status', (_req, res) => res.json({}));
+    app.use('/api', api);
+    app.post('/text', express.text(), (req, res) => res.json({ got: req.body }));
+    app.post('/thing', express.json(), (req, res) => res.json(req.body));
+    app.put('/thing', express.urlencoded({ extended: false }), (req, res) => res.json(req.body));
+    app.get('/item', (_req, res) => res.json({}));
+    app.put('/item', express.json(), (req, res) => res.json(req.body));
+
+    const routes = extractExpressRoutes(app);
+
+    // A form login is form, even though the handler reads req.body and answers JSON.
+    expect(routes['/login'].payload_type).toBe('form');
+    expect(routes['/upload'].payload_type).toBe('form');
+    expect(routes['/api/items/:id'].payload_type).toBe('json');  // The router's own parser.
+    expect(routes['/api/either'].payload_type).toBeUndefined();  // JSON and form both parse.
+    expect(routes['/api/status'].payload_type).toBeUndefined();  // GET: no body.
+    expect(routes['/text'].payload_type).toBeUndefined();
+    expect(routes['/thing'].payload_type).toBeUndefined();  // POST JSON, PUT form.
+    expect(routes['/item'].payload_type).toBe('json');  // The GET takes no body.
   });
 
   it('uses manifest-compiled rules in middleware', async () => {

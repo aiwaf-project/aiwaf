@@ -403,9 +403,17 @@ function inferMethodsFromHandler(handler) {
   return analyzeHandlerAst(handler).methods || [];
 }
 
-function routeEntryFor({ routePath, methods = [], handler, name = '', view = '', responseType = null }) {
+function routeEntryFor({ routePath, methods = [], handler, name = '', view = '', responseType = null, bodyParsers = null }) {
   const inferredMethods = methods.length ? methods : inferMethodsFromHandler(handler);
   let api = detectApiEndpoint(handler, routePath, inferredMethods);
+  // The body parsers that run for the route decide what it accepts, not how the handler reads
+  // req.body: with express.urlencoded() alone, req.body holds a form. Two kinds of parser (or a
+  // text or raw one) accept more than one type, so no single payload type is reported.
+  if (Array.isArray(bodyParsers)) {
+    const kinds = [...new Set(bodyParsers)];
+    // A route that takes no body (GET only, body never read) has no payload type to report.
+    api = { ...api, payloadType: api.requestBody && kinds.length === 1 && kinds[0] !== 'other' ? kinds[0] : '' };
+  }
   // The framework's own word that the route answers with JSON (Nest's default, or a route list's
   // response_type), where the handler's code doesn't show it.
   if (responseType === 'html' && api.isApi) {
@@ -440,6 +448,18 @@ function routeEntryFor({ routePath, methods = [], handler, name = '', view = '',
     name: name || routePath,
     metadata
   });
+}
+
+// One path served by several handlers: the payload type they agree on. A handler with no body
+// (GET only) doesn't count; one taking a body of an unknown or different type leaves none.
+function mergedPayloadType(...entries) {
+  const kinds = new Set();
+  let unknown = false;
+  for (const entry of entries) {
+    if (entry.payload_type) kinds.add(entry.payload_type);
+    else if ((entry.methods || []).some(method => ['POST', 'PUT', 'PATCH'].includes(method))) unknown = true;
+  }
+  return !unknown && kinds.size === 1 ? [...kinds][0] : '';
 }
 
 function addRoute(routes, routeInfo) {
@@ -518,11 +538,14 @@ function addRoute(routes, routeInfo) {
       ...(routes[normalized].implicit_methods || []),
       ...(entry.implicit_methods || [])
     ])).filter(method => !explicitMethods.has(method)).sort();
+    const payloadType = mergedPayloadType(routes[normalized], entry);
     routes[normalized] = {
       ...routes[normalized],
       ...entry,
       methods: mergedMethods
     };
+    if (payloadType) routes[normalized].payload_type = payloadType;
+    else delete routes[normalized].payload_type;
     if (mergedImplicit.length) routes[normalized].implicit_methods = mergedImplicit;
     else delete routes[normalized].implicit_methods;
     if (views.length > 1) routes[normalized].views = views;
@@ -665,6 +688,13 @@ function cleanMiddlewareName(fn) {
   return String((fn && fn.name) || '').replace(/^bound /, '');
 }
 
+// Express body parsers by the name of the middleware they return (body-parser, multer).
+const BODY_PARSERS = { jsonParser: 'json', urlencodedParser: 'form', multerMiddleware: 'form', textParser: 'other', rawParser: 'other' };
+
+function bodyParserKind(fn) {
+  return typeof fn === 'function' ? BODY_PARSERS[cleanMiddlewareName(fn)] || '' : '';
+}
+
 function isIgnoredExpressMiddleware(fn) {
   if (typeof fn !== 'function' || fn.length >= 4) return true;
   if (fn[AIWAF_MIDDLEWARE_MARK]) return true;
@@ -697,14 +727,20 @@ function extractExpressRoutes(app) {
   const framework = require('./frameworkInputs');
   // Routes on the app, and on routers it mounts, under their mount paths.
   // Mounted middleware is tracked in stack order and scoped by mount prefix.
-  const visit = (stack, prefix, depth, inheritedMiddleware = []) => {
+  const visit = (stack, prefix, depth, inheritedMiddleware = [], inheritedParsers = []) => {
     const active = [...inheritedMiddleware];
+    const parsers = [...inheritedParsers];
     for (const layer of (stack || [])) {
       if (!layer.route && layer.handle && Array.isArray(layer.handle.stack) && depth < 8) {
-        for (const mounted of mountPaths(layer)) visit(layer.handle.stack, `${prefix}${mounted}`, depth + 1, active);
+        for (const mounted of mountPaths(layer)) visit(layer.handle.stack, `${prefix}${mounted}`, depth + 1, active, parsers);
         continue;
       }
       if (!layer.route && typeof layer.handle === 'function') {
+        const parser = bodyParserKind(layer.handle);
+        if (parser) {
+          const rawMounts = mountPaths(layer);
+          parsers.push({ kind: parser, prefix, mounts: rawMounts.length ? rawMounts.map(mounted => `${prefix}${mounted}`) : null });
+        }
         if (!isIgnoredExpressMiddleware(layer.handle)) {
           const rawMounts = mountPaths(layer);
           const effectiveMounts = rawMounts.length ? rawMounts.map(mounted => `${prefix}${mounted}`) : null;
@@ -720,21 +756,25 @@ function extractExpressRoutes(app) {
         }
         continue;
       }
-      add(layer, prefix, active);
+      add(layer, prefix, active, parsers);
     }
   };
-  const add = (layer, prefix, active) => {
+  const add = (layer, prefix, active, parsers = []) => {
     const route = layer.route;
     if (!route || !route.path) return;
     const routePath = `${prefix}${String(route.path)}` || '/';
     // The last function is the handler; any before it are route middleware.
     const handler = (route.stack || []).filter(item => typeof item.handle === 'function').map(item => item.handle).pop();
     const methods = methodsFromExpressRoute(route);
-    const mountedMiddleware = (active || []).filter(mw => (
+    const applies = mw => (
       mw.mounts === null
         ? mountMatchesRoute(mw.prefix, routePath)
         : mw.mounts.some(mount => mountMatchesRoute(mount, routePath))
-    ));
+    );
+    const mountedMiddleware = (active || []).filter(applies);
+    // Parsers on the app or a router above the route, then the route's own (all but its handler).
+    const routeOwn = (route.stack || []).slice(0, -1).map(item => bodyParserKind(item.handle)).filter(Boolean);
+    const bodyParsers = [...parsers.filter(applies).map(item => item.kind), ...routeOwn];
     const entryInfo = {
       routePath,
       methods,
@@ -744,7 +784,8 @@ function extractExpressRoutes(app) {
       // by name, as app.get('/x', list), gets its own list; app.all's serve every method.
       handlerMethods: (route.stack || []).filter(item => item.handle && item.handle.name).map(item => [item.handle.name,
         item.method && item.method !== '_all' ? [String(item.method).toUpperCase()] : []]),
-      name: routePath
+      name: routePath,
+      bodyParsers
     };
     addRoute(routes, entryInfo);
     const normalized = normalizePath(routePath);

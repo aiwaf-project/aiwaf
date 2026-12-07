@@ -108,6 +108,7 @@ public final class PathManifestCore {
                 if (existing == null) {
                     routeMap.put(path, fresh);
                 } else {
+                    mergePayloadType(existing, fresh);
                     addView(existing, fresh);
                     TreeSet<String> methods = new TreeSet<>();
                     addStrings(methods, existing.get("methods"));
@@ -332,11 +333,43 @@ public final class PathManifestCore {
             routes.put(path, fresh);
             return;
         }
+        mergePayloadType(existing, fresh);
         addView(existing, fresh);
         TreeSet<String> methods = new TreeSet<>();
         addStrings(methods, existing.get("methods"));
         addStrings(methods, fresh.get("methods"));
         existing.put("methods", List.copyOf(methods));
+    }
+
+    /**
+     * One path served by several handlers (a GET and a PUT method): its payload type is the one
+     * they agree on. A handler with no body (GET only) doesn't count; one that takes a body of an
+     * unknown type, or a different type, leaves the path without one.
+     */
+    private static void mergePayloadType(Map<String, Object> existing, Map<String, Object> fresh) {
+        Set<String> kinds = new TreeSet<>();
+        boolean unknown = false;
+        for (Map<String, Object> entry : List.of(existing, fresh)) {
+            Object type = entry.get("payload_type");
+            if (type instanceof String text && !text.isBlank()) {
+                kinds.add(text);
+            } else if (takesBody(entry.get("methods"))) {
+                unknown = true;
+            }
+        }
+        if (!unknown && kinds.size() == 1) {
+            existing.put("payload_type", kinds.iterator().next());
+        } else {
+            existing.remove("payload_type");
+        }
+    }
+
+    private static boolean takesBody(Object methods) {
+        if (!(methods instanceof Collection<?> values)) return false;
+        for (Object value : values) {
+            if (Set.of("POST", "PUT", "PATCH").contains(String.valueOf(value))) return true;
+        }
+        return false;
     }
 
     /** Every handler serving a path, as views, so each one's inputs are linked to it. */

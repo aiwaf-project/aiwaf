@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class ApiDetectionCore {
 
@@ -90,13 +91,76 @@ public class ApiDetectionCore {
 
         if (isApi) {
             responseType = "json";
-            if (payloadType.isEmpty()) payloadType = "json";
         } else if (isForm) {
             responseType = score > 0 ? "mixed" : "html";
-            payloadType = "form";
         }
 
+        // The request body's type: the mapping's consumes (the method's, else the class's) when it
+        // declares one, else the parameters that bind the body. A JSON response (@RestController,
+        // @ResponseBody) says nothing about what the request sends.
+        payloadType = requestPayload(method, controllerClass);
         return new ApiDetection(isApi, responseType, payloadType, confidence, signals, requestBody, formConfidence, formSignals);
+    }
+
+    static String requestPayload(Method method, Class<?> controllerClass) {
+        if (method == null) return "";
+        String consumes = consumesKind(method.getAnnotations());
+        if (consumes == null && controllerClass != null) consumes = consumesKind(controllerClass.getAnnotations());
+        if (consumes != null) return consumes;
+        boolean json = false;
+        boolean form = false;
+        boolean formParameter = false;
+        boolean bodyMethod = bodyMethod(method.getAnnotations());
+        for (java.lang.reflect.Parameter param : method.getParameters()) {
+            if (hasAnnotation(param, "org.springframework.web.bind.annotation.RequestBody")) json = true;
+            if (hasAnnotation(param, "org.springframework.web.bind.annotation.ModelAttribute")
+                    || hasAnnotation(param, "org.springframework.web.bind.annotation.RequestPart")) form = true;
+            if (bodyMethod && hasAnnotation(param, "org.springframework.web.bind.annotation.RequestParam")) formParameter = true;
+        }
+        if (json && form) return "";
+        if (json) return "json";
+        return form || formParameter ? "form" : "";
+    }
+
+    /** "json", "form", "" for several or other media types, or null when no mapping declares consumes. */
+    static String consumesKind(java.lang.annotation.Annotation[] annotations) {
+        for (java.lang.annotation.Annotation annotation : annotations) {
+            String type = annotation.annotationType().getName();
+            if (!type.startsWith("org.springframework.web.bind.annotation.") || !type.endsWith("Mapping")) continue;
+            String[] values;
+            try {
+                values = (String[]) annotation.annotationType().getMethod("consumes").invoke(annotation);
+            } catch (ReflectiveOperationException | ClassCastException e) {
+                continue;
+            }
+            if (values == null || values.length == 0) continue;
+            java.util.Set<String> kinds = new java.util.TreeSet<>();
+            for (String value : values) {
+                String text = value.toLowerCase(Locale.ROOT);
+                if (text.contains("json")) kinds.add("json");
+                else if (text.contains("x-www-form-urlencoded") || text.contains("multipart/")) kinds.add("form");
+                else kinds.add("other");
+            }
+            return kinds.size() == 1 && !kinds.contains("other") ? kinds.iterator().next() : "";
+        }
+        return null;
+    }
+
+    private static boolean bodyMethod(java.lang.annotation.Annotation[] annotations) {
+        for (java.lang.annotation.Annotation annotation : annotations) {
+            String simple = annotation.annotationType().getSimpleName();
+            if (Set.of("PostMapping", "PutMapping", "PatchMapping").contains(simple)) return true;
+            if (simple.equals("RequestMapping")) {
+                try {
+                    Object[] verbs = (Object[]) annotation.annotationType().getMethod("method").invoke(annotation);
+                    if (verbs.length == 0) return true;
+                    for (Object verb : verbs) if (Set.of("POST", "PUT", "PATCH").contains(String.valueOf(verb))) return true;
+                } catch (ReflectiveOperationException | ClassCastException e) {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean hasAnnotation(java.lang.reflect.AnnotatedElement element, String annotationName) {

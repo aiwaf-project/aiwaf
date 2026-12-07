@@ -749,9 +749,10 @@ public final class JavaSourceAnalysisCore {
             if (rest || annotations.containsKey("Controller")) {
                 List<String> prefixes = annotations.containsKey("RequestMapping")
                         ? stringsFrom(annotations.get("RequestMapping")) : List.of("");
+                String consumes = annotations.containsKey("RequestMapping") ? consumesKind(annotations.get("RequestMapping")) : null;
                 for (Tree member : type.getMembers()) {
                     if (member instanceof MethodTree method) {
-                        springRoute(method, className, rest, prefixes.isEmpty() ? List.of("") : prefixes);
+                        springRoute(method, className, rest, prefixes.isEmpty() ? List.of("") : prefixes, consumes);
                     }
                 }
             }
@@ -760,7 +761,7 @@ public final class JavaSourceAnalysisCore {
             }
         }
 
-        private void springRoute(MethodTree method, String className, boolean rest, List<String> prefixes) {
+        private void springRoute(MethodTree method, String className, boolean rest, List<String> prefixes, String classConsumes) {
             Map<String, AnnotationTree> annotations = annotations(method.getModifiers().getAnnotations());
             String mapping = SPRING_MAPPINGS.stream().filter(annotations::containsKey).findFirst().orElse(null);
             if (mapping == null) {
@@ -795,12 +796,23 @@ public final class JavaSourceAnalysisCore {
                 signals.api(40, "method:@ResponseBody");
                 signals.payload = "json";
             }
+            boolean bodyMethod = methods.stream().anyMatch(name -> Set.of("POST", "PUT", "PATCH").contains(name));
+            boolean jsonBody = false;
+            boolean formBody = false;
+            boolean formParameter = false;
             for (VariableTree parameter : method.getParameters()) {
                 Set<String> names = annotations(parameter.getModifiers().getAnnotations()).keySet();
                 if (names.contains("RequestBody")) {
                     signals.api(30, "parameter:@RequestBody");
                     signals.payload = "json";
                     signals.requestBody = true;
+                    jsonBody = true;
+                }
+                if (names.contains("ModelAttribute") || names.contains("RequestPart")) {
+                    formBody = true;
+                }
+                if (names.contains("RequestParam") && bodyMethod) {
+                    formParameter = true;
                 }
                 if (names.contains("ModelAttribute") || (!rest && names.contains("RequestParam") && methods.contains("POST"))) {
                     signals.form(40, "parameter:form");
@@ -808,6 +820,21 @@ public final class JavaSourceAnalysisCore {
                 }
             }
             signals.readBody(method);
+            // What the request body is: the mapping's consumes (the method's, else the class's)
+            // when it declares one, else the parameters that bind it. @RequestParam on a body method
+            // usually reads a form, but it also reads the query string, so it counts only when
+            // nothing binds a JSON body.
+            String consumes = consumesKind(annotation);
+            if (consumes == null) consumes = classConsumes;
+            if (consumes != null) {
+                signals.body = consumes;
+            } else if (jsonBody && formBody) {
+                signals.body = "";
+            } else if (jsonBody) {
+                signals.body = "json";
+            } else if (formBody || (formParameter && signals.body == null)) {
+                signals.body = "form";
+            }
             for (String prefix : prefixes) {
                 for (String path : paths.isEmpty() ? List.of("") : paths) {
                     addRoute(join(prefix, path), methods, className, method.getName().toString(), signals);
@@ -855,6 +882,25 @@ public final class JavaSourceAnalysisCore {
             return out;
         }
 
+        /** The payload a mapping's consumes allows: "json", "form", "" for several or other types, null when absent. */
+        private static String consumesKind(AnnotationTree annotation) {
+            for (ExpressionTree argument : annotation.getArguments()) {
+                if (argument instanceof AssignmentTree assignment && "consumes".equals(String.valueOf(assignment.getVariable()))) {
+                    Set<String> kinds = new java.util.TreeSet<>();
+                    List<ExpressionTree> items = assignment.getExpression() instanceof NewArrayTree array && array.getInitializers() != null
+                            ? new ArrayList<>(array.getInitializers()) : List.of(assignment.getExpression());
+                    for (ExpressionTree item : items) {
+                        String text = String.valueOf(item).toLowerCase(Locale.ROOT).replace('_', '-');
+                        if (text.contains("json")) kinds.add("json");
+                        else if (text.contains("form-urlencoded") || text.contains("multipart")) kinds.add("form");
+                        else kinds.add("other");
+                    }
+                    return kinds.size() == 1 && !kinds.contains("other") ? kinds.iterator().next() : "";
+                }
+            }
+            return null;
+        }
+
         private static List<String> stringsFrom(AnnotationTree annotation) {
             List<String> values = new ArrayList<>();
             for (ExpressionTree argument : annotation.getArguments()) {
@@ -898,6 +944,8 @@ public final class JavaSourceAnalysisCore {
         private final List<String> apiSignals = new ArrayList<>();
         private final List<String> formSignals = new ArrayList<>();
         private String payload = "";
+        // The request body's type, when the code shows it; null when nothing does.
+        private String body;
         private boolean requestBody;
         private boolean login;
 
@@ -925,6 +973,7 @@ public final class JavaSourceAnalysisCore {
                             api(40, "body:json_parse");
                             payload = "json";
                             requestBody = true;
+                            if (body == null) body = "json";
                         } else if (name.equals("getInputStream") || name.equals("getReader")) {
                             api(20, "body:request_stream");
                             requestBody = true;
@@ -956,7 +1005,8 @@ public final class JavaSourceAnalysisCore {
             }
             double confidence = Math.min(1.0, score / 100.0);
             double formConfidence = apiScore >= formScore && apiScore > 0 ? 0.0 : Math.min(1.0, formScore / 100.0);
-            return new ApiDetection(confidence >= 0.3, payload.isEmpty() ? "" : "json", payload, confidence, List.copyOf(signals),
+            // payload marks a JSON response; the request body's own type is reported only when known.
+            return new ApiDetection(confidence >= 0.3, payload.isEmpty() ? "" : "json", body == null ? "" : body, confidence, List.copyOf(signals),
                     requestBody, formConfidence, formConfidence > 0.0 ? List.copyOf(formSignals) : List.of());
         }
     }

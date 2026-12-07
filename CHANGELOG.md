@@ -1,5 +1,25 @@
 # Changelog
 
+## Node.js 1.3.9 / Java 1.4.2 — prepared
+
+- **Release note:** tag `js-v1.3.9` and `java-v1.4.2`. Python stays at 1.3.7; no Rust, WASM or
+  Python release is needed.
+- **`payload_type` is the request body's type (Node.js, Java):** the manifest's
+  `payload_type` said `json` for routes that take a form, because it was guessed from how the
+  handler reads the body (`req.body`) or from a JSON response (`@RestController`). Consumers
+  that build Content-Type rules from it (Bouvane's edge proposals, for one) would reject the
+  route's real requests. It now comes from what parses the body:
+  - Express: the body parsers that run for the route, on the app, a router above it or the
+    route itself (`express.json()`, `express.urlencoded()`, multer). A route parsing both JSON
+    and forms, or text or raw bodies, gets no `payload_type`, and neither does a route with no
+    body parser (Express never fills `req.body` there) or one that takes no body.
+  - Spring (source scans and runtime init): the mapping's `consumes`, the method's or else the
+    class's `@RequestMapping`; without one, `@RequestBody` means JSON and `@ModelAttribute`,
+    `@RequestPart` or a body method's `@RequestParam` mean a form. A JSON response alone no
+    longer sets it.
+  - One path served by several handlers (a GET and a PUT) reports the type they agree on;
+    handlers that take different or unknown body types leave it out.
+
 ## Python 1.3.7 / Node.js 1.3.8 / Java 1.4.1 — prepared
 
 - **Release note:** tag `python-v1.3.7`, `js-v1.3.8` and `java-v1.4.1`. No Rust or WASM release
