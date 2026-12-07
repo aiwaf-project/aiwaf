@@ -13,7 +13,9 @@ describe('modelStore db backend', () => {
 
   it('saves and loads model payload from db', async () => {
     const payload = { nTrees: 5, sampleSize: 8, trees: [], metadata: { createdAt: 'db' } };
-    await modelStore.save({ AIWAF_MODEL_STORAGE: 'db' }, payload, payload.metadata);
+    // No file fallback: if the database is unavailable this must fail, not overwrite the
+    // shipped resources/model.json.
+    await modelStore.save({ AIWAF_MODEL_STORAGE: 'db', AIWAF_MODEL_STORAGE_FALLBACK: 'none' }, payload, payload.metadata);
 
     const loaded = await modelStore.load({ AIWAF_MODEL_STORAGE: 'db' });
     expect(loaded.nTrees).toBe(5);
