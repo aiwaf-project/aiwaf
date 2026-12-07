@@ -207,8 +207,17 @@ package.json's main, else app.js, server.js or index.js (also under src/ and dis
 --export names the export holding the app, or a function returning it (default: the module's
 default export, app or server). Servers the app starts don't bind a port while it loads.`;
 
-/** aiwaf init: loads the app and writes its manifest. Returns the exit code. */
-async function runInit(args, io = { out: console.log, err: console.error }) {
+// The step a failure happened at, for telemetry: a missing app and a failed audit by their errors.
+function failedStep(stage, error) {
+  if (error && error.name === 'AuditError') return 'audit_failed';
+  if (error instanceof EmptyManifestError) return 'empty_manifest';
+  if (stage === 'app_load_failed' && error instanceof require('./appLoader').AppLoadError && /^No app found/.test(error.message)) return 'no_app';
+  return stage;
+}
+
+/** aiwaf init: loads the app and writes its manifest. Returns the exit code. Fills run in for telemetry. */
+async function runInit(args, io = { out: console.log, err: console.error }, run = {}) {
+  run.stage = 'usage';
   let options;
   try {
     options = parseArgs(args);
@@ -222,6 +231,7 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
   }
   const pathManifest = require('./pathManifest');
   const auditSource = options.audit ? options.source : null;
+  run.stage = 'build_failed';
   try {
     let manifest;
     let where;
@@ -237,8 +247,11 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
       manifest.discovery_warnings = discovered.warnings;
       for (const warning of discovered.warnings) io.err(warning);
     } else {
+      run.stage = 'app_load_failed';
       const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs, keepListenStub: true });
+      run.stage = 'build_failed';
       const framework = options.framework || loaded.framework;
+      run.framework = framework;
       const file = path.relative(process.cwd(), loaded.file) || loaded.file;
       // Handlers and schemas Fastify doesn't hand back come from the source, audited or not.
       manifest = pathManifest.buildFrameworkManifest(framework, loaded.app, { auditSource, handlerSource: options.source });
@@ -248,7 +261,11 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
         where += '; Koa keeps routes only in @koa/router or koa-router middleware';
       }
     }
+    run.framework = run.framework || manifest.framework;
+    run.manifest = manifest;
+    run.stage = 'empty_manifest';
     writeFound(manifest, options.output, where);
+    run.stage = 'error';
     io.out(summary(manifest, options.output, extra));
     const gaps = engineGaps(manifest, await engineProbe());
     if (gaps.length) {
@@ -257,6 +274,8 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
     }
     return 0;
   } catch (error) {
+    run.stage = failedStep(run.stage, error);
+    run.error = error;
     io.err(error.message || String(error));
     return 1;
   } finally {
@@ -269,7 +288,8 @@ async function runInit(args, io = { out: console.log, err: console.error }) {
  * aiwaf manifest: with --routes, the listed routes; without, the same as init, so it never writes
  * an empty manifest from no input. Prints JSON, as before. Returns the exit code.
  */
-async function runManifest(args, io = { out: console.log, err: console.error }) {
+async function runManifest(args, io = { out: console.log, err: console.error }, run = {}) {
+  run.stage = 'usage';
   let options;
   try {
     options = parseArgs(args);
@@ -280,6 +300,7 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
   const pathManifest = require('./pathManifest');
   const framework = options.framework || 'express';
   const auditSource = options.audit ? options.source : null;
+  run.stage = 'build_failed';
   try {
     let manifest;
     let where;
@@ -293,11 +314,18 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
       manifest.discovery_warnings = discovered.warnings;
       for (const warning of discovered.warnings) io.err(warning);
     } else {
+      run.stage = 'app_load_failed';
       const loaded = await require('./appLoader').loadApp({ app: options.app, exportName: options.exportName, waitMs: options.waitMs, keepListenStub: true });
-      manifest = pathManifest.buildFrameworkManifest(options.framework || loaded.framework, loaded.app, { auditSource, handlerSource: options.source });
+      run.stage = 'build_failed';
+      run.framework = options.framework || loaded.framework;
+      manifest = pathManifest.buildFrameworkManifest(run.framework, loaded.app, { auditSource, handlerSource: options.source });
       where = path.relative(process.cwd(), loaded.file) || loaded.file;
     }
+    run.framework = run.framework || manifest.framework;
+    run.manifest = manifest;
+    run.stage = 'empty_manifest';
     writeFound(manifest, options.output, where);
+    run.stage = 'error';
     const audit = manifest.injection_audit;
     io.out(JSON.stringify({
       ok: true,
@@ -311,6 +339,8 @@ async function runManifest(args, io = { out: console.log, err: console.error }) 
     }, null, 2));
     return 0;
   } catch (error) {
+    run.stage = failedStep(run.stage, error);
+    run.error = error;
     io.err(JSON.stringify({ ok: false, error: error.message || String(error) }, null, 2));
     return 1;
   } finally {

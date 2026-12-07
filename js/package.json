@@ -1,6 +1,6 @@
 {
     "name": "aiwaf",
-    "version": "1.3.7",
+    "version": "1.3.8",
     "description": "AIWAF Web Application Firewall for JavaScript applications and major Node.js frameworks",
     "main": "index.js",
     "files": [
@@ -56,6 +56,7 @@
         "@nestjs/common": "^11.1.18",
         "@nestjs/core": "^11.1.18",
         "@nestjs/platform-express": "^11.1.18",
+        "aiwaf-telemetry": "^0.1.0",
         "babel-jest": "^30.5.2",
         "celebrate": "^16.0.0",
         "express-validator": "^7.3.2",

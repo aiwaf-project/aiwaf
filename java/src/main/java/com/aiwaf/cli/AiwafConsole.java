@@ -46,7 +46,9 @@ public final class AiwafConsole {
                 case "exempt-path", "path-exemptions" -> handleExemptPath(manager(), args);
                 case "whois" -> handleWhois(args);
                 case "generate-manifest", "init" -> {
-                    int status = handleGenerateManifest(args);
+                    InitTelemetry.Run run = new InitTelemetry.Run("init");
+                    int status = handleGenerateManifest(args, System.getenv(), run);
+                    InitTelemetry.finish(run, status);
                     // A failure must fail the command; success returns, as the other commands do.
                     if (status != 0) System.exit(status);
                 }
@@ -279,6 +281,12 @@ public final class AiwafConsole {
     }
 
     static int handleGenerateManifest(String[] args, Map<String, String> env) {
+        return handleGenerateManifest(args, env, new InitTelemetry.Run("init"));
+    }
+
+    /** Fills {@code run} in as it goes, for telemetry. */
+    static int handleGenerateManifest(String[] args, Map<String, String> env, InitTelemetry.Run run) {
+        run.stage = "usage";
         String outputOption = parseOption(args, "--output");
         String output = outputOption != null
                 ? outputOption
@@ -293,8 +301,10 @@ public final class AiwafConsole {
             System.err.println("   or: aiwaf-cli init --class <ControllerClass> [--output .aiwaf/paths.json] [--overrides .aiwaf/overrides.json]");
             return 2;
         }
+        run.stage = "build_failed";
         try {
             if (sourceRoot != null) {
+                run.framework = "java-source";
                 com.aiwaf.core.JavaSourceAnalysisCore.Report report =
                         com.aiwaf.core.JavaSourceAnalysisCore.analyze(java.nio.file.Path.of(sourceRoot), false);
                 report.errors().forEach(error -> System.err.println(error.get("file") + ": not analyzed: " + error.get("error")));
@@ -315,12 +325,17 @@ public final class AiwafConsole {
                 }
                 applyOverrides(args, manifest, output);
                 manifest.put("policy_hash", com.aiwaf.core.PathManifestCore.computePolicyHash(manifest));
+                run.manifest = manifest;
+                run.stage = "empty_manifest";
                 writeFound(manifest, output, sourceRoot + " (java-source)");
+                run.stage = "error";
                 printManifestSummary(output, manifest);
                 return 0;
             }
             List<com.aiwaf.core.PathManifestCore.RouteInfo> routes;
             String where;
+            run.framework = "spring";
+            run.stage = "app_load_failed";
             if (appName != null) {
                 routes = com.aiwaf.spring.SpringPathManifest.launchAndDiscover(appName);
                 where = appName + " (spring)";
@@ -335,12 +350,16 @@ public final class AiwafConsole {
                 routes = com.aiwaf.core.PathManifestCore.discoverControllerRoutes(cls);
                 where = clsName + " (spring)";
             }
+            run.stage = "build_failed";
             Map<String, Object> manifest = com.aiwaf.core.PathManifestCore.buildManifest("spring", routes);
             // The audit runs before anything is written, so a failed one leaves the old manifest.
             String audit = auditInMemory(args, output, manifest, routes, env);
             applyOverrides(args, manifest, output);
             manifest.put("policy_hash", com.aiwaf.core.PathManifestCore.computePolicyHash(manifest));
+            run.manifest = manifest;
+            run.stage = "empty_manifest";
             writeFound(manifest, output, where);
+            run.stage = "error";
             printManifestSummary(output, manifest);
             System.out.println(audit);
             return 0;
@@ -348,6 +367,8 @@ public final class AiwafConsole {
             System.err.println("Error generating manifest: source analysis needs a JDK, and this Java runtime has no compiler.");
             return 1;
         } catch (IOException | RuntimeException ex) {
+            // Errors loading the user's classes or reading the arguments aren't AIWAF crashes.
+            if (!(ex instanceof IllegalArgumentException) && java.util.Set.of("build_failed", "error").contains(run.stage)) run.error = ex;
             System.err.println("Error generating manifest: " + ex.getMessage());
             return 1;
         }

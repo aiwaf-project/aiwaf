@@ -161,8 +161,26 @@ def _handle_audit(argv) -> int:
 
 
 def _handle_init(argv) -> None:
+    """aiwaf init, reported to aiwaf-telemetry when it's installed and the operator opted in."""
+    from aiwaf.core.telemetry_hook import InitRun
+
+    run = InitRun("init")
+    try:
+        _run_init(argv, run)
+    except SystemExit as exc:
+        run.finish(exc.code in (0, None), exc)
+        raise
+    except Exception as exc:
+        run.finish(False, exc)
+        raise
+    run.finish(True)
+
+
+def _run_init(argv, run) -> None:
     import argparse
     import importlib
+
+    from aiwaf.core import telemetry_hook as steps
 
     parser = argparse.ArgumentParser(description="Generate .aiwaf/paths.json")
     parser.add_argument("--framework", choices=["flask", "fastapi", "fast", "django"])
@@ -174,6 +192,7 @@ def _handle_init(argv) -> None:
     parser.add_argument("--no-native", action="store_true", help="Don't print the native pipeline setup")
     args = parser.parse_args(argv)
     audit_source = None if args.no_audit else args.source
+    run.stage = steps.APP_LOAD
 
     framework = _normalize_framework(args.framework)
     app = None
@@ -185,6 +204,7 @@ def _handle_init(argv) -> None:
         module = importlib.import_module(module_path)
         target = getattr(module, obj, None)
         if target is None:
+            run.stage = steps.NO_APP
             raise SystemExit(f"App not found: {args.app}")
         inferred_framework = framework or _infer_framework_from_app(target)
         if inferred_framework == "flask":
@@ -195,7 +215,10 @@ def _handle_init(argv) -> None:
             app = target() if callable(target) else target
         framework = framework or _infer_framework_from_app(app)
 
+    run.stage = steps.FRAMEWORK
     framework = _detect_framework(framework, app)
+    run.framework = framework
+    run.stage = steps.BUILD
     from aiwaf.core.route_risks import AuditError
 
     try:
@@ -207,6 +230,7 @@ def _handle_init(argv) -> None:
             manifest = generate_django_manifest(args.output, audit_source=audit_source, write=False, source_root=args.source)
         else:
             if app is None:
+                run.stage = steps.USAGE
                 parser.error("--app is required for Flask/FastAPI")
             if framework == "flask":
                 from aiwaf.flask.path_manifest import generate_flask_manifest
@@ -217,6 +241,7 @@ def _handle_init(argv) -> None:
 
                 manifest = generate_fastapi_manifest(app, args.output, audit_source=audit_source, write=False, source_root=args.source)
     except AuditError as exc:
+        run.stage = steps.AUDIT
         sys.stderr.write(f"{exc} {args.output} was not written.\n")
         raise SystemExit(1) from None
 
@@ -224,12 +249,15 @@ def _handle_init(argv) -> None:
     from aiwaf.core.route_risks import describe_audit, describe_review
 
     where = args.app or args.settings or os.environ.get("DJANGO_SETTINGS_MODULE") or "the Django project"
+    run.manifest = manifest
+    run.stage = steps.WRITE
     try:
         write_found_manifest(manifest, args.output, f"{where} ({framework})")
     except EmptyManifestError as exc:
         sys.stderr.write(f"{exc}\n")
         raise SystemExit(1) from None
 
+    run.stage = steps.AFTER_WRITE
     print(f"Generated {args.output}")
     print(f"Framework: {manifest['framework']}")
     print(f"Routes: {len(manifest.get('routes', {}))}")

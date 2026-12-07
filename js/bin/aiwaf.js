@@ -347,7 +347,9 @@ async function main() {
   if (cmd === 'init' || cmd === 'manifest') {
     const initCommand = require('../lib/initCommand');
     const run = cmd === 'init' ? initCommand.runInit : initCommand.runManifest;
-    process.exitCode = await run([subcmd, ...args].filter(item => item !== undefined));
+    const report = {};
+    process.exitCode = await run([subcmd, ...args].filter(item => item !== undefined), undefined, report);
+    await require('../lib/telemetryHook').finishInit(cmd, report, process.exitCode);
     // A loaded app can keep timers and connections open; the manifest is written, so stop here.
     exitAfterInit = true;
     return;

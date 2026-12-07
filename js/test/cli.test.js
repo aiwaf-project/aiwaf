@@ -178,12 +178,12 @@ describe('aiwaf CLI routing', () => {
     try {
       runWithArgv(['node', path.join('bin', 'aiwaf.js'), 'manifest', '--framework', 'fastify', '--routes', 'routes.json']);
       await new Promise(resolve => setTimeout(resolve, 0));
-      expect(initCommand.runManifest).toHaveBeenCalledWith(['--framework', 'fastify', '--routes', 'routes.json']);
+      expect(initCommand.runManifest).toHaveBeenCalledWith(['--framework', 'fastify', '--routes', 'routes.json'], undefined, expect.any(Object));
       expect(exit).toHaveBeenCalledWith(1);
       exit.mockClear();
       runWithArgv(['node', path.join('bin', 'aiwaf.js'), 'init', '--app', 'src/app.js']);
       await new Promise(resolve => setTimeout(resolve, 0));
-      expect(initCommand.runInit).toHaveBeenCalledWith(['--app', 'src/app.js']);
+      expect(initCommand.runInit).toHaveBeenCalledWith(['--app', 'src/app.js'], undefined, expect.any(Object));
       expect(exit).toHaveBeenCalledWith(0);
       expect(mocks.pathManifest.generateFrameworkManifest).not.toHaveBeenCalled();
     } finally {

@@ -1,5 +1,31 @@
 # Changelog
 
+## Python 1.3.7 / Node.js 1.3.8 / Java 1.4.1 — prepared
+
+- **Release note:** tag `python-v1.3.7`, `js-v1.3.8` and `java-v1.4.1`. No Rust or WASM release
+  is needed: Python still requires `aiwaf-rust>=0.2.20` and npm `aiwaf-wasm ^0.2.16`.
+  `aiwaf-telemetry` 0.1.0 is on PyPI, npm and Maven Central; AIWAF does not depend on it.
+- **`aiwaf init` reports to aiwaf-telemetry when it is installed (Python, Node.js, Java):**
+  nothing changes without the optional `aiwaf-telemetry` package. With it, the first `init` or
+  `manifest` run in a terminal asks once whether to send anonymous reports (never in CI, and
+  `AIWAF_TELEMETRY` or `DO_NOT_TRACK` decide without asking). After a yes, every run sends one
+  report: the outcome, the step that failed (`usage`, `app_load_failed`, `no_app`,
+  `framework_unknown`, `build_failed`, `audit_failed`, `empty_manifest`), the number of routes,
+  and how many have incomplete inputs, with their reason codes. Paths, file names, routes and
+  reason details are never sent. A crash in AIWAF's own steps is reported by type and AIWAF's
+  stack frames; errors loading the app are not. Java finds the client by reflection, so
+  aiwaf-java gains no dependency.
+- **`pip install "aiwaf[telemetry]"` installs the client:** the new `telemetry` extra requires
+  `aiwaf-telemetry>=0.1.0`. The npm package and aiwaf-java still don't depend on it.
+- **Tests run `aiwaf init` with the published aiwaf-telemetry 0.1.0 (Python, Node.js, Java):** each
+  runtime starts `init` in its own process against a local endpoint and checks the one event it
+  sends, a missing app reported without a crash, that nothing is sent without consent or with
+  `AIWAF_TELEMETRY=off` / `DO_NOT_TRACK=1`, and that no route, file or parameter name is sent. It
+  is a test dependency in CI's Python packages, `js/package.json` devDependencies and the
+  test scope of `java/pom.xml`.
+- **Python `aiwaf.__version__` matches the package:** 1.3.6 reported 1.3.5. A test now keeps it
+  equal to `pyproject.toml`.
+
 ## Node.js 1.3.7 — released
 
 - **Release note:** npm 1.3.7 is on npm and requires `aiwaf-wasm ^0.2.16`; no other package

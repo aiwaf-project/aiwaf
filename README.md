@@ -39,15 +39,15 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.3.5, Rust/Python 0.2.19, Node.js 1.3.5, WASM 0.2.15, and Java 1.4.0 are local source targets. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.3.7, Node.js 1.3.8 and Java 1.4.1 are the next releases; Rust/Python 0.2.20 and WASM 0.2.16 are unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
-| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.6` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.7` | Express and Node framework middleware |
+| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.7` | Django, Flask, and FastAPI protection |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.8` | Express and Node framework middleware |
 | Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.20` | Native Python acceleration and JSON model inference |
 | WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.16` | Rust detection and model primitives for JavaScript |
-| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.0` | Spring MVC and Jakarta Servlet protection |
+| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.1` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
 
@@ -708,13 +708,13 @@ npm approve-scripts sqlite3
 npm rebuild sqlite3
 ```
 
-Java 1.4.0, after it is published to Maven Central:
+Java 1.4.1, after it is published to Maven Central:
 
 ```xml
 <dependency>
   <groupId>io.github.aiwaf-project</groupId>
   <artifactId>aiwaf-java</artifactId>
-  <version>1.4.0</version>
+  <version>1.4.1</version>
 </dependency>
 ```
 
@@ -1845,7 +1845,7 @@ cp -R ../licenses crates/aiwaf_wasm/pkg/
 
 ## Java package
 
-AIWAF Java 1.4.0 targets Java 17, Spring Framework 7.0, and Jakarta Servlet 6.1. It is a native Java implementation and does not load the Rust library.
+AIWAF Java 1.4.1 targets Java 17, Spring Framework 7.0, and Jakarta Servlet 6.1. It is a native Java implementation and does not load the Rust library.
 
 ### Core engine
 
@@ -1934,7 +1934,7 @@ UUID protection uses Python-compatible weighted signals: malformed input, valid 
 Generate a route manifest from the live Spring application rather than supplying controller methods manually:
 
 ```bash
-java -cp "your-app.jar:aiwaf-java-1.4.0.jar" \
+java -cp "your-app.jar:aiwaf-java-1.4.1.jar" \
   com.aiwaf.cli.AiwafConsole init \
   --app com.example.Application \
   --output .aiwaf/paths.json
@@ -2197,7 +2197,7 @@ Do not train directly on unreviewed sensitive request bodies or authentication h
 Create a Python environment, install all adapters, then install Node dependencies:
 
 ```bash
-python -m pip install -e ".[django,flask,fastapi,rust]"
+python -m pip install -e ".[django,flask,fastapi,rust,telemetry]"
 python -m pip install pytest pytest-cov coverage httpx
 npm ci --prefix js
 python aiwaf_test.py --coverage
@@ -2242,11 +2242,11 @@ Release versions and tags must match the relevant manifest.
 
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
-| Python `aiwaf` | `pyproject.toml` | `python-v1.3.6` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.3.7` | `npm-publish.yml` |
+| Python `aiwaf` | `pyproject.toml` | `python-v1.3.7` | `python-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.3.8` | `npm-publish.yml` |
 | PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.20` | `rust-publish.yml` |
 | npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.16` | `wasm-publish.yml` |
-| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.0` | `java-publish.yml` |
+| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.1` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
 
@@ -2254,16 +2254,32 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The current release is npm `aiwaf 1.3.7`: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi
+The next release is Python `aiwaf 1.3.7`, npm `aiwaf 1.3.8` and Java `aiwaf-java 1.4.1`: `aiwaf init`
+reports to the optional `aiwaf-telemetry` package when it is installed (see Telemetry). It needs
+no new Rust or WASM release.
+
+The release before it was npm `aiwaf 1.3.7`: `aiwaf init` and `aiwaf manifest` find Fastify, Hapi
 and Koa apps that start serving without exporting themselves, and it requires
 `aiwaf-wasm ^0.2.16`.
 
-The release before it was Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
+Before that came Python `aiwaf 1.3.6`, npm `aiwaf 1.3.6`, `aiwaf-rust 0.2.20` and
 `aiwaf-wasm 0.2.16`: WebSocket handshake checks (Origin, an authorize hook, connections per
 address) and message-rate limits in every runtime, and a native monitor mode that logs what it
 would block. Python 1.3.6 requires `aiwaf-rust 0.2.20` for its native monitor mode.
 npm 1.3.6 declared `aiwaf-wasm ^0.2.15`, which installed 0.2.16. Java 1.4.0,
 with the WebSocket handshake checks, message rate and Spring's 403 interceptor, is on Maven Central.
+
+## Telemetry
+
+The optional `aiwaf-telemetry` package (`pip install "aiwaf[telemetry]"` or `pip install aiwaf-telemetry`, `npm install aiwaf-telemetry`, or `io.github.aiwaf-project:aiwaf-telemetry` on Maven Central) sends anonymous reports to bouvane.com. Python 1.3.7, npm 1.3.8 and Java 1.4.1 use it when it is installed; without it, AIWAF sends nothing.
+
+With it installed, the first `aiwaf init` in a terminal asks once whether to send reports. It never asks in CI, and `AIWAF_TELEMETRY=on|off` or `DO_NOT_TRACK=1` decide without asking. After a yes, every `init` run reports:
+
+- whether it worked, and the step that failed;
+- how many routes it found;
+- how many routes have incomplete inputs, with their reason codes.
+
+It also reports AIWAF's own crashes, by exception type and AIWAF's stack frames. Requests, IP addresses, paths, file names and messages are never sent. `aiwaf-telemetry status`, `enable` and `disable` show and change the choice. The privacy notice is at https://bouvane.com/privacy/telemetry/.
 
 ## Security and limitations
 

@@ -5,7 +5,7 @@
 
   <groupId>io.github.aiwaf-project</groupId>
   <artifactId>aiwaf-java</artifactId>
-  <version>1.4.0</version>
+  <version>1.4.1</version>
   <packaging>jar</packaging>
 
   <name>AIWAF Java</name>
@@ -103,6 +103,13 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-test</artifactId>
       <version>${spring-boot.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <!-- The optional telemetry client, found by reflection at run time; tests use the real one. -->
+    <dependency>
+      <groupId>io.github.aiwaf-project</groupId>
+      <artifactId>aiwaf-telemetry</artifactId>
+      <version>0.1.0</version>
       <scope>test</scope>
     </dependency>
     <dependency>
