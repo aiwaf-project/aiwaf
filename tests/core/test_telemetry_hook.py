@@ -235,3 +235,30 @@ def test_csv_pipeline_counts_stage_only_on_real_block(tmp_path, monkeypatch):
     post_ctx.blocked_stage = "ai_anomaly"
     pipe.finish(post_ctx, 200)
     assert recorded == [("ai_anomaly", "flask", "block")]
+
+
+def test_runtime_exception_and_after_fork_reset(monkeypatch):
+    class RuntimeFake(FakeTelemetry):
+        def count_rule(self, rule, mode="block"):
+            self.calls.append(("count_rule", rule, mode))
+
+        def add_exemptions(self, mode="block"):
+            self.calls.append(("add_exemptions", mode))
+
+    fake = RuntimeFake()
+    monkeypatch.setattr(telemetry_hook, "load_client", lambda: fake)
+    telemetry_hook._after_fork()
+
+    telemetry_hook.report_runtime_exception(RuntimeError("store boom"), framework="flask")
+    assert fake.named("configure")[0][1]["framework"] == "flask"
+    assert fake.named("report_exception") == [("report_exception", "RuntimeError")]
+    assert "flask" in telemetry_hook._configured
+
+    telemetry_hook._after_fork()
+    assert telemetry_hook._configured == set()
+
+    # Re-calling after fork configures again and swallows client errors.
+    fake.report_exception = lambda _exc: (_ for _ in ()).throw(RuntimeError("telemetry boom"))
+    telemetry_hook.report_runtime_exception(ValueError("x"), framework="flask")
+    assert len(fake.named("configure")) == 2
+    telemetry_hook._after_fork()
