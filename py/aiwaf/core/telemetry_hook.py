@@ -1,15 +1,16 @@
-"""Reports each ``aiwaf init`` run to the optional aiwaf-telemetry package.
+"""Optional, privacy-reduced telemetry for init and middleware runtime paths.
 
-Nothing happens unless aiwaf-telemetry is installed. When it is, the first ``init`` run in a
-terminal asks whether to send reports (never in CI, and never again once answered), and every
-``init`` run after that sends one report when the operator said yes: the outcome, the step that
-failed, the number of routes, and how many have incomplete inputs with their reason codes. The
-manifest's paths, files and reason details are never sent. A failure here never affects init.
+The init command asks for consent in a terminal. Runtime calls only use saved or environment
+consent, and send fixed rule names or sanitized exceptions. No request data crosses this module.
+Telemetry failures never affect AIWAF.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
+import os
+import threading
 from collections import Counter
 from typing import Any, Mapping, Optional
 
@@ -24,6 +25,38 @@ WRITE = "empty_manifest"
 AFTER_WRITE = "error"
 # Steps where an exception comes from the user's app or arguments, not from AIWAF itself.
 NOT_AIWAF = {USAGE, APP_LOAD, NO_APP}
+_RUNTIME_RULES = frozenset({
+    "native_pipeline", "ip_keyword_block", "rate_limit", "ai_anomaly", "honeypot",
+    "uuid_tamper", "header_validation", "geo_block", "logging", "request_shape",
+    "method_validation", "injection_risk", "sql_injection", "blocklist",
+})
+_MIDDLEWARE_RULES = {
+    "IPAndKeywordBlockMiddleware": "ip_keyword_block",
+    "RateLimitMiddleware": "rate_limit",
+    "GeoBlockMiddleware": "geo_block",
+    "AIAnomalyMiddleware": "ai_anomaly",
+    "HoneypotTimingMiddleware": "honeypot",
+    "UUIDTamperMiddleware": "uuid_tamper",
+    "HeaderValidationMiddleware": "header_validation",
+}
+
+
+def rule_for_middleware(name: str) -> str | None:
+    return _MIDDLEWARE_RULES.get(name)
+
+
+_configured = set()
+_configure_lock = threading.Lock()
+
+
+def _after_fork() -> None:
+    global _configure_lock
+    _configure_lock = threading.Lock()
+    _configured.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 def load_client() -> Any:
@@ -42,6 +75,85 @@ def aiwaf_version() -> Optional[str]:
         return __version__
     except Exception:
         return None
+
+
+def runtime_client(framework: str, *, aiwaf_mode: str | None = None,
+                   storage_backend: str | None = None) -> Any:
+    """Get the optional client and set stable runtime metadata once per framework."""
+    client = load_client()
+    if client is None:
+        return None
+    try:
+        with _configure_lock:
+            if framework not in _configured:
+                try:
+                    framework_version = importlib.metadata.version(framework)
+                except importlib.metadata.PackageNotFoundError:
+                    framework_version = None
+                try:
+                    client.configure(aiwaf_version=aiwaf_version(), framework=framework,
+                                     framework_version=framework_version, aiwaf_mode=aiwaf_mode,
+                                     storage_backend=storage_backend)
+                except TypeError:
+                    # Older optional telemetry clients still support the core event API.
+                    client.configure(aiwaf_version=aiwaf_version(), framework=framework,
+                                     framework_version=framework_version)
+                _configured.add(framework)
+            elif aiwaf_mode is not None or storage_backend is not None:
+                try:
+                    client.configure(aiwaf_mode=aiwaf_mode, storage_backend=storage_backend)
+                except TypeError:
+                    pass
+        return client
+    except Exception:
+        return None
+
+
+def count_runtime_rule(rule: str, *, framework: str, mode: str = "block") -> None:
+    """Count fixed AIWAF stage names only; never pass freeform reasons or request data."""
+    if rule not in _RUNTIME_RULES or mode not in ("block", "monitor"):
+        return
+    try:
+        if mode == "block":
+            from . import profiles
+            if profiles.monitoring():
+                return
+        client = runtime_client(framework)
+        if client is not None:
+            client.count_rule(rule, mode=mode)
+    except Exception:
+        pass
+
+
+def report_runtime_exception(error: BaseException, *, framework: str) -> None:
+    try:
+        client = runtime_client(framework)
+        if client is not None:
+            client.report_exception(error)
+    except Exception:
+        pass
+
+
+def add_runtime_exemption(*, framework: str, mode: str | None = None) -> None:
+    try:
+        if mode is None:
+            from . import profiles
+            mode = "monitor" if profiles.monitoring() else "block"
+        client = runtime_client(framework)
+        if client is not None and mode in ("block", "monitor"):
+            client.add_exemptions(mode=mode)
+    except Exception:
+        pass
+
+
+def report_native_fallback(framework: str, error: BaseException) -> None:
+    try:
+        client = runtime_client(framework.lower())
+        if client is not None:
+            client.report_coverage("native_fallback", "startup_error")
+            client.report_exception(error)
+    except Exception:
+        pass
 
 
 def manifest_counts(manifest: Optional[Mapping[str, Any]]) -> tuple[int, int, dict[str, int]]:

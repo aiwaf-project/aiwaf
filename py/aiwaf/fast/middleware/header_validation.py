@@ -288,6 +288,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         """Block the request and return error response"""
         if not self.block_suspicious:
             logger.warning(f"Would block {ip}: {reason} (Path: {path})")
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("header_validation", framework="fastapi")
             return JSONResponse(
                 content={
                     "warning": "suspicious_headers", 
@@ -312,6 +314,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
             # Check if actually blocked (exempted IPs won't be blocked)
             if BlocklistManager.is_blocked(ip):
                 logger.warning(f"Blocked {ip}: {reason} (Path: {path})")
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("header_validation", framework="fastapi")
                 return JSONResponse(
                     content={
                         "error": "blocked",
@@ -323,6 +327,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         
         # If we get here, IP was exempted after the fact
         logger.info(f"IP {ip} exempted, not blocking: {reason}")
+        from aiwaf.core.telemetry_hook import count_runtime_rule
+        count_runtime_rule("header_validation", framework="fastapi")
         return JSONResponse(
             content={
                 "info": "exempted",

@@ -82,7 +82,7 @@ class PipelineStores:
 _STORE_METHODS = ("is_blocked", "is_exempted", "top_keywords", "blocked_countries", "block", "learn")
 _RATE_OVERRIDE_KEYS = (("WINDOW", "rate_window"), ("MAX", "rate_max"), ("FLOOD", "rate_flood"))
 
-STAGES = frozenset({"geo_block", "ip_keyword_block", "rate_limit", "ai_anomaly",
+STAGES = frozenset({"blocklist", "geo_block", "ip_keyword_block", "rate_limit", "ai_anomaly",
                     "honeypot", "uuid_tamper", "header_validation", "logging"})
 
 
@@ -129,12 +129,14 @@ class CSVPipeline:
     consume framework settings, custom stores or legacy middleware callbacks.
     A missing/outdated native extension is a startup error, never a Python fallback.
     """
-    def __init__(self, config=None, *, model=None, honeypot_cache=None, stores=None, rate_counter=None):
+    def __init__(self, config=None, *, model=None, honeypot_cache=None, stores=None, rate_counter=None,
+                 framework=None):
         """``stores`` replaces the native CSV blocklist, exemptions, keywords and countries.
 
         ``rate_counter`` (or ``rate_backend: "redis"``) shares rate counts across workers.
         """
         config = dict(config or {})
+        self.framework = framework
         self.monitor = bool(config.get("monitor"))
         self._monitor_meta = {}
         self._configure_routes(config)
@@ -405,17 +407,28 @@ class CSVPipeline:
         monitored = getattr(result[0], "sql_monitor", None)
         if monitored:
             PAYLOAD_LOGGER.warning("aiwaf.payload rule=%s mode=monitor", monitored)
+            if self.framework:
+                from .telemetry_hook import count_runtime_rule
+                count_runtime_rule("sql_injection", framework=self.framework, mode="monitor")
         reviewed = getattr(result[0], "schema_event", None)
         if reviewed:
             SCHEMA_LOGGER.warning("%s", reviewed)
         if self.monitor:
             self._monitor_meta[id(result[0])] = (method, path, ip)
             self._log_monitor_events(result[0], method, path, ip)
+        elif result[1] and self.framework:
+            from .telemetry_hook import count_runtime_rule
+            _stage = getattr(result[0], "blocked_stage", None)
+            count_runtime_rule(_stage if _stage in STAGES else "native_pipeline", framework=self.framework)
         self._apply_effects(result[0])
         return result
 
     def finish(self, context, status, content_length="-"):
         result = self.native.finish(context, int(status), time.time(), str(content_length), True)
+        if result[1] != "null" and not self.monitor and self.framework:
+            from .telemetry_hook import count_runtime_rule
+            _stage = getattr(context, "blocked_stage", None)
+            count_runtime_rule(_stage if _stage in STAGES else "native_pipeline", framework=self.framework)
         if self.monitor:
             method, path, ip = self._monitor_meta.pop(id(context), ("-", "-", "-"))
             self._log_monitor_events(context, method, path, ip)
@@ -430,8 +443,7 @@ class CSVPipeline:
             "processed_requests": self.native.processed_requests,
         }
 
-    @staticmethod
-    def _log_monitor_events(context, method, path, ip):
+    def _log_monitor_events(self, context, method, path, ip):
         take_events = getattr(context, "take_monitor_events", None)
         if not callable(take_events):
             return
@@ -440,6 +452,10 @@ class CSVPipeline:
             from . import profiles
             if would_block is not None:
                 would_status, would_reason, _stage = would_block
+                from .telemetry_hook import count_runtime_rule
+                if self.framework:
+                    count_runtime_rule(_stage if _stage in STAGES else "native_pipeline", framework=self.framework,
+                                       mode="monitor")
                 profiles.would_block(method, path, ip, would_status, would_reason)
             if would_blocklist is not None:
                 bl_ip, bl_reason = would_blocklist
@@ -457,12 +473,14 @@ class CSVPipeline:
             cached = self._store_cache[name] = (now + self._store_cache_seconds, list(load() or ()))
         return cached[1]
 
-    @staticmethod
-    def _read(store, fallback, load):
+    def _read(self, store, fallback, load):
         try:
             return load()
         except Exception as error:
             LOGGER.warning("AIWAF store read failed (%s): %s; continuing without it", store, error)
+            if self.framework:
+                from .telemetry_hook import report_runtime_exception
+                report_runtime_exception(error, framework=self.framework)
             return fallback
 
     def _apply_effects(self, context):
@@ -481,6 +499,9 @@ class CSVPipeline:
             except Exception as error:
                 # The decision stands; a failed write is logged rather than failing the response.
                 LOGGER.warning("AIWAF store write failed (%s): %s", kind, error)
+                if self.framework:
+                    from .telemetry_hook import report_runtime_exception
+                    report_runtime_exception(error, framework=self.framework)
 
     def capture_wsgi(self, request, *, django=False):
         captured = [b"", None]

@@ -1,6 +1,33 @@
 # Changelog
 
-## Node.js 1.3.9 / Java 1.4.2 — prepared
+## Python 1.3.8 / Node.js 1.3.10 / Java 1.4.3 / aiwaf-rust 0.2.21 — prepared
+
+- **Release note:** tag `rust-v0.2.21`, `python-v1.3.8`, `js-v1.3.10` and `java-v1.4.3`. No WASM
+  release is needed. Python still requires `aiwaf-rust>=0.2.20`; with 0.2.20 a blocklisted IP is
+  counted under `ip_keyword_block` instead of `blocklist`, and nothing else differs.
+- **aiwaf-rust 0.2.21:** the native pipeline reports a request from an already-blocklisted IP
+  with the stage `blocklist`. Django's native middleware treats that stage as the IP and keyword
+  middleware's when deciding whether the regular logger saw the request, so logging is unchanged.
+- **`ExemptPath.path` is at most 255 characters (Python):** Django's system check warned on MySQL
+  (`mysql.W003`) because the field was unique with `max_length=500`. AIWAF ships no
+  migrations, so existing tables are not changed and keep working; new tables get
+  `varchar(255)`. `add_exemption` now logs a warning and skips paths over 255 characters
+  instead of failing in the database.
+- **Native pipeline & runtime telemetry accuracy (Python, Node.js, Java):**
+  - Python `CSVPipeline.finish` now counts a telemetry block only when the native payload is
+    non-`"null"` (previously `result[0]` checked the HTTP status integer, counting every response
+    as a block), and `CSVPipeline.begin`/`finish` report the stage name (`blocked_stage`) instead
+    of always `"native_pipeline"`.
+  - Requests rejected because an IP is already blocklisted are consistently reported as
+    `"blocklist"` across Python (Django, Flask, FastAPI), Node.js (`wafMiddleware` / `nativePipeline`),
+    and Java (`RuntimeTelemetry.count`).
+  - Java `RuntimeTelemetry.RULES` now includes `honeypot_timing`, `honeypot_page_expired`,
+    `ip_keyword_learned_block`, `rate_limit_capacity`, and `geo_allowlist`.
+- **Node.js `exemptionStore.addPath` exact check:** checks for an exact existing `path_prefix`
+  row before inserting instead of calling prefix-matching `isPathExempt`, so adding `/api/admin`
+  when `/api` is already exempt saves `/api/admin` independently.
+
+## Node.js 1.3.9 / Java 1.4.2 — released
 
 - **Release note:** tag `js-v1.3.9` and `java-v1.4.2`. Python stays at 1.3.7; no Rust, WASM or
   Python release is needed.

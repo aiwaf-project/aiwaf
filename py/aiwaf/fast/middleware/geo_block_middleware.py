@@ -70,6 +70,8 @@ class GeoBlockMiddleware(BaseHTTPMiddleware):
             BlocklistManager.block(ip, reason, extended_request_info=get_blocklist_extended_info(request))
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = reason
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("geo_block", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         return await call_next(request)

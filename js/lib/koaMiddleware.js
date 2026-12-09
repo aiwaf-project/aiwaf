@@ -31,6 +31,7 @@ function createExpressLikeResponse(ctx) {
 }
 
 module.exports = function createKoaMiddleware(opts = {}) {
+  require('./telemetryHook').runtimeClient('koa');
   const middleware = createExpressMiddleware(opts);
 
   const wrapper = async (ctx, next) => {

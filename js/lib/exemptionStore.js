@@ -65,10 +65,12 @@ module.exports = {
   async addIp(ip, reason = 'manual') {
     const normalized = String(ip || '').trim();
     if (!normalized) return;
+    if (await module.exports.isIpExempt(normalized)) return;
 
     if (await initialize()) {
       try {
         await db('ip_exemptions').insert({ ip_address: normalized, reason }).onConflict('ip_address').ignore();
+        require('./telemetryHook').addRuntimeExemption();
         return;
       } catch (err) {
         dbAvailable = false;
@@ -79,6 +81,7 @@ module.exports = {
     if (rows.some(row => String(row.ip_address) === normalized)) return;
     rows.push({ id: csvStore.nextId(rows), ip_address: normalized, reason, created_at: new Date().toISOString() });
     csvStore.writeRows(ipCsvPath, ipHeaders, rows);
+    require('./telemetryHook').addRuntimeExemption();
   },
 
   async removeIp(ip) {
@@ -129,7 +132,9 @@ module.exports = {
 
     if (await initialize()) {
       try {
+        if (await db('path_exemptions').where('path_prefix', normalized).first()) return;
         await db('path_exemptions').insert({ path_prefix: normalized, reason }).onConflict('path_prefix').ignore();
+        require('./telemetryHook').addRuntimeExemption();
         return;
       } catch (err) {
         dbAvailable = false;
@@ -140,6 +145,7 @@ module.exports = {
     if (rows.some(row => String(row.path_prefix) === normalized)) return;
     rows.push({ id: csvStore.nextId(rows), path_prefix: normalized, reason, created_at: new Date().toISOString() });
     csvStore.writeRows(pathCsvPath, pathHeaders, rows);
+    require('./telemetryHook').addRuntimeExemption();
   },
 
   async removePath(pathPrefix) {

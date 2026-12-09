@@ -44,6 +44,8 @@ class UUIDTamperMiddleware(BaseHTTPMiddleware):
             BlocklistManager.block(ip, reason, extended_request_info=get_blocklist_extended_info(request))
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = reason
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("uuid_tamper", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         response = await call_next(request)
@@ -59,6 +61,8 @@ class UUIDTamperMiddleware(BaseHTTPMiddleware):
                     )
                     request.state.aiwaf_blocked = True
                     request.state.aiwaf_block_reason = reason
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("uuid_tamper", framework="fastapi")
                     return JSONResponse({"error": "blocked"}, status_code=403)
             elif response.status_code < 400:
                 record_uuid_signal(ip, "success", config=score_cfg)

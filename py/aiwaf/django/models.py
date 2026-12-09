@@ -62,8 +62,12 @@ class IPExemption(models.Model):
         return f"{self.ip_address} (Exempted: {self.reason})"
 
 
+# MySQL may refuse unique CharFields longer than 255 characters (Django check mysql.W003).
+EXEMPT_PATH_MAX_LENGTH = 255
+
+
 class ExemptPath(models.Model):
-    path = models.CharField(max_length=500, unique=True, db_index=True)
+    path = models.CharField(max_length=EXEMPT_PATH_MAX_LENGTH, unique=True, db_index=True)
     reason = models.CharField(max_length=200, blank=True, default="")
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -108,6 +108,8 @@ class AIAnomalyMiddleware(BaseHTTPMiddleware):
         if BlocklistManager.is_blocked(ip):
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = "IP already blocklisted"
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("blocklist", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         start = time.time()
@@ -174,6 +176,8 @@ class AIAnomalyMiddleware(BaseHTTPMiddleware):
             )
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = outcome.reason
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("ai_anomaly", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         self._persist_training_log(request, response, ip, resp_time)

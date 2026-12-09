@@ -39,15 +39,15 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Node.js 1.3.9 and Java 1.4.2 are the next releases (Python 1.3.7 is current); Rust/Python 0.2.20 and WASM 0.2.16 are unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.3.8, Node.js 1.3.10, Java 1.4.3 and Rust/Python 0.2.21 are the next releases; WASM 0.2.16 is unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
-| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.7` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.9` | Express and Node framework middleware |
-| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.20` | Native Python acceleration and JSON model inference |
+| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.8` | Django, Flask, and FastAPI protection |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.3.10` | Express and Node framework middleware |
+| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.21` | Native Python acceleration and JSON model inference |
 | WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.16` | Rust detection and model primitives for JavaScript |
-| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.2` | Spring MVC and Jakarta Servlet protection |
+| Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
 
@@ -2242,11 +2242,11 @@ Release versions and tags must match the relevant manifest.
 
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
-| Python `aiwaf` | `pyproject.toml` | `python-v1.3.7` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.3.9` | `npm-publish.yml` |
-| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.20` | `rust-publish.yml` |
+| Python `aiwaf` | `pyproject.toml` | `python-v1.3.8` | `python-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.3.10` | `npm-publish.yml` |
+| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.21` | `rust-publish.yml` |
 | npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.16` | `wasm-publish.yml` |
-| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.2` | `java-publish.yml` |
+| Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
 
@@ -2254,11 +2254,18 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is npm `aiwaf 1.3.9` and Java `aiwaf-java 1.4.2`: the path manifest's
-`payload_type` is the type of request body the route accepts, taken from its body parsers
-(Express) or `consumes` and parameter annotations (Spring). Python stays at 1.3.7.
+The next release is Python `aiwaf 1.3.8`, npm `aiwaf 1.3.10`, Java `aiwaf-java 1.4.3` and
+`aiwaf-rust 0.2.21`: the runtime middleware reports rule counts, coverage gaps and AIWAF's own
+crashes to the optional `aiwaf-telemetry` package when it is installed and turned on (see
+Telemetry), and Django's `ExemptPath.path` is at most 255 characters, so Django's system check no
+longer warns about it on MySQL (`mysql.W003`). aiwaf-rust 0.2.21 reports a request from an
+already-blocklisted IP as its own `blocklist` stage; Python still accepts 0.2.20.
 
-Before it came Python `aiwaf 1.3.7`, npm `aiwaf 1.3.8` and Java `aiwaf-java 1.4.1`: `aiwaf init`
+Before it came npm `aiwaf 1.3.9` and Java `aiwaf-java 1.4.2`: the path manifest's
+`payload_type` is the type of request body the route accepts, taken from its body parsers
+(Express) or `consumes` and parameter annotations (Spring).
+
+Before that came Python `aiwaf 1.3.7`, npm `aiwaf 1.3.8` and Java `aiwaf-java 1.4.1`: `aiwaf init`
 reports to the optional `aiwaf-telemetry` package when it is installed (see Telemetry). It needs
 no new Rust or WASM release.
 
@@ -2284,6 +2291,13 @@ With it installed, the first `aiwaf init` in a terminal asks once whether to sen
 - how many routes have incomplete inputs, with their reason codes.
 
 It also reports AIWAF's own crashes, by exception type and AIWAF's stack frames. Requests, IP addresses, paths, file names and messages are never sent. `aiwaf-telemetry status`, `enable` and `disable` show and change the choice. The privacy notice is at https://bouvane.com/privacy/telemetry/.
+
+For servers without a terminal, set `AIWAF_TELEMETRY=on` in the deployment environment, or run
+`aiwaf-telemetry enable` once with a shared telemetry config file before workers start. Set
+`AIWAF_TELEMETRY_INSTALL_ID` to one stable UUID per deployment if workers or containers do not
+share that file. Runtime reports include fixed rule counts, native fallback coverage, sanitized
+AIWAF exceptions, and at most one heartbeat per worker per day. `AIWAF_TELEMETRY=off` or
+`DO_NOT_TRACK=1` turns sending off.
 
 ## Security and limitations
 

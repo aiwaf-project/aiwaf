@@ -40,6 +40,7 @@ function createExpressLikeResponse(res) {
 }
 
 function wrapHandler(handler, opts) {
+  require('./telemetryHook').runtimeClient('nextjs');
   const middleware = createExpressMiddleware(opts);
 
   const wrapper = async (req, res) => {

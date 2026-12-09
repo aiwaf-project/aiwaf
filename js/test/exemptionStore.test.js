@@ -43,4 +43,14 @@ describe('exemptions DB integration', () => {
     const deleted = await exemptionStore.clear();
     expect(deleted).toBeGreaterThanOrEqual(2);
   });
+
+  it('stores nested path exemptions independently of parent prefixes', async () => {
+    await exemptionStore.initialize();
+    await exemptionStore.clear();
+    await exemptionStore.addPath('/api', 'parent');
+    await exemptionStore.addPath('/api/admin', 'child');
+    await exemptionStore.removePath('/api');
+    expect(await exemptionStore.isPathExempt('/api')).toBe(false);
+    expect(await exemptionStore.isPathExempt('/api/admin/users')).toBe(true);
+  });
 });

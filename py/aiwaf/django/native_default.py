@@ -147,8 +147,12 @@ class MonitoredMiddleware:
 
     def _log(self, request, status, reason):
         from aiwaf.core import profiles
+        from aiwaf.core.telemetry_hook import count_runtime_rule, rule_for_middleware
         from .utils import get_ip
 
+        rule = rule_for_middleware(self._name)
+        if rule:
+            count_runtime_rule(rule, framework="django", mode="monitor")
         profiles.would_block(getattr(request, "method", ""), getattr(request, "path", ""), get_ip(request), status,
                              f"{self._name}: {reason}")
 
@@ -227,6 +231,9 @@ class NativeDefault:
                 else:
                     log_native_default("Django", monitor=bool(config.get("monitor")))
                     return native
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("django", aiwaf_mode="monitor" if profiles.monitoring() else "block",
+                       storage_backend="django")
         if profiles.monitoring() and (args or "get_response" in kwargs):
             profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "
                                     "what would be blocked is logged here).")

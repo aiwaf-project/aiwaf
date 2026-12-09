@@ -221,6 +221,10 @@ class AIWAF:
         self.native = self._native_default(enabled, path_rules)
         if self.native:
             return
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("fastapi", aiwaf_mode="monitor" if self.profile == "monitor" else "block",
+                       storage_backend="other" if self.config.get("storage.backend") == "db"
+                       else self.config.get("storage.backend"))
         if self.profile == "monitor":
             from aiwaf.core import profiles
             profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "

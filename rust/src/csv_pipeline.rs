@@ -751,6 +751,7 @@ impl NativeCSVPipeline {
         if f.active.contains("ip_keyword_block") {
             stage.set("ip_keyword_block");
             if p.ip_blocking && self.is_blocklisted(py, f)? {
+                stage.set("blocklist");
                 return Ok((
                     403,
                     json!({"error":"blocked"}),

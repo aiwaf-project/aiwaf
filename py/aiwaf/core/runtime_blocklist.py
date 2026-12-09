@@ -192,7 +192,11 @@ class BlocklistManager:
             reason: Reason for allowlisting
         """
         exemption_store = get_exemption_store()
+        was_exempt = exemption_store.is_exempted(ip)
         exemption_store.add_ip(ip, reason)
+        if not was_exempt:
+            from .telemetry_hook import add_runtime_exemption
+            add_runtime_exemption(framework="fastapi")
         
         # If IP was blocked, unblock it
         if cls.is_blocked(ip):

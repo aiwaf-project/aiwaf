@@ -56,6 +56,8 @@ class HoneypotTimingMiddleware(BaseHTTPMiddleware):
             )
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = method_decision.message or "method not allowed"
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("honeypot", framework="fastapi")
             return JSONResponse({"error": "blocked", "message": method_decision.message}, status_code=method_decision.status_code)
 
         if request.method == "GET":
@@ -74,6 +76,8 @@ class HoneypotTimingMiddleware(BaseHTTPMiddleware):
             )
             if decision.action == ACTION_PAGE_EXPIRED:
                 clear_honeypot_get_timestamp(lambda key: _AIWAF_CACHE.pop(key, None), ip)
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("honeypot", framework="fastapi")
                 return JSONResponse(
                     {
                         "error": "page_expired",
@@ -90,6 +94,8 @@ class HoneypotTimingMiddleware(BaseHTTPMiddleware):
                 )
                 request.state.aiwaf_blocked = True
                 request.state.aiwaf_block_reason = "honeypot"
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("honeypot", framework="fastapi")
                 return JSONResponse({"error": "blocked"}, status_code=decision.status_code or 403)
 
         return await call_next(request)

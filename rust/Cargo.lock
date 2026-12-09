@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "aiwaf_rust"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "aiwaf_core",
  "csv",

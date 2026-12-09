@@ -392,6 +392,16 @@ class NativeDefaultLoggerTests(SimpleTestCase):
             with patch.object(native_settings, "_engine_supports", lambda f: f != "blocked_stage" and supports(f)):
                 self.assertIsNone(native_plan())
 
+    def test_a_blocklisted_ip_is_the_ip_keyword_stage_for_the_logger(self):
+        from aiwaf.django.csv_pipeline import NativeAIWAFMiddleware
+        from aiwaf.django.native_default import native_plan
+
+        between = REGULAR[:3] + ["aiwaf.django.middleware_logger.AIWAFLoggerMiddleware"] + REGULAR[3:]
+        with TemporaryDirectory() as directory, settings_for(directory, MIDDLEWARE=between, AIWAF_MIDDLEWARE_LOGGING=True):
+            _host, config, model, _keep = native_plan()
+            middleware = NativeAIWAFMiddleware(lambda request: None, config=dict(config), model=model)
+            self.assertEqual(middleware.logger_outer, {"ip_keyword_block", "blocklist"})
+
 
 class MonitorProfileTests(SimpleTestCase):
     """AIWAF_PROFILE=monitor runs the regular middleware and logs what it would block."""

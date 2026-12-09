@@ -97,6 +97,8 @@ class HoneypotTimingMiddleware:
                         decision.reason or "Form submitted too quickly",
                         extended_request_info=get_blocklist_extended_info(request),
                     )
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("honeypot", framework="flask")
                     return jsonify({"error": "blocked"}), (decision.status_code or 403)
 
 

@@ -146,6 +146,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = "Flood pattern"
             payload, status = blocked_response()
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("rate_limit", framework="fastapi")
             return JSONResponse(payload, status_code=status)
         if decision.action == THROTTLE:
             if self.soft_block_blocklist:
@@ -157,6 +159,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = "Rate limit exceeded"
             payload, status = throttle_response()
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("rate_limit", framework="fastapi")
             return JSONResponse(payload, status_code=status)
 
         return await call_next(request)

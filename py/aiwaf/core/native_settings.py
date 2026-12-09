@@ -808,6 +808,8 @@ def _stays_regular(framework, reason, logger=LOGGER):
 
 def log_native_fallback(framework: str, error, logger=LOGGER):
     """The native pipeline was chosen but couldn't start: the regular middleware runs instead."""
+    from .telemetry_hook import report_native_fallback
+    report_native_fallback(framework, error)
     logger.warning("AIWAF: the native pipeline couldn't start for %s (%s: %s), so the regular middleware runs "
                    "instead. Set AIWAF_NATIVE_PIPELINE to False to skip the native pipeline.",
                    framework, type(error).__name__, error)

@@ -361,6 +361,8 @@ class AIAnomalyMiddleware:
         
         # Check if IP is already blocked
         if BlocklistManager.is_blocked(ip):
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("blocklist", framework="flask")
             return jsonify({"error": "blocked"}), 403
             
         return None

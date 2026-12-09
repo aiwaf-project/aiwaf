@@ -48,6 +48,7 @@ module.exports = {
   name: 'aiwaf',
   version,
   register: async (server, opts = {}) => {
+    require('./telemetryHook').runtimeClient('hapi');
     const middleware = createExpressMiddleware(opts);
 
     if (middleware.ready) {

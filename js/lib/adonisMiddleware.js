@@ -44,6 +44,7 @@ function createExpressLikeResponse(ctx) {
 }
 
 module.exports = function createAdonisMiddleware(opts = {}) {
+  require('./telemetryHook').runtimeClient('adonis');
   const middleware = createExpressMiddleware(opts);
 
   const wrapper = async (ctx, next) => {

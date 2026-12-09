@@ -306,7 +306,10 @@ class ExemptionStore:
     def is_exempted(self, ip):
         return ip in self._exempt_ips
     def add_exempt(self, ip):
-        self._exempt_ips.add(ip)
+        if ip not in self._exempt_ips:
+            self._exempt_ips.add(ip)
+            from aiwaf.core.telemetry_hook import add_runtime_exemption
+            add_runtime_exemption(framework="flask")
 
 def get_exemption_store() -> ExemptionStoreProtocol:
     return ExemptionStore()
@@ -670,12 +673,16 @@ def add_path_exemption(path, reason=None):
 
     if storage_mode == 'database':
         _memory_path_exemptions[key] = reason or ""
+        from aiwaf.core.telemetry_hook import add_runtime_exemption
+        add_runtime_exemption(framework="flask")
         return
 
     if storage_mode == 'csv':
         _append_csv_path_exemption(normalized, reason)
     else:
         _memory_path_exemptions[key] = reason or ""
+    from aiwaf.core.telemetry_hook import add_runtime_exemption
+    add_runtime_exemption(framework="flask")
 
 
 def remove_path_exemption(path):

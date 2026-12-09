@@ -106,6 +106,8 @@ class IPAndKeywordBlockMiddleware:
             if BlocklistManager.is_blocked(ip):
                 if logger:
                     logger.mark_request_blocked(f"IP blocklisted: {ip}")
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("blocklist", framework="flask")
                 return jsonify({"error": "blocked"}), 403
             
             keyword_store = get_keyword_store()
@@ -140,6 +142,8 @@ class IPAndKeywordBlockMiddleware:
             if finding:
                 if logger:
                     logger.mark_request_blocked(finding.rule)
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("ip_keyword_block", framework="flask")
                 return jsonify({"error": finding.rule}), finding.status
             if prepared and prepared[1]:
                 decision = prepared[1][0]
@@ -147,6 +151,8 @@ class IPAndKeywordBlockMiddleware:
                     BlocklistManager.block(ip, decision.block_reason, extended_request_info=get_blocklist_extended_info(request))
                     if logger:
                         logger.mark_request_blocked(decision.block_reason)
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("ip_keyword_block", framework="flask")
                     return jsonify({"error": "blocked"}), 403
                 return None
             from .storage import _get_storage_mode, _get_data_dir
@@ -209,6 +215,8 @@ class IPAndKeywordBlockMiddleware:
                 )
                 if logger:
                     logger.mark_request_blocked(decision.block_reason)
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("ip_keyword_block", framework="flask")
                 return jsonify({"error": "blocked"}), 403
 
     def _evaluate_keyword_request(self, request, path_exists, dynamic_top, context):

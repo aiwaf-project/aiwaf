@@ -43,6 +43,8 @@ class UUIDTamperMiddleware:
                     reason,
                     extended_request_info=get_blocklist_extended_info(request),
                 )
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("uuid_tamper", framework="flask")
                 return jsonify({"error": "blocked"}), 403
 
         @app.after_request
@@ -62,6 +64,8 @@ class UUIDTamperMiddleware:
                         reason,
                         extended_request_info=get_blocklist_extended_info(request),
                     )
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("uuid_tamper", framework="flask")
                     return make_response(jsonify({"error": "blocked"}), 403)
             elif response.status_code < 400:
                 record_uuid_signal(ip, "success", config=_score_config())

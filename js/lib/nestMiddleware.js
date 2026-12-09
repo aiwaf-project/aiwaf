@@ -1,6 +1,7 @@
 const createExpressMiddleware = require('./wafMiddleware');
 
 module.exports = function createNestMiddleware(opts = {}) {
+  require('./telemetryHook').runtimeClient('nestjs');
   const middleware = createExpressMiddleware(opts);
 
   class AIWAFNestMiddleware {

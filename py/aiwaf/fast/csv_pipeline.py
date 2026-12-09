@@ -120,8 +120,11 @@ class NativeAIWAFMiddleware:
                 keywords, prefixes = route_keywords(source_app if source_app is not None else app)
                 config["legitimate_keywords"] = sorted(DEFAULT_LEGITIMATE | keywords)
                 config["safe_prefixes"] = sorted(prefixes)
-        self.pipeline = CSVPipeline(config, model=model, honeypot_cache=honeypot_cache,
+        self.pipeline = CSVPipeline(config, model=model, honeypot_cache=honeypot_cache, framework="fastapi",
                                     stores=FastAPIStores(aiwaf_config, ready=stores_ready) if store == "fastapi" else None)
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("fastapi", aiwaf_mode="monitor" if profile == "monitor" else "block",
+                       storage_backend=store)
         self.cache_io = self.pipeline.profile.get("honeypot_backend") == "cache"
         self.country_lookup = country_lookup
         self.authenticated = authenticated

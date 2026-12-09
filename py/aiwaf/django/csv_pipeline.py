@@ -153,7 +153,12 @@ class NativeAIWAFMiddleware:
         self.save_request_log = bool(config.pop("save_request_log", False))
         # With the regular logger middleware beside it: the stages listed before the logger,
         # whose request blocks the logger never saw.
-        self.logger_outer = frozenset(config.pop("logger_outer_stages", ()) or ())
+        logger_outer = set(config.pop("logger_outer_stages", ()) or ())
+        if "ip_keyword_block" in logger_outer:
+            # aiwaf-rust 0.2.21+ reports an already-blocklisted IP as its own stage, still decided
+            # by the IP and keyword middleware.
+            logger_outer.add("blocklist")
+        self.logger_outer = frozenset(logger_outer)
         # A LocMemCache keeps its values in this process only, as the engine's own memory does, so
         # timing and rate counts behave the same there without a Django cache call per request.
         if config["honeypot_backend"] == "django_cache" and _process_local(alias):
@@ -179,8 +184,11 @@ class NativeAIWAFMiddleware:
                 namespace="aiwaf:native:monitor:rate:v1" if monitor else "aiwaf:native:rate:v1",
             )
             config["rate_backend"] = "counter"
-        self.pipeline = CSVPipeline(config, honeypot_cache=cache, rate_counter=counter,
+        self.pipeline = CSVPipeline(config, honeypot_cache=cache, rate_counter=counter, framework="django",
                                     stores=DjangoStores() if store == "django" else None)
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("django", aiwaf_mode="monitor" if profile == "monitor" else "block",
+                       storage_backend=store)
         self.country_lookup = getattr(settings, "AIWAF_CSV_PIPELINE_COUNTRY_LOOKUP", None)
         # The GeoIP lookup cache, as the regular geo middleware reads it.
         self.geo_cache = (getattr(settings, "AIWAF_GEO_CACHE_PREFIX", "aiwaf:geo:"),

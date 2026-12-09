@@ -35,6 +35,8 @@ public class SpringAiwafAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public AiwafEngine aiwafEngine(AiwafConfig config, ApplicationContext context) {
+        com.aiwaf.core.RuntimeTelemetry.configure("spring", org.springframework.core.SpringVersion.getVersion(),
+                config.monitoring() ? "monitor" : "block", config.storageBackend);
         UuidPolicyCore.UUIDLookup lookup = SpringUuidModelLookup.discover(context);
         return new AiwafEngine(config, lookup);
     }

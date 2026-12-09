@@ -95,6 +95,8 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
         if BlocklistManager.is_blocked(ip):
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = f"IP blocklisted: {ip}"
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("blocklist", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         keyword_store = get_keyword_store()
@@ -136,6 +138,8 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
         if finding:
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = finding.rule
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("ip_keyword_block", framework="fastapi")
             return JSONResponse({"error": finding.rule}, status_code=finding.status)
         if prepared and prepared[1]:
             decision = prepared[1][0]
@@ -143,6 +147,8 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
                 BlocklistManager.block(ip, decision.block_reason, extended_request_info=get_blocklist_extended_info(request))
                 request.state.aiwaf_blocked = True
                 request.state.aiwaf_block_reason = decision.block_reason
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("ip_keyword_block", framework="fastapi")
                 return JSONResponse({"error": "blocked"}, status_code=403)
             return await call_next(request)
         dynamic_top = keyword_store.get_top_keywords(self.dynamic_top_n) if self.keyword_learning_enabled else []
@@ -182,6 +188,8 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
             )
             request.state.aiwaf_blocked = True
             request.state.aiwaf_block_reason = decision.block_reason
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("ip_keyword_block", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
         return await call_next(request)

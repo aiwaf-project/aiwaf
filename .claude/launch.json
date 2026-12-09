@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "bouvane-site-scratch",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "cd /home/aayush-gauba/Downloads/bouvane && DJANGO_DATABASE_PATH=/tmp/claude-1000/s/762744115870/scratchpad/site.sqlite3 PYTHONPATH=/home/aayush-gauba/bcloud/src exec venv/bin/python manage.py runserver 127.0.0.1:8765 --noreload"],
+      "port": 8765
+    }
+  ]
+}

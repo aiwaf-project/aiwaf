@@ -42,8 +42,9 @@ public final class ExemptionStore {
 
     public synchronized void addIp(String ip, String reason) {
         load();
-        exemptIps.add(ip);
+        boolean added = exemptIps.add(ip);
         save();
+        if (added) com.aiwaf.core.RuntimeTelemetry.recordExemption();
     }
 
     public synchronized boolean removeIp(String ip) {
@@ -58,6 +59,7 @@ public final class ExemptionStore {
         if (!exemptPatterns.contains(pattern)) {
             exemptPatterns.add(pattern);
             save();
+            com.aiwaf.core.RuntimeTelemetry.recordExemption();
         }
     }
 

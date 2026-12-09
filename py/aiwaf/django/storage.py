@@ -588,10 +588,13 @@ class ModelExemptionStore:
             logger.warning("Cannot exempt IP %s, models not available", ip)
             return
         try:
-            IPExemption.objects.get_or_create(
+            _, created = IPExemption.objects.get_or_create(
                 ip_address=ip,
                 defaults={'reason': reason, 'created_at': timezone.now()}
             )
+            if created:
+                from aiwaf.core.telemetry_hook import add_runtime_exemption
+                add_runtime_exemption(framework="django")
         except Exception as e:
             logger.error("Error exempting IP %s: %s", ip, e, exc_info=True)
 
@@ -671,11 +674,19 @@ class ModelPathExemptionStore:
         if ExemptPath is None:
             logger.warning("Cannot exempt path %s, models not available", path)
             return
+        limit = ExemptPath._meta.get_field("path").max_length
+        if len(path) > limit:
+            logger.warning("Cannot exempt path %.80s...: longer than %d characters", path, limit)
+            return
         try:
+            was_exempt = ExemptPath.objects.filter(path=path, enabled=True).exists()
             ExemptPath.objects.update_or_create(
                 path=path,
                 defaults={"reason": reason, "enabled": enabled},
             )
+            if enabled and not was_exempt:
+                from aiwaf.core.telemetry_hook import add_runtime_exemption
+                add_runtime_exemption(framework="django")
         except Exception as e:
             logger.error("Error exempting path %s: %s", path, e, exc_info=True)
 
@@ -911,7 +922,12 @@ class CSVExemptionStoreAdapter:
 
     @staticmethod
     def add_exemption(ip, reason="Manual exemption"):
-        runtime_get_exemption_store().add_ip(ip, reason)
+        store = runtime_get_exemption_store()
+        was_exempt = store.is_exempted(ip)
+        store.add_ip(ip, reason)
+        if not was_exempt:
+            from aiwaf.core.telemetry_hook import add_runtime_exemption
+            add_runtime_exemption(framework="django")
 
     @staticmethod
     def remove_exemption(ip):
@@ -1008,8 +1024,12 @@ class CSVPathExemptionStoreAdapter:
         if not enabled:
             return
         rows = CSVPathExemptionStoreAdapter._read()
+        was_exempt = str(path) in rows
         rows[str(path)] = reason
         CSVPathExemptionStoreAdapter._write(rows)
+        if not was_exempt:
+            from aiwaf.core.telemetry_hook import add_runtime_exemption
+            add_runtime_exemption(framework="django")
 
     @staticmethod
     def remove_exemption(path):

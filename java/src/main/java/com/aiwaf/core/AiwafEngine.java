@@ -56,6 +56,7 @@ public final class AiwafEngine {
             RuntimeStorage.Context runtimeStorage
     ) {
         this.config = config;
+        RuntimeTelemetry.configure(config.monitoring() ? "monitor" : "block", config.storageBackend);
         PathManifestCore.applyManifest(config);
         this.uuidLookup = uuidLookup;
         this.modelProvider = new LazyModelProviderCore(config.aiModelPath);
@@ -90,12 +91,22 @@ public final class AiwafEngine {
     }
 
     public AiwafDecision evaluate(AiwafRequest req) {
-        return monitored(req, evaluateRequest(req, false));
+        try {
+            return monitored(req, evaluateRequest(req, false));
+        } catch (RuntimeException error) {
+            RuntimeTelemetry.exception(error);
+            throw error;
+        }
     }
 
     /** Run request checks now; defer AI scoring until the handler response is available. */
     public AiwafDecision evaluateBeforeResponse(AiwafRequest req) {
-        return monitored(req, evaluateRequest(req, true));
+        try {
+            return monitored(req, evaluateRequest(req, true));
+        } catch (RuntimeException error) {
+            RuntimeTelemetry.exception(error);
+            throw error;
+        }
     }
 
     private static final java.util.logging.Logger MONITOR_LOG = java.util.logging.Logger.getLogger("com.aiwaf.monitor");
@@ -113,7 +124,12 @@ public final class AiwafEngine {
 
     /** Complete an allowed request using the handler's actual response status and elapsed time. */
     public AiwafDecision evaluateAfterResponse(AiwafRequest req, int statusCode, long responseTimeMs) {
-        return monitored(req, evaluateAfterHandler(req, statusCode, responseTimeMs));
+        try {
+            return monitored(req, evaluateAfterHandler(req, statusCode, responseTimeMs));
+        } catch (RuntimeException error) {
+            RuntimeTelemetry.exception(error);
+            throw error;
+        }
     }
 
     private AiwafDecision evaluateAfterHandler(AiwafRequest req, int statusCode, long responseTimeMs) {
@@ -200,6 +216,7 @@ public final class AiwafEngine {
                             "payload_inspection_limit".equals(finding) ? 413 : 403, finding),
                             startedNs, "request_inspection");
                 }
+                RuntimeTelemetry.count("request_inspection", "monitor");
             }
         }
 
@@ -885,6 +902,7 @@ public final class AiwafEngine {
         if (decision.allowed()) {
             telemetryIncrement("requests.allowed");
         } else {
+            RuntimeTelemetry.count(outcomeTag, config.monitoring() ? "monitor" : "block");
             telemetryIncrement("requests.blocked");
             telemetryIncrement("requests.blocked.status." + decision.statusCode());
             telemetryIncrement("requests.blocked.outcome." + outcomeTag);

@@ -21,6 +21,8 @@ public final class AiwafServletFilter implements Filter {
 
     public AiwafServletFilter(AiwafEngine engine) {
         this.engine = engine;
+        com.aiwaf.core.RuntimeTelemetry.configure("servlet", null,
+                engine.config().monitoring() ? "monitor" : "block", engine.config().storageBackend);
     }
 
     @Override

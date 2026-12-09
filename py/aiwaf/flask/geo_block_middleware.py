@@ -88,6 +88,8 @@ class GeoBlockMiddleware:
                 logger = getattr(app, 'aiwaf_logger', None)
                 if logger:
                     logger.mark_request_blocked(reason)
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("geo_block", framework="flask")
 
                 return jsonify({"error": "blocked"}), 403
 

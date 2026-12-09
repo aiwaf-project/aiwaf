@@ -10,6 +10,42 @@
 
 const path = require('path');
 const { version } = require('../package.json');
+const RUNTIME_RULES = new Set(['blocklist', 'geo_block', 'ip_keyword_block', 'rate_limit',
+  'ai_anomaly', 'honeypot', 'uuid_tamper', 'header_validation', 'method_validation',
+  'injection_risk', 'sql_injection', 'native_pipeline']);
+let runtimeTelemetry;
+
+function runtimeClient(framework = 'express', aiwafMode, storageBackend) {
+  if (runtimeTelemetry === undefined) {
+    runtimeTelemetry = loadClient();
+    try {
+      let frameworkVersion;
+      const packages = { express: 'express', koa: 'koa', nestjs: '@nestjs/core',
+        nextjs: 'next', adonis: '@adonisjs/core', hapi: '@hapi/hapi', fastify: 'fastify' };
+      if (packages[framework]) {
+        try { frameworkVersion = require(`${packages[framework]}/package.json`).version; } catch (_) { /* optional */ }
+      }
+      runtimeTelemetry?.configure({ aiwafVersion: version, framework, frameworkVersion, aiwafMode, storageBackend,
+        packageRoot: path.join(__dirname, '..') });
+    } catch (_) { runtimeTelemetry = null; }
+  } else if (runtimeTelemetry && (aiwafMode || storageBackend)) {
+    try { runtimeTelemetry.configure({ aiwafMode, storageBackend }); } catch (_) { /* optional */ }
+  }
+  return runtimeTelemetry;
+}
+
+function countRuntimeRule(rule, mode = 'block', framework = 'express') {
+  if (!RUNTIME_RULES.has(rule) || !['block', 'monitor'].includes(mode)) return;
+  try { runtimeClient(framework)?.countRule(rule, 1, mode); } catch (_) { /* never affects a request */ }
+}
+
+function reportRuntimeException(error, framework = 'express') {
+  try { runtimeClient(framework)?.reportException(error); } catch (_) { /* never affects a request */ }
+}
+
+function addRuntimeExemption(mode = require('./profiles').monitoring() ? 'monitor' : 'block') {
+  try { runtimeClient()?.addExemptions(1, mode); } catch (_) { /* never affects storage */ }
+}
 
 function loadClient(load = require) {
   try {
@@ -52,4 +88,4 @@ async function finishInit(command, run, exitCode, telemetry = loadClient()) {
   } catch (_) { /* never affects init */ }
 }
 
-module.exports = { loadClient, manifestCounts, finishInit };
+module.exports = { loadClient, manifestCounts, finishInit, runtimeClient, countRuntimeRule, reportRuntimeException, addRuntimeExemption, RUNTIME_RULES };

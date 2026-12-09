@@ -21,7 +21,11 @@ def _log(name, status, reason):
     from flask import request
 
     from .utils import get_ip
+    from aiwaf.core.telemetry_hook import count_runtime_rule, rule_for_middleware
 
+    rule = rule_for_middleware(name)
+    if rule:
+        count_runtime_rule(rule, framework="flask", mode="monitor")
     profiles.would_block(request.method, request.path, get_ip(), status, f"{name}: {reason}")
 
 

@@ -61,6 +61,8 @@ class HeaderValidationMiddleware:
                 logger = getattr(current_app, "aiwaf_logger", None)
                 if logger is not None:
                     logger.mark_request_blocked(reason)
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("header_validation", framework="flask")
                 return jsonify({"error": "blocked"}), 403
 
 

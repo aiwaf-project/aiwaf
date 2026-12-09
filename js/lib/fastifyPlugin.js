@@ -29,6 +29,7 @@ function createExpressLikeResponse(reply) {
 }
 
 function fastifyPlugin(fastify, opts = {}, done) {
+  require('./telemetryHook').runtimeClient('fastify');
   const middleware = createExpressMiddleware(opts);
 
   // Routes registered after aiwaf, with their schemas, for generateFrameworkManifest('fastify', app).

@@ -307,6 +307,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
   const storeCacheSeconds = Number(options.storeCacheSeconds ?? 5);
   if (!(storeCacheSeconds >= 0)) throw new TypeError('storeCacheSeconds must be a non-negative number');
   const profile = JSON.parse(JSON.stringify(options.profile || {}));
+  require('./telemetryHook').runtimeClient('express', profile.monitor ? 'monitor' : 'block',
+    profile.rate_backend === 'redis' ? 'redis' : options.stores ? 'other' : 'file');
   const manifestPath = options.manifestPath ?? process.env.AIWAF_PATH_MANIFEST;
   const rules = getEffectivePathRules(options.pathRules || [], manifestPath ? { manifestPath } : undefined);
   // The regular rate limiter flood-blocks above the flood threshold before a higher limit is
@@ -479,6 +481,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   };
   const monitored = finding => {
     if (finding?.mode !== 'monitor') return finding;
+    require('./telemetryHook').countRuntimeRule('sql_injection', 'monitor');
     logger.warn?.({ event: 'aiwaf.payload', rule: finding.rule, mode: 'monitor' });
     return null;
   };
@@ -523,6 +526,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   const exempted = recentAnswers(storeCacheSeconds);
   const recordMonitor = (wb, req) => {
     if (!wb) return;
+    require('./telemetryHook').countRuntimeRule(wb.stage || 'native_pipeline', 'monitor');
     require('./profiles').wouldBlock(String(req?.method || '-'), String(req?.path || req?.url || '-').split('?')[0],
       clientIp(req), wb.status, wb.reason);
     if (wb.blocklist) {
@@ -588,7 +592,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
     return rateCounter.count(key, Date.now() / 1000, window);
   };
   let logFailed = false;
-  const report = error => { if (options.onError) options.onError(error); else console.error('AIWAF native finalization failed:', error.message); };
+  const report = error => {
+    require('./telemetryHook').reportRuntimeException(error);
+    if (options.onError) options.onError(error); else console.error('AIWAF native finalization failed:', error.message);
+  };
   // This pipeline takes no general settings, so these two come from the environment. Route
   // checks run in aiwaf-wasm, loaded here so requests can use them straight away.
   const observeRisks = routeRisks.createObserver({ AIWAF_PATH_MANIFEST: manifestPath, AIWAF_INJECTION_RISK_MODE: options.injectionRiskMode,
@@ -703,7 +710,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
         ...(uuidExists === null ? {} : { uuid_exists: uuidExists }),
         ...(facts || {})
       })));
-    } catch (error) { return next(error); }
+    } catch (error) { report(error); return next(error); }
     if (decision.monitor) monitored({ rule: decision.monitor, mode: 'monitor' });
     if (decision.would_block) recordMonitor(decision.would_block, req);
     if (decision.schema) reviewed(decision);
@@ -716,6 +723,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
       try {
         const effects = JSON.parse(native.finish(decision.context, aborted ? 499 : res.statusCode || 200, performance.now() - start, Date.now() / 1000));
         if (effects.would_block) recordMonitor(effects.would_block, req);
+        if (!profile.monitor && effects.stage) require('./telemetryHook').countRuntimeRule(effects.stage);
         if (blocks && effects.block_csv) blocks.append(effects.block_csv);
         if (keywords && effects.keyword_csv) keywords.append(effects.keyword_csv);
         if (log && effects.log_csv) {
@@ -728,6 +736,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
     res.on('finish', () => finalize(false));
     res.on('close', () => finalize(true));
     if (decision.status) {
+      const stage = String(decision.reason || '').startsWith('IP blocklisted')
+        ? 'blocklist'
+        : (decision.stage || 'native_pipeline');
+      require('./telemetryHook').countRuntimeRule(stage);
       markBlocked(res, decision.reason, decision.reason === 'geo_block' ? req[COUNTRY] ?? '' : '');
       return res.status(decision.status).json({ error: decision.reason });
     }
@@ -750,6 +762,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
           Promise.resolve().then(() => stores.block(ip, reason, undefined, req)).catch(report);
         }
         markBlocked(res, 'anomaly');
+        require('./telemetryHook').countRuntimeRule('ai_anomaly');
         return res.status(403).json({ error: 'blocked' });
       }, next);
     }

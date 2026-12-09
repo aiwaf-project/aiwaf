@@ -213,6 +213,7 @@ const reportedStoreFailures = new Set();
 function storeFailed(what, error) {
   if (reportedStoreFailures.has(what)) return;
   reportedStoreFailures.add(what);
+  require('./telemetryHook').reportRuntimeException(error);
   console.warn(`AIWAF: ${what} failed (${error && error.message}); continuing without it. This is reported once.`);
 }
 const isBlocked = ip => Promise.resolve().then(() => blocklistManager.isBlocked(ip))
@@ -278,6 +279,8 @@ module.exports = function aiwaf(rawOpts = {}) {
     return middleware;
   }
   let opts = normalizeSettings(rawOpts);
+  require('./telemetryHook').runtimeClient('express', activeProfile === 'monitor' ? 'monitor' : 'block',
+    opts.AIWAF_REDIS_URL ? 'redis' : 'memory');
   const inspectSql = createInspector(opts);
   opts.AIWAF_MIDDLEWARES = normalizedMiddlewareList(opts.AIWAF_MIDDLEWARES);
   opts.AIWAF_DISABLE_MIDDLEWARES = normalizedMiddlewareList(opts.AIWAF_DISABLE_MIDDLEWARES) || [];
@@ -405,6 +408,16 @@ module.exports = function aiwaf(rawOpts = {}) {
     markRequestStart(req);
 
     const deny = (status, code, reason, country = '') => {
+      const rule = String(reason || code || '').split(':', 1)[0];
+      const stage = ({ blocklist: 'blocklist', geo_block: 'geo_block', rate_limit: 'rate_limit',
+        flood_or_blocklist: 'rate_limit', anomaly: 'ai_anomaly', uuid: 'uuid_tamper',
+        honeypot: 'honeypot', method_not_allowed: 'method_validation',
+        static: 'ip_keyword_block', dynamic: 'ip_keyword_block',
+        wasm_header: 'header_validation', wasm_url: 'ip_keyword_block',
+        wasm_content: 'ip_keyword_block', wasm_recent: 'ip_keyword_block' })[rule] ||
+        (require('./telemetryHook').RUNTIME_RULES?.has(rule) ? rule : null);
+      if (stage) require('./telemetryHook').countRuntimeRule(stage,
+        opts.AIWAF_PROFILE === 'monitor' ? 'monitor' : 'block');
       if (opts.AIWAF_PROFILE === 'monitor') {
         // A dry run: say what would be blocked, and let the request through.
         require('./profiles').wouldBlock(method, path, ip, status, reason || code);

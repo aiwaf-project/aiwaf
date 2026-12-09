@@ -204,6 +204,11 @@ class AIWAF:
             profiles.LOGGER.warning("AIWAF monitor: running the regular Python middleware (nothing is blocked; "
                                     "what would be blocked is logged here).")
 
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("flask", aiwaf_mode="monitor" if profile_name == "monitor" else "block",
+                       storage_backend="csv" if app.config.get('AIWAF_USE_CSV', True) and use_database is not True
+                       else "other")
+
         # ensure database initialized when requested
         if use_database is True:
             from .middleware import _init_database

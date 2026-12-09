@@ -182,3 +182,56 @@ def test_cli_init_reports_an_unexpected_error(fake_client, monkeypatch):
         aiwaf.cli._handle_init([])
     assert fake_client.named("report_exception") == [("report_exception", "RuntimeError")]
     assert fake_client.named("report_init")[0][2:4] == ("failed", "build_failed")
+
+
+def test_csv_pipeline_counts_stage_only_on_real_block(tmp_path, monkeypatch):
+    from aiwaf.core.csv_pipeline import CSVPipeline
+
+    recorded = []
+    monkeypatch.setattr(
+        telemetry_hook,
+        "count_runtime_rule",
+        lambda rule, *, framework, mode="block": recorded.append((rule, framework, mode)),
+    )
+
+    class FakeContext:
+        sql_monitor = None
+        schema_event = None
+        blocked_stage = "geo_block"
+
+        def take_effects(self):
+            return []
+
+    class FakeNative:
+        def begin(self, *args, **kwargs):
+            return (FakeContext(), 403, '{"error":"blocked"}')
+
+        def finish(self, context, *args, **kwargs):
+            return (200, "null") if context.blocked_stage is None else (403, '{"error":"blocked"}')
+
+    pipe = CSVPipeline.__new__(CSVPipeline)
+    pipe.monitor = False
+    pipe.framework = "flask"
+    pipe.stores = None
+    pipe.native = FakeNative()
+    pipe._monitor_meta = {}
+    pipe._store_cache = {}
+    pipe._store_cache_seconds = 0
+    pipe.rate_override = lambda _path: {}
+    pipe.route_rule = lambda *_a: None
+
+    pipe._route = lambda *_a: (set(), {}, None)
+    pipe.begin(ip="1.2.3.4", path="/blocked", method="GET", headers={}, query=b"", body=b"",
+               exists=False, methods={"GET"})
+    assert recorded == [("geo_block", "flask", "block")]
+
+    recorded.clear()
+    allow_ctx = FakeContext()
+    allow_ctx.blocked_stage = None
+    pipe.finish(allow_ctx, 200)
+    assert recorded == []
+
+    post_ctx = FakeContext()
+    post_ctx.blocked_stage = "ai_anomaly"
+    pipe.finish(post_ctx, 200)
+    assert recorded == [("ai_anomaly", "flask", "block")]

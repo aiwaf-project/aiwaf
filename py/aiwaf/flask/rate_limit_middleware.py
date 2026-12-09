@@ -91,6 +91,8 @@ class RateLimitMiddleware:
                     extended_request_info=get_blocklist_extended_info(request),
                 )
                 payload, status = blocked_response()
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("rate_limit", framework="flask")
                 return jsonify(payload), status
             if decision.action == THROTTLE:
                 if soft_block_blocklist:
@@ -100,6 +102,8 @@ class RateLimitMiddleware:
                         extended_request_info=get_blocklist_extended_info(request),
                     )
                 payload, status = throttle_response()
+                from aiwaf.core.telemetry_hook import count_runtime_rule
+                count_runtime_rule("rate_limit", framework="flask")
                 return jsonify(payload), status
 
 

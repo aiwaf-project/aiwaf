@@ -30,3 +30,20 @@ class TestModelStrings(TestCase):
         self.assertIn("GET", str(request))
         self.assertIn("test", str(artifact))
         self.assertEqual(str(country), "US")
+
+
+class TestExemptPathLength(TestCase):
+    def test_unique_path_fits_mysql_limit(self):
+        # mysql.W003: MySQL may not allow unique CharFields longer than 255.
+        field = ExemptPath._meta.get_field("path")
+        self.assertTrue(field.unique)
+        self.assertLessEqual(field.max_length, 255)
+
+    def test_store_refuses_paths_over_the_limit(self):
+        from aiwaf.django.storage import ModelPathExemptionStore
+
+        with self.assertLogs("aiwaf", level="WARNING"):
+            ModelPathExemptionStore.add_exemption("/" + "a" * 255)
+        self.assertFalse(ExemptPath.objects.exists())
+        ModelPathExemptionStore.add_exemption("/" + "a" * 254)
+        self.assertTrue(ModelPathExemptionStore.is_exempted("/" + "a" * 254))

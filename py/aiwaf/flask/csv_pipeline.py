@@ -60,8 +60,11 @@ class NativeAIWAF:
         store = config.pop("store", "csv")
         if store not in ("csv", "flask"):
             raise ValueError('The native "store" must be "csv" or "flask"')
-        self.pipeline = CSVPipeline(config, model=model, honeypot_cache=honeypot_cache,
+        self.pipeline = CSVPipeline(config, model=model, honeypot_cache=honeypot_cache, framework="flask",
                                     stores=FlaskStores() if store == "flask" else None)
+        from aiwaf.core.telemetry_hook import runtime_client
+        runtime_client("flask", aiwaf_mode="monitor" if profile == "monitor" else "block",
+                       storage_backend=store)
         app.extensions["aiwaf_csv_pipeline"] = self
 
         @app.before_request

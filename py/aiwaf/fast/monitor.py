@@ -32,11 +32,19 @@ def monitored(cls):
 
             response = await super().dispatch(request, passing)
             if "response" not in passed:
+                from aiwaf.core.telemetry_hook import count_runtime_rule, rule_for_middleware
+                rule = rule_for_middleware(cls.__name__)
+                if rule:
+                    count_runtime_rule(rule, framework="fastapi", mode="monitor")
                 profiles.would_block(request.method, request.url.path, get_ip(request),
                                      getattr(response, "status_code", "-"), f"{cls.__name__}: {_reason(response)}")
                 return await call_next(request)
             original = passed["response"]
             if response is not original and getattr(response, "status_code", 0) >= 400 > original.status_code:
+                from aiwaf.core.telemetry_hook import count_runtime_rule, rule_for_middleware
+                rule = rule_for_middleware(cls.__name__)
+                if rule:
+                    count_runtime_rule(rule, framework="fastapi", mode="monitor")
                 profiles.would_block(request.method, request.url.path, get_ip(request), response.status_code,
                                      f"{cls.__name__}: {_reason(response)}")
                 return original

@@ -122,8 +122,11 @@ def _log_block(request, reason, status_code=403):
     )
 
 
-def _raise_blocked(request, reason, status_code=403):
+def _raise_blocked(request, reason, status_code=403, rule=None):
     _log_block(request, reason, status_code=status_code)
+    if rule:
+        from aiwaf.core.telemetry_hook import count_runtime_rule
+        count_runtime_rule(rule, framework="django")
     raise PermissionDenied("blocked")
 
 
@@ -516,7 +519,7 @@ class IPAndKeywordBlockMiddleware(NativeDefault):
         
         # BlocklistManager handles exemption checking internally
         if BlocklistManager.is_blocked(ip):
-            _raise_blocked(request, "IP already blocklisted", status_code=403)
+            _raise_blocked(request, "IP already blocklisted", status_code=403, rule="blocklist")
         
         # Check if path exists in Django - if yes, be more lenient
         from aiwaf.core.route_risks import observer_for
@@ -528,6 +531,8 @@ class IPAndKeywordBlockMiddleware(NativeDefault):
             getattr(settings, "AIWAF_STRICT_INPUTS_ALLOW", None), getattr(settings, "AIWAF_STRICT_INPUTS_EXEMPT", None)))
         if finding:
             _log_block(request, finding.rule, status_code=finding.status)
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("ip_keyword_block", framework="django")
             return JsonResponse({"error": finding.rule}, status=finding.status)
         path_exists = path_exists_in_django(request.path)
         
@@ -587,7 +592,7 @@ class IPAndKeywordBlockMiddleware(NativeDefault):
                 extended_request_info=_get_blocklist_extended_info(request),
             )
             if BlocklistManager.is_blocked(ip):
-                _raise_blocked(request, decision.block_reason, status_code=403)
+                _raise_blocked(request, decision.block_reason, status_code=403, rule="ip_keyword_block")
         return self.get_response(request)
 
 
@@ -651,7 +656,7 @@ class RateLimitMiddleware(NativeDefault):
                 )
                 # Check if actually blocked (exempted IPs won't be blocked)
                 if BlocklistManager.is_blocked(ip):
-                    _raise_blocked(request, "Flood pattern", status_code=403)
+                    _raise_blocked(request, "Flood pattern", status_code=403, rule="rate_limit")
         if decision.action == THROTTLE:
             if self.SOFT_BLOCK_BLOCKLIST:
                 BlocklistManager.block(
@@ -660,6 +665,8 @@ class RateLimitMiddleware(NativeDefault):
                     extended_request_info=_get_blocklist_extended_info(request),
                 )
             payload, status = throttle_response()
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("rate_limit", framework="django")
             return JsonResponse(payload, status=status)
         return self.get_response(request)
 
@@ -727,7 +734,7 @@ class GeoBlockMiddleware(NativeDefault, MiddlewareMixin):
                 extended_request_info=_get_blocklist_extended_info(request),
             )
             if BlocklistManager.is_blocked(ip):
-                _raise_blocked(request, reason, status_code=403)
+                _raise_blocked(request, reason, status_code=403, rule="geo_block")
         return None
 
 
@@ -886,7 +893,7 @@ class AIAnomalyMiddleware(NativeDefault, MiddlewareMixin):
             
         # BlocklistManager handles exemption checking internally
         if BlocklistManager.is_blocked(ip):
-            _raise_blocked(request, "IP already blocklisted", status_code=403)
+            _raise_blocked(request, "IP already blocklisted", status_code=403, rule="blocklist")
         return None
 
     def process_response(self, request, response):
@@ -951,7 +958,7 @@ class AIAnomalyMiddleware(NativeDefault, MiddlewareMixin):
                     extended_request_info=_get_blocklist_extended_info(request),
                 )
                 if BlocklistManager.is_blocked(ip):
-                    _raise_blocked(request, outcome.reason, status_code=403)
+                    _raise_blocked(request, outcome.reason, status_code=403, rule="ai_anomaly")
 
         # Persist request data for IsolationForest training when DB logger middleware
         # is not the active writer. This avoids duplicate RequestLog rows.
@@ -1093,6 +1100,8 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                 )
                 if BlocklistManager.is_blocked(ip):
                     _log_block(request, decision.reason, status_code=decision.status_code)
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("honeypot", framework="django")
                     return JsonResponse({"error": "blocked", "message": decision.message}, status=decision.status_code)
             
             # Store timestamp for this IP's GET request  
@@ -1119,6 +1128,8 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                 )
                 if BlocklistManager.is_blocked(ip):
                     _log_block(request, decision.reason, status_code=decision.status_code)
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("honeypot", framework="django")
                     return JsonResponse({"error": "blocked", "message": decision.message}, status=decision.status_code)
             
             # Check if there was a preceding GET request for timing validation
@@ -1154,6 +1165,7 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                                 request,
                                 decision.reason or "Form submitted too quickly",
                                 status_code=decision.status_code or 403,
+                                rule="honeypot",
                             )
         
         else:
@@ -1172,6 +1184,8 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                 )
                 if BlocklistManager.is_blocked(ip):
                     _log_block(request, decision.reason, status_code=decision.status_code)
+                    from aiwaf.core.telemetry_hook import count_runtime_rule
+                    count_runtime_rule("honeypot", framework="django")
                     return JsonResponse({"error": "blocked", "message": decision.message}, status=decision.status_code)
         
         return None
@@ -1217,7 +1231,7 @@ class UUIDTamperMiddleware(NativeDefault, MiddlewareMixin):
             )
             # Check if actually blocked (exempted IPs won't be blocked)
             if BlocklistManager.is_blocked(ip):
-                _raise_blocked(request, reason, status_code=403)
+                _raise_blocked(request, reason, status_code=403, rule="uuid_tamper")
         return None
 
     def process_response(self, request, response):
@@ -1242,7 +1256,7 @@ class UUIDTamperMiddleware(NativeDefault, MiddlewareMixin):
                     extended_request_info=_get_blocklist_extended_info(request),
                 )
                 if BlocklistManager.is_blocked(ip):
-                    _raise_blocked(request, reason, status_code=403)
+                    _raise_blocked(request, reason, status_code=403, rule="uuid_tamper")
         elif response.status_code < 400:
             record_uuid_signal(ip, "success", config=self._score_config())
         return response
@@ -1586,7 +1600,8 @@ class HeaderValidationMiddleware(NativeDefault, MiddlewareMixin):
             
             # Check if actually blocked (exempted IPs won't be blocked)
             if BlocklistManager.is_blocked(ip):
-                _raise_blocked(request, f"Header validation: {reason}", status_code=403)
+                _raise_blocked(request, f"Header validation: {reason}", status_code=403,
+                               rule="header_validation")
                 
         return None
 
