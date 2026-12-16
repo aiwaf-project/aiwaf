@@ -435,3 +435,124 @@ def test_a_function_view_that_branches_on_request_method_marks_each_read():
         {"name": "x", "kind": "text", "where": "body", "except": ["GET", "HEAD", "PATCH", "PUT"]},
     ]
     assert found["plain"] is None and found["unknown"] is None
+
+
+def test_a_conditional_container_is_read_as_the_container():
+    # The usual Django form idiom: Form(request.POST if request.method == "POST" else None).
+    found = inputs(
+        "from django import forms\n"
+        "class Rate(forms.Form):\n    requests = forms.IntegerField()\n"
+        "def view(request):\n"
+        "    form = Rate(request.POST if request.method == 'POST' else None)\n"
+        "    return request.GET.get('page') if request.GET else None\n")
+    assert found["view"] == ({"requests": "int", "page": "text"}, True)
+
+
+def test_size_and_type_checks_read_no_names():
+    found = inputs(
+        "import json\n"
+        "def view(request):\n"
+        "    if len(request.body) > 10 or not isinstance(request.POST, dict) or bool(request.GET):\n"
+        "        return None\n"
+        "    return json.loads(request.body)['id']\n")
+    assert found["view"] == ({"id": "text"}, True)
+
+
+def test_a_project_decorators_wrapper_reads_count_for_the_view():
+    from aiwaf.core.input_schema import project_inputs
+
+    found = {entry["function"]: entry for entry in project_inputs({
+        "app.auth": (
+            "import json\n"
+            "from functools import wraps\n"
+            "def needs_token(view):\n"
+            "    @wraps(view)\n"
+            "    def wrapped(request, *args, **kwargs):\n"
+            "        request.GET['token']\n"
+            "        return view(request, *args, **kwargs)\n"
+            "    return wrapped\n"
+            "def endpoint(scope, methods=('GET',)):\n"
+            "    def decorate(view):\n"
+            "        def wrapped(request, *args, **kwargs):\n"
+            "            request.data = {}\n"
+            "            if len(request.body) > 100:\n"
+            "                return None\n"
+            "            request.data = json.loads(request.body)\n"
+            "            if not isinstance(request.data, dict):\n"
+            "                raise ValueError()\n"
+            "            return view(request, *args, **kwargs)\n"
+            "        return wrapped\n"
+            "    return decorate\n"
+            "def raw(view):\n"
+            "    def wrapped(request):\n"
+            "        request.stream.read()\n"
+            "        return view(request)\n"
+            "    return wrapped\n"),
+        "app.views": (
+            "from app.auth import needs_token, endpoint, raw\n"
+            "from django.contrib.auth.decorators import login_required\n"
+            "@login_required\n"
+            "@needs_token\n"
+            "def search(request):\n    return request.GET['q']\n"
+            "@endpoint('write', methods=('POST',))\n"
+            "def sync(request):\n    return request.data['application'], request.data.get('bundle')\n"
+            "@raw\n"
+            "def upload(request):\n    return None\n"
+            "def applications(request):\n"
+            "    return endpoint('read')(_applications)(request)\n"
+            "def _applications(request):\n    return request.data['name']\n"
+            "def unknown(request):\n"
+            "    return missing('x')(_applications)(request)\n"),
+    })}
+    assert (found["search"]["inputs"], found["search"]["complete"]) == ({"token": "text", "q": "text"}, True)
+    assert (found["sync"]["inputs"], found["sync"]["complete"]) == ({"application": "text", "bundle": "text"}, True)
+    # A raw read in a decorator still makes the view's list incomplete.
+    assert found["upload"]["complete"] is False
+    assert [reason["code"] for reason in found["upload"]["reasons"]] == ["raw_body"]
+    # A decorator applied inline: its wrapper and the function it wraps are both read.
+    assert (found["applications"]["inputs"], found["applications"]["complete"]) == ({"name": "text"}, True)
+    # One that isn't in the project isn't guessed at.
+    assert found["unknown"]["complete"] is False
+
+
+def test_writing_a_body_to_another_request_attribute_stays_incomplete():
+    found = {entry["function"]: entry for entry in source_inputs(
+        "import json\n"
+        "def view(request):\n"
+        "    request.payload = json.loads(request.body)\n"
+        "    return request.payload['id']\n")}
+    assert found["view"]["complete"] is False
+
+
+def test_a_flask_decorator_reading_the_global_request_counts_for_the_view():
+    from aiwaf.core.input_schema import project_inputs
+
+    found = {entry["function"]: entry for entry in project_inputs({
+        "app.guards": (
+            "from functools import wraps\n"
+            "from flask import request, abort\n"
+            "def api_key(view):\n"
+            "    @wraps(view)\n"
+            "    def wrapper(*args, **kwargs):\n"
+            "        if request.args.get('key') is None:\n"
+            "            abort(401)\n"
+            "        return view(*args, **kwargs)\n"
+            "    return wrapper\n"),
+        "app.views": (
+            "from flask import request\n"
+            "from app.guards import api_key\n"
+            "@app.route('/items')\n"
+            "@api_key\n"
+            "def items():\n    return request.args.get('page', type=int)\n"),
+    })}
+    assert (found["items"]["inputs"], found["items"]["complete"]) == ({"key": "text", "page": "int"}, True)
+
+
+def test_a_body_only_sized_is_taken_as_bytes():
+    found = {entry["function"]: entry for entry in source_inputs(
+        "from flask import request\n"
+        "def size():\n    return len(request.get_data())\n"
+        "def django(request):\n    return len(request.body)\n")}
+    for view in ("size", "django"):
+        assert found[view]["complete"] is False
+        assert [reason["code"] for reason in found[view]["reasons"]] == ["raw_body"]

@@ -470,6 +470,8 @@ function addRoute(routes, routeInfo) {
     (routeInfo.implicitMethods || []).map(method => String(method).toUpperCase()).filter(Boolean)
   )).sort();
   if (implicitMethods.length) entry.implicit_methods = implicitMethods;
+  // Methods read from the handler's code rather than declared to the framework are a guess.
+  if (routeInfo.methodsInferred || !(routeInfo.methods || []).length) entry.methods_inferred = true;
   if (routeInfo.sourceFile) entry.source_file = path.resolve(routeInfo.sourceFile);
   const declared = require('./inputSources').declaredOn(routeInfo.handlers || [], routeInfo.handler);
   if (declared) entry.input_declaration = declared;
@@ -539,6 +541,7 @@ function addRoute(routes, routeInfo) {
       ...(entry.implicit_methods || [])
     ])).filter(method => !explicitMethods.has(method)).sort();
     const payloadType = mergedPayloadType(routes[normalized], entry);
+    const inferred = routes[normalized].methods_inferred === true || entry.methods_inferred === true;
     routes[normalized] = {
       ...routes[normalized],
       ...entry,
@@ -546,6 +549,7 @@ function addRoute(routes, routeInfo) {
     };
     if (payloadType) routes[normalized].payload_type = payloadType;
     else delete routes[normalized].payload_type;
+    if (inferred) routes[normalized].methods_inferred = true;
     if (mergedImplicit.length) routes[normalized].implicit_methods = mergedImplicit;
     else delete routes[normalized].implicit_methods;
     if (views.length > 1) routes[normalized].views = views;
@@ -895,6 +899,7 @@ function normalizeRouteList(routesInput = []) {
       preserveMethods: route.preserveMethods,
       implicitMethods: [].concat(route.implicitMethods || route.implicit_methods || []).map(method => String(method).toUpperCase()).filter(Boolean),
       inputGap: route.inputGap,
+      methodsInferred: route.methodsInferred === true || route.methods_inferred === true,
       schemaUnreadable: Boolean(route.schemaUnreadable)
     }))
     .filter(route => route.routePath);

@@ -229,3 +229,22 @@ def test_fastapi_manifest_lists_every_route_the_app_serves():
     assert routes["/admin/stats"]["methods"] == ["POST"]
     assert routes["/v1/items/{item_id}"]["declared_inputs"]["inputs"] == {"verbose": "bool"}
 
+
+
+def test_fastapi_manifest_marks_methods_it_only_infers():
+    from starlette.routing import WebSocketRoute
+
+    app = FastAPI()
+
+    @app.post("/declared")
+    def declared():
+        return {"ok": True}
+
+    async def socket(websocket):
+        await websocket.accept()
+
+    app.router.routes.append(WebSocketRoute("/socket", socket))
+    routes = extract_fastapi_routes(app)
+    assert "methods_inferred" not in routes["/declared"]
+    # A WebSocket route has no methods of its own: the ones AIWAF lists are a guess.
+    assert routes["/socket"]["methods_inferred"] is True

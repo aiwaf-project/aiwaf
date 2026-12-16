@@ -104,6 +104,8 @@ public final class PathManifestCore {
                 }
                 String path = normalizePath(route.path());
                 Map<String, Object> fresh = classifiedEntry(path, route.methods(), route.view(), route.name(), route.api(), route.auth());
+                // Methods the source doesn't declare are a guess: Bouvane builds no method allowlist from them.
+                if (route.methodsInferred()) fresh.put("methods_inferred", true);
                 Map<String, Object> existing = routeMap.get(path);
                 if (existing == null) {
                     routeMap.put(path, fresh);
@@ -114,6 +116,7 @@ public final class PathManifestCore {
                     addStrings(methods, existing.get("methods"));
                     addStrings(methods, fresh.get("methods"));
                     existing.put("methods", List.copyOf(methods));
+                    if (route.methodsInferred()) existing.put("methods_inferred", true);
                 }
             }
         }

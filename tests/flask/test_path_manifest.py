@@ -267,3 +267,22 @@ def test_each_method_keeps_its_inputs_and_types_and_each_location_its_own(tmp_pa
     # An integer query limit beside a text form limit, and type=bool, which accepts any text.
     assert search["inputs"] == {"limit": "text", "flag": "text"}
     assert search["inputs_types_by_location"] == {"POST": {"query": {"limit": "int"}}}
+
+
+def test_flask_manifest_marks_methods_it_only_infers():
+    from aiwaf.flask.path_manifest import _method_info
+
+    def view():
+        return "ok"
+
+    assert _method_info(SimpleNamespace(methods={"GET", "HEAD", "POST"}), view) == (["GET", "POST"], True)
+    # No methods on the rule or the view: the methods are a guess.
+    assert _method_info(SimpleNamespace(methods=None, rule="/items", endpoint="items"), view) == (["GET"], False)
+
+    app = Flask(__name__)
+
+    @app.route("/declared", methods=["POST"])
+    def declared():
+        return "ok"
+
+    assert "methods_inferred" not in extract_flask_routes(app)["/declared"]

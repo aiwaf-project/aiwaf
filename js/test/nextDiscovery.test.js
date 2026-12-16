@@ -254,3 +254,19 @@ test('Next.js config with basePath only in comments does not require build metad
   const manifest = await init();
   expect(Object.keys(manifest.routes)).toEqual(['/api/reports']);
 });
+test('methods Next.js code does not declare are marked as inferred', async () => {
+  save('package.json', JSON.stringify({ dependencies: { next: '*' } }));
+  // Checks only for POST, yet answers GET too: the methods its code mentions are a guess.
+  save('pages/api/items.ts', `export default function items(req,res) { if (req.method === 'POST') return res.status(201).json({ok:true}); return res.json([]); }`);
+  save('pages/about.tsx', 'export default function Page() { return null; }');
+  // Server actions POST to a page, so a page's GET is a guess as well.
+  save('app/contact/page.tsx', 'export default function Page() { return null; }');
+  save('app/api/orders/route.ts', 'export async function POST(request) { return Response.json({ ok: true }); }');
+  const { routes } = await init(['--framework', 'next']);
+  expect(routes['/api/items'].methods).toEqual(['POST']);
+  expect(routes['/api/items'].methods_inferred).toBe(true);
+  expect(routes['/about'].methods_inferred).toBe(true);
+  expect(routes['/contact'].methods_inferred).toBe(true);
+  // Route handlers declare theirs by their exports.
+  expect(routes['/api/orders'].methods_inferred).toBeUndefined();
+});

@@ -134,9 +134,12 @@ function discover(root = '.') {
       throw new Error(`Next.js ${configFile} configures basePath without resolved build metadata (.next/routes-manifest.json); run next build or pass effective deployed paths with --routes instead of guessing`);
     }
   }
-  const add = (url, methods, handler, file, inputGap = null, implicitMethods = []) => {
+  // inferred: the code doesn't declare the route's methods (a Pages Router handler, a page, a
+  // route known only from build output), so the list is a guess and no method allowlist is built
+  // from it. Only App Router route handlers name theirs, by their exports.
+  const add = (url, methods, handler, file, inputGap = null, implicitMethods = [], inferred = true) => {
     for (const route of pathsFor(url)) routes.push({ path: applyBasePath(route, metadata.basePath), methods, handler, sourceFile: file, inputGap, preserveMethods: true,
-      implicitMethods,
+      implicitMethods, methodsInferred: inferred,
       handlerMethods: handler ? [[handler.name, methods]] : [] });
   };
   for (const kind of ['pages', 'app']) {
@@ -179,10 +182,14 @@ function discover(root = '.') {
               exported.get(method),
               file,
               method === 'OPTIONS' && implicit.has('OPTIONS') ? null : fetchGap,
-              implicit.has(method) ? [method] : []
+              implicit.has(method) ? [method] : [],
+              false
             );
           }
         } else {
+          // A Pages Router API handler serves every method; the ones its code mentions are a
+          // guess (one checking only for POST still answers GET). A page also takes POSTs:
+          // server actions post to it.
           const handler = exported.get('default');
           const methods = api && handler ? require('./sourceAst').analyzeHandlerAst(handler).methods : [];
           add(url, api ? (methods.length ? methods : VERBS) : ['GET'], api ? handler : null, file, api ? null : {code: 'next_page', detail: 'Page props, search parameters and server actions require an explicit input schema'});

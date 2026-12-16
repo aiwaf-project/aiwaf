@@ -114,25 +114,31 @@ def _auth_required(route: Any, endpoint: Any = None) -> bool:
     return False
 
 
-def _methods(route: Any, endpoint: Any = None) -> list[str]:
+def _method_info(route: Any, endpoint: Any = None) -> tuple[list[str], bool]:
+    """The methods a route serves, and whether they're declared (the route's, the endpoint's, an
+    endpoint class's handlers) rather than guessed from its source and path, as for a route that
+    has no methods of its own. A guess may leave out a method it serves, so no edge method
+    allowlist is built from it."""
     methods = set(_normalize_methods(getattr(route, "methods", None)))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     endpoint = _unwrap_endpoint(endpoint)
-    endpoint_methods = getattr(endpoint, "methods", None)
-    methods.update(_normalize_methods(endpoint_methods))
+    methods.update(_normalize_methods(getattr(endpoint, "methods", None)))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     methods.update(_methods_from_endpoint_class(endpoint))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     methods.update(infer_methods_from_source(endpoint) if endpoint is not None else [])
     methods.update(_methods_from_route_hint(getattr(route, "path", ""), getattr(route, "name", "")))
+    return sorted(methods or {"GET"}), False
 
-    return sorted(methods or {"GET"})
+
+def _methods(route: Any, endpoint: Any = None) -> list[str]:
+    return _method_info(route, endpoint)[0]
 
 
 def _join(prefix: str, path: str) -> str:
@@ -214,7 +220,7 @@ def extract_fastapi_routes(app) -> dict[str, dict[str, Any]]:
         route_name = getattr(route, "name", "") or ""
         if route_name in {"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"}:
             continue
-        methods = _methods(route, endpoint)
+        methods, declared = _method_info(route, endpoint)
         tags = list(getattr(route, "tags", []) or [])
         auth_detection = detect_auth_endpoint(endpoint, framework="fastapi", methods=methods)
         api_detection = detect_api_endpoint(endpoint, framework="fastapi", path=str(path_template), methods=methods, route=route)
@@ -241,6 +247,8 @@ def extract_fastapi_routes(app) -> dict[str, dict[str, Any]]:
         )
         if tags:
             entry["tags"] = tags
+        if not declared:
+            entry["methods_inferred"] = True
         entry['request_constraints'] = fastapi_declarations(route, methods)
         framework_inputs = fastapi_inputs(_WithIncludeDependencies(route, context) if context is not None else route)
         if framework_inputs is not None:

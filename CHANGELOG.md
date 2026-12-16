@@ -1,8 +1,56 @@
 # Changelog
 
-## Python 1.3.8 / Node.js 1.3.10 / Java 1.4.3 / aiwaf-rust 0.2.21 — prepared
+## Python 1.3.9 / Node.js 1.4.0 / Java 1.4.3 — prepared
 
-- **Release note:** tag `rust-v0.2.21`, `python-v1.3.8`, `js-v1.3.10` and `java-v1.4.3`. No WASM
+- **Release note:** tag `python-v1.3.9`, `js-v1.4.0` and `java-v1.4.3`. No Rust or WASM release
+  is needed. Java 1.4.3 was not published with the release below, so it also carries that
+  release's Java changes.
+- **Django view methods are read through every decorator layer, and guesses are marked
+  (Python `init`):** a decorator factory that enforces methods (`@endpoint(methods=("POST",))`)
+  under another decorator such as `csrf_exempt` was missed, so the view's methods were guessed
+  from its source and came out as GET only. Every `__wrapped__` layer is now checked for DRF
+  actions, a class view, `http_method_names` or a method list in its closure. Reading
+  `request.data`, `request.body` or `get_json` counts as taking a body (POST). When the methods
+  are only guessed, the manifest entry has `methods_inferred: true`, and Bouvane proposes no edge
+  method allowlist for it, since a guessed set may leave out a method the view serves. Flask and
+  FastAPI mark theirs the same way when neither the route nor its view declares any, as for a
+  Starlette `WebSocketRoute`.
+- **Next.js methods the code doesn't declare are marked as guesses (Node.js `init`):** a Pages
+  Router API handler serves every method, but its methods were read from the strings in its
+  code, so one that only checked for POST was recorded as POST alone although it also answers
+  GET. Pages were recorded as GET only, though server actions POST to them. These routes, and
+  routes known only from build output, now have `methods_inferred: true`, kept when entries for
+  one path merge, so Bouvane proposes no edge method allowlist for them. App Router route
+  handlers declare their methods by their exports and are not marked.
+- **Java methods the source doesn't declare are marked as guesses (Java `init --source`):** a
+  `@RequestMapping` with no `method`, or one naming a constant, was recorded as GET and POST,
+  though Spring serves every method there. A `@WebServlet` got its methods from the `doGet`,
+  `doPost`, … it declares, so one inheriting `doPost` from its own base servlet came out GET only,
+  and one overriding `service()` was missing methods it answers. These routes now have
+  `methods_inferred: true`, kept when entries for one path merge, so Bouvane proposes no edge
+  method allowlist for them. `init --app` and `--class` read Spring's own mappings and are
+  unchanged.
+- **More routes get a complete inputs list (Python `init`):** fewer routes fall back to loose
+  edge rules, and nothing is guessed:
+  - A project decorator on a view is read with it: the inputs its wrapper reads count for the
+    view, and a raw body read there makes the view incomplete. A decorator applied inline
+    (`endpoint("scope")(impl)(request)`) reads both. Before this, decorators were not read, so a
+    view whose decorator read a name was reported complete without it. Flask decorators reading
+    the global `request` are included.
+  - `Form(request.POST if request.method == "POST" else None)` is read as the form.
+  - `if request.GET:`, `len(...)`, `isinstance(...)`, `bool(...)` and `type(...)` on a container
+    read no names. A raw body that is only sized (`len(request.body)`) and never parsed is still
+    `raw_body`.
+  - Assigning `request.data = json.loads(request.body)` is not a whole read; the names are found
+    where `request.data` is read. Assigning to any other request attribute stays incomplete.
+  - A chained call such as `factory(x)(impl)(request)` is no longer mistaken for a call to
+    `factory`.
+  - allauth's `get_authentication_records(request)` is a safe request call.
+
+## Python 1.3.8 / Node.js 1.3.10 / aiwaf-rust 0.2.21 — released
+
+- **Release note:** tagged `rust-v0.2.21`, `python-v1.3.8` and `js-v1.3.10`. Java 1.4.3 was
+  prepared with it but not published; its changes here ship in the release above. No WASM
   release is needed. Python still requires `aiwaf-rust>=0.2.20`; with 0.2.20 a blocklisted IP is
   counted under `ip_keyword_block` instead of `blocklist`, and nothing else differs.
 - **aiwaf-rust 0.2.21:** the native pipeline reports a request from an already-blocklisted IP

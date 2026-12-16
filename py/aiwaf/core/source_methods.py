@@ -100,6 +100,10 @@ def node_uses_payload(node: ast.AST, request_names: Set[str], payload_names: Set
         or is_name_attr(node, request_names, "FILES")
         or is_name_attr(node, request_names, "form")
         or is_name_attr(node, request_names, "json")
+        # DRF's (and Flask's) request.data, and the raw body: a view that reads them takes a body.
+        or is_name_attr(node, request_names, "data")
+        or is_name_attr(node, request_names, "body")
+        or is_name_attr(node, request_names, "get_json")
     )
 
 

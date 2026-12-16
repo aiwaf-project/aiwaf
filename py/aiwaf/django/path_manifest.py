@@ -113,35 +113,59 @@ def _methods_from_view_class(view_class: Any) -> list[str]:
     return detected
 
 
-def _methods(callback: Any, raw_path: str = "", route_name: str = "") -> list[str]:
-    original = callback
-    callback = _unwrap_callback(callback)
-    actions = getattr(original, "actions", None) or getattr(callback, "actions", None)
-    if isinstance(actions, dict):
-        methods = _normalize_methods(actions)
-        if methods:
-            return methods
+def _layers(callback: Any) -> list[Any]:
+    """The callback and every function it wraps (__wrapped__), outermost first."""
+    layers: list[Any] = []
+    seen: set[int] = set()
+    current = callback
+    while current is not None and id(current) not in seen and len(layers) < 32:
+        seen.add(id(current))
+        layers.append(current)
+        current = getattr(current, "__wrapped__", None)
+    unwrapped = _unwrap_callback(callback)
+    if unwrapped is not None and id(unwrapped) not in seen:
+        layers.append(unwrapped)
+    return layers
 
-    view_class = getattr(original, "view_class", None) or getattr(callback, "view_class", None)
-    methods = _methods_from_view_class(view_class)
-    if methods:
-        return methods
 
-    for candidate in (original, callback):
-        method_names = getattr(candidate, "http_method_names", None)
-        methods = _normalize_methods(method_names)
-        if methods:
-            return methods
-        methods = _methods_from_closure(candidate)
-        if methods:
-            return methods
+def _method_info(callback: Any, raw_path: str = "", route_name: str = "") -> tuple[list[str], bool]:
+    """The methods a view serves, and whether the view declares them.
 
-    methods = set(infer_methods_from_source(callback) or ["GET"])
+    Declared: DRF actions, a class view's handlers, http_method_names, or a method list held by
+    any decorator layer (a decorator factory's methods=("POST",), which its wrapper enforces).
+    Otherwise they're inferred from the view's source and its path, and may miss a method the
+    view serves: edge method allowlists mustn't be built from them.
+    """
+    layers = _layers(callback)
+    for layer in layers:
+        actions = getattr(layer, "actions", None)
+        if isinstance(actions, dict):
+            methods = _normalize_methods(actions)
+            if methods:
+                return methods, True
+    for layer in layers:
+        methods = _methods_from_view_class(getattr(layer, "view_class", None))
+        if methods:
+            return methods, True
+    for layer in layers:
+        methods = _normalize_methods(getattr(layer, "http_method_names", None))
+        if methods:
+            return methods, True
+        methods = _methods_from_closure(layer)
+        if methods:
+            return methods, True
+
+    view = layers[-1] if layers else callback
+    methods = set(infer_methods_from_source(view) or ["GET"])
     methods.update(_methods_from_route_hint(raw_path, route_name))
     path_lower = f"/{raw_path.lstrip('/')}".lower()
     if any(token in path_lower for token in ("/login", "/signin", "/upload", "/uploads", "/files")):
         methods.add("POST")
-    return sorted(methods)
+    return sorted(methods), False
+
+
+def _methods(callback: Any, raw_path: str = "", route_name: str = "") -> list[str]:
+    return _method_info(callback, raw_path, route_name)[0]
 
 
 def _collect_routes(patterns: Any, prefix: str = "") -> dict[str, dict[str, Any]]:
@@ -161,7 +185,7 @@ def _collect_routes(patterns: Any, prefix: str = "") -> dict[str, dict[str, Any]
             continue
         callback = getattr(pattern, "callback", None)
         name = getattr(pattern, "name", "") or ""
-        methods = _methods(callback, raw_path, name)
+        methods, declared = _method_info(callback, raw_path, name)
         auth_detection = detect_auth_endpoint(callback, framework="django", methods=methods)
         api_detection = detect_api_endpoint(callback, framework="django", path=raw_path, methods=methods)
         path, entry = build_route_entry(
@@ -184,6 +208,8 @@ def _collect_routes(patterns: Any, prefix: str = "") -> dict[str, dict[str, Any]
                 "request_body": api_detection.request_body if api_detection.request_body else None,
             },
         )
+        if not declared:
+            entry["methods_inferred"] = True
         entry['request_constraints'] = django_declarations(callback, methods)
         framework_inputs = combine(django_inputs(callback, methods), view_arguments(callback, methods))
         if framework_inputs is not None:

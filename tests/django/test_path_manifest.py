@@ -132,6 +132,56 @@ class DjangoPathManifestTest(AIWAFTestCase):
 
         assert _methods(view) == ["GET", "POST"]
 
+    def test_django_manifest_reads_methods_from_a_middle_decorator_layer(self):
+        # A decorator factory whose wrapper enforces methods, under csrf_exempt: the methods sit in
+        # the middle layer's closure, neither the outermost callback nor the unwrapped view.
+        from functools import wraps
+        from django.views.decorators.csrf import csrf_exempt
+        from aiwaf.django.path_manifest import _method_info
+
+        def endpoint(scope=None, methods=("GET",)):
+            def decorate(view):
+                @csrf_exempt
+                @wraps(view)
+                def wrapped(request, *args, **kwargs):
+                    if request.method not in methods:
+                        return HttpResponse(status=405)
+                    return view(request, *args, **kwargs)
+                return wrapped
+            return decorate
+
+        @endpoint("policies:write", methods=("POST",))
+        def synchronize(request):
+            return request.data["application"]
+
+        @endpoint("policies:read")
+        def head(request):
+            return HttpResponse("ok")
+
+        assert _method_info(synchronize) == (["POST"], True)
+        assert _method_info(head) == (["GET"], True)
+
+    def test_django_manifest_marks_methods_it_only_infers(self):
+        from aiwaf.django.path_manifest import _collect_routes, _method_info
+
+        def plain(request):
+            return HttpResponse("ok")
+
+        def reads_data(request):
+            return HttpResponse(request.data["name"])
+
+        @require_POST
+        def declared(request):
+            return HttpResponse("ok")
+
+        assert _method_info(plain) == (["GET"], False)
+        # A body read through request.data or request.body is a POST too.
+        assert _method_info(reads_data) == (["GET", "POST"], False)
+        routes = _collect_routes([path("plain/", plain), path("declared/", declared)])
+        by_path = {key.strip("/"): value for key, value in routes.items()}
+        assert by_path["plain"]["methods_inferred"] is True
+        assert "methods_inferred" not in by_path["declared"]
+
     def test_django_manifest_reads_request_post_usage_from_view_source(self):
         from aiwaf.django.path_manifest import _methods
 

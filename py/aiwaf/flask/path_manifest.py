@@ -75,28 +75,31 @@ def _has_login_required_decorator(view_func: Any) -> bool:
     return False
 
 
-def _methods(rule: Any, view_func: Any = None) -> list[str]:
+def _method_info(rule: Any, view_func: Any = None) -> tuple[list[str], bool]:
+    """The methods a route serves, and whether they're declared (the rule's, the view's, a class
+    view's handlers) rather than guessed from the view's source and path. A guess may leave out a
+    method the view serves, so no edge method allowlist is built from it."""
     methods = set(_normalize_methods(getattr(rule, "methods", None)))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     view_func = _unwrap_view(view_func)
-    required = getattr(view_func, "required_methods", None)
-    methods.update(_normalize_methods(required))
-
-    provided = getattr(view_func, "methods", None)
-    methods.update(_normalize_methods(provided))
+    methods.update(_normalize_methods(getattr(view_func, "required_methods", None)))
+    methods.update(_normalize_methods(getattr(view_func, "methods", None)))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     methods.update(_methods_from_view_class(getattr(view_func, "view_class", None)))
     if methods:
-        return sorted(methods)
+        return sorted(methods), True
 
     methods.update(infer_methods_from_source(view_func) if view_func is not None else [])
     methods.update(_methods_from_route_hint(getattr(rule, "rule", ""), getattr(rule, "endpoint", "")))
+    return sorted(methods or {"GET"}), False
 
-    return sorted(methods or {"GET"})
+
+def _methods(rule: Any, view_func: Any = None) -> list[str]:
+    return _method_info(rule, view_func)[0]
 
 
 def _auth_required(view_func: Any, raw_path: str) -> bool:
@@ -138,7 +141,7 @@ def extract_flask_routes(app) -> dict[str, dict[str, Any]]:
             continue
         raw_view_func = app.view_functions.get(rule.endpoint)
         view_func = _unwrap_view(raw_view_func)
-        methods = _methods(rule, view_func)
+        methods, declared = _method_info(rule, view_func)
         auth_detection = detect_auth_endpoint(view_func, framework="flask", methods=methods)
         api_detection = detect_api_endpoint(view_func, framework="flask", path=str(rule.rule), methods=methods)
         metadata = {
@@ -165,6 +168,8 @@ def extract_flask_routes(app) -> dict[str, dict[str, Any]]:
         )
         if metadata["blueprint"]:
             entry["blueprint"] = metadata["blueprint"]
+        if not declared:
+            entry["methods_inferred"] = True
         entry['request_constraints'] = flask_declarations(app, methods)
         declaration = declared_on(raw_view_func)
         if declaration is not None:

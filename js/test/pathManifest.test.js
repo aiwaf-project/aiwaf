@@ -115,4 +115,16 @@ describe('path manifest', () => {
       .set('X-Forwarded-For', '203.0.113.44')
       .expect(200, 'ok');
   });
+
+  it('keeps a guessed-methods mark when another entry for the path declares its methods', () => {
+    const { buildFrameworkManifest } = require('../lib/pathManifest');
+    const manifest = buildFrameworkManifest('express', null, { routes: [
+      { path: '/guess', method: 'POST', methodsInferred: true },
+      { path: '/guess', method: 'GET' },
+      { path: '/declared', method: 'GET' }
+    ] });
+    expect(manifest.routes['/guess'].methods).toEqual(['GET', 'POST']);
+    expect(manifest.routes['/guess'].methods_inferred).toBe(true);
+    expect(manifest.routes['/declared'].methods_inferred).toBeUndefined();
+  });
 });

@@ -70,6 +70,9 @@ def merge_entries(previous, current):
     if previous is None:
         return current
     result = {**current, 'methods': sorted(set(previous['methods']) | set(current['methods']))}
+    # A path is only as certain of its methods as its least certain view.
+    if previous.get('methods_inferred') or current.get('methods_inferred'):
+        result['methods_inferred'] = True
     # Every view serving the path, and the methods each serves, so each one's inputs are linked
     # to it and to its methods.
     view_methods = {}

@@ -183,7 +183,17 @@ public final class JavaSourceAnalysisCore {
         }
     }
 
-    public record Route(String path, List<String> methods, String view, String name, ApiDetection api, Map<String, Object> auth) {}
+    /** methodsInferred: the source doesn't declare the route's methods, so the list is a guess. */
+    public record Route(String path, List<String> methods, String view, String name, ApiDetection api, Map<String, Object> auth,
+                        boolean methodsInferred) {
+        public Route(String path, List<String> methods, String view, String name, ApiDetection api, Map<String, Object> auth) {
+            this(path, methods, view, name, api, auth, false);
+        }
+    }
+
+    // What a @RequestMapping method attribute may spell besides the method names themselves.
+    private static final Set<String> REQUEST_METHOD_WORDS = Set.of(
+            "RequestMethod", "org", "springframework", "web", "bind", "annotation", "HEAD", "OPTIONS", "TRACE");
 
     /** suppressed counts findings left out by aiwaf: ignore comments, and baselined those in a baseline. */
     public record Report(int filesScanned, List<Finding> findings, List<Map<String, String>> errors, List<Route> routes,
@@ -770,19 +780,27 @@ public final class JavaSourceAnalysisCore {
             AnnotationTree annotation = annotations.get(mapping);
             List<String> paths = stringsFrom(annotation);
             List<String> methods = new ArrayList<>();
+            boolean inferred = false;
             if (mapping.equals("RequestMapping")) {
                 for (ExpressionTree argument : annotation.getArguments()) {
                     if (argument instanceof AssignmentTree assignment && "method".equals(String.valueOf(assignment.getVariable()))) {
-                        String text = String.valueOf(assignment.getExpression());
-                        for (String name : List.of("GET", "POST", "PUT", "PATCH", "DELETE")) {
-                            if (text.contains(name)) {
-                                methods.add(name);
+                        // RequestMethod.POST or {GET, PUT}; anything else (a constant) can't be read here.
+                        java.util.regex.Matcher words = java.util.regex.Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*")
+                                .matcher(String.valueOf(assignment.getExpression()));
+                        while (words.find()) {
+                            String word = words.group();
+                            if (List.of("GET", "POST", "PUT", "PATCH", "DELETE").contains(word)) {
+                                if (!methods.contains(word)) methods.add(word);
+                            } else if (!REQUEST_METHOD_WORDS.contains(word)) {
+                                inferred = true;
                             }
                         }
                     }
                 }
+                // No method attribute: Spring serves every method, so GET and POST are a guess.
                 if (methods.isEmpty()) {
                     methods.addAll(List.of("GET", "POST"));
+                    inferred = true;
                 }
             } else {
                 methods.add(mapping.replace("Mapping", "").toUpperCase(Locale.ROOT));
@@ -837,7 +855,7 @@ public final class JavaSourceAnalysisCore {
             }
             for (String prefix : prefixes) {
                 for (String path : paths.isEmpty() ? List.of("") : paths) {
-                    addRoute(join(prefix, path), methods, className, method.getName().toString(), signals);
+                    addRoute(join(prefix, path), methods, className, method.getName().toString(), signals, inferred);
                 }
             }
         }
@@ -846,6 +864,11 @@ public final class JavaSourceAnalysisCore {
             List<String> paths = stringsFrom(annotation);
             List<String> methods = new ArrayList<>();
             Signals signals = new Signals();
+            // The doX methods this class declares are its methods only when it extends HttpServlet
+            // directly and leaves service() alone: a base servlet's doPost isn't seen here, and
+            // service() can answer any method.
+            Tree parent = type.getExtendsClause();
+            boolean inferred = parent == null || !simpleName(parent).equals("HttpServlet");
             for (Tree member : type.getMembers()) {
                 if (member instanceof MethodTree method && method.getBody() != null) {
                     String name = method.getName().toString();
@@ -856,14 +879,17 @@ public final class JavaSourceAnalysisCore {
                     if (httpMethod != null || name.equals("service")) {
                         signals.readBody(method);
                     }
+                    if (name.equals("service")) {
+                        inferred = true;
+                    }
                 }
             }
             for (String path : paths) {
-                addRoute(path, methods.isEmpty() ? List.of("GET", "POST") : methods, className, "", signals);
+                addRoute(path, methods.isEmpty() ? List.of("GET", "POST") : methods, className, "", signals, inferred || methods.isEmpty());
             }
         }
 
-        private void addRoute(String rawPath, List<String> methods, String className, String methodName, Signals signals) {
+        private void addRoute(String rawPath, List<String> methods, String className, String methodName, Signals signals, boolean inferred) {
             String path = PathManifestCore.normalizePath(rawPath);
             Map<String, Object> auth = new HashMap<>(AuthDetectionCore.detectAuthEndpoint(path, null, null));
             if (signals.login && !Boolean.TRUE.equals(auth.get("is_auth"))) {
@@ -871,7 +897,8 @@ public final class JavaSourceAnalysisCore {
                 auth.put("auth_type", "login");
             }
             String view = methodName.isEmpty() ? className : className + "." + methodName;
-            routes.add(new Route(path, List.copyOf(methods), view, methodName.isEmpty() ? className : methodName, signals.detection(path), auth));
+            routes.add(new Route(path, List.copyOf(methods), view, methodName.isEmpty() ? className : methodName, signals.detection(path), auth,
+                    inferred));
         }
 
         private static Map<String, AnnotationTree> annotations(List<? extends AnnotationTree> items) {

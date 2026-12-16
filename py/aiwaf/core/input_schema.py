@@ -9,8 +9,8 @@ Anything not understood makes the list incomplete rather than guessed, and says 
 ``inputs_incomplete``: the request passed to a helper that isn't followed, a query or body
 container used whole, a key that isn't a constant, a raw body read, a class view that inherits
 behaviour, a dependency, or a form, serializer or model whose fields can't be read. Forms,
-serializers, models and helpers are followed into the other modules of the scanned project,
-through imports.
+serializers, models, helpers and the project's own decorators on a view are followed into the
+other modules of the scanned project, through imports.
 
 Reason codes (stable; other tools and the docs refer to them):
 
@@ -38,11 +38,14 @@ _CALLED = {"get_json", "get_data", "json", "form", "body"}
 # Request attributes that read the query string or body some other way.
 _RAW = {"query_string", "full_path", "stream", "get_full_path", "receive", "content"}
 _REQUEST_NAMES = {"request", "req"}
+# Calls that look at a container's size or type, not at any name in it.
+_SHAPE_CALLS = {"len", "isinstance", "bool", "type"}
 _REQUEST_ANNOTATIONS = {"HttpRequest", "Request", "WSGIRequest"}
 # Calls that take the request and read nothing from its query or body.
 _SAFE_REQUEST_CALLS = {
     "render", "render_to_response", "render_to_string", "TemplateResponse", "redirect", "login", "logout", "authenticate",
     "add_message", "debug", "info", "success", "warning", "error", "get_token", "csrf", "get_current_site",
+    "get_authentication_records",
 }
 # Casts that reject what isn't their type. bool() isn't one: bool("no") is True, so code that
 # calls it (or Flask's type=bool) accepts any text, and a bool restriction would block values it
@@ -405,6 +408,9 @@ class _Reads:
         self.sites: List[dict] = []
         self.regions: List[tuple] = []
         self.call_site: Optional[tuple] = None
+        # In a decorator's wrapper, the names that hold the decorated view: the view is read on
+        # its own, so passing the request on to it is covered.
+        self.passthrough: set = set()
 
     def locate(self, label: str, name: str, kind: str, at: Optional[ast.AST] = None) -> None:
         """Records a named read at the location its container's label names."""
@@ -617,6 +623,10 @@ class _Reads:
             for child in ast.iter_child_nodes(parent):
                 parents[id(child)] = parent
         aliases: Dict[str, ast.AST] = {}
+        # Raw bodies only checked for size or type, and the ones parsed: a body that's only sized
+        # is taken as bytes, whatever it holds.
+        sized: List[Tuple[str, ast.AST]] = []
+        parsed: set = set()
 
         def is_request(expr) -> bool:
             return (isinstance(expr, ast.Name) and expr.id in requests) or _dotted(expr) == "self.request"
@@ -792,6 +802,18 @@ class _Reads:
             if isinstance(parent, ast.BoolOp) and isinstance(parent.op, ast.Or) and parent.values[0] is expr:
                 container(parent, name)  # request.get_json(silent=True) or {}
                 return
+            if isinstance(parent, ast.IfExp) and expr is not parent.test:
+                container(parent, name)  # Form(request.POST if request.method == "POST" else None)
+                return
+            if isinstance(parent, ast.Call) and _dotted(parent.func) in _SHAPE_CALLS and parent.args and parent.args[0] is expr:
+                # len(request.body), isinstance(request.data, dict): no name is read. A raw body
+                # counts only if it's parsed too, below.
+                if name.endswith((".body", ".body()", ".get_data()")) or (self.flask_request and name.endswith(".data")):
+                    sized.append((name, parent))
+                return
+            if (isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is expr) or (
+                    isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not)):
+                return  # if request.GET: only asks whether anything was sent.
             if isinstance(parent, ast.Subscript) and parent.value is expr:
                 found = keys(parent.slice)
                 if found is not None:
@@ -826,7 +848,13 @@ class _Reads:
                 if len(targets) == 1 and isinstance(targets[0], ast.Name):
                     aliases[targets[0].id] = (expr, name)
                     return
+                # request.data = json.loads(request.body), in a decorator: what's read from
+                # request.data is read wherever it's used, as any container is.
+                if len(targets) == 1 and isinstance(targets[0], ast.Attribute) and is_request(targets[0].value) \
+                        and targets[0].attr in _CONTAINERS:
+                    return
             if isinstance(parent, ast.Call) and _last(parent.func) == "loads" and parent.args and parent.args[0] is expr:
+                parsed.add(name)
                 container(parent, name)  # json.loads(request.body)
                 return
             if isinstance(parent, (ast.Call, ast.keyword)):
@@ -853,6 +881,8 @@ class _Reads:
 
         for expr in ast.walk(node):
             if isinstance(expr, ast.Attribute) and is_request(expr.value):
+                if isinstance(expr.ctx, ast.Store):
+                    continue  # request.data = {} sets it; reads of it are found where they're made.
                 if expr.attr in _CONTAINERS:
                     _, parent = up(expr)
                     if expr.attr in _CALLED and isinstance(parent, ast.Call) and parent.func is expr:
@@ -868,7 +898,8 @@ class _Reads:
                 if isinstance(parent, ast.Attribute) and parent.value is expr:
                     continue
                 call = parents.get(id(parent)) if isinstance(parent, ast.keyword) else parent
-                if isinstance(call, ast.Call) and (_last(call.func) in _SAFE_REQUEST_CALLS or self.follow(call, expr, parent)):
+                if isinstance(call, ast.Call) and (_last(call.func) in _SAFE_REQUEST_CALLS or _dotted(call.func) in self.passthrough
+                                                   or self.follow(call, expr, parent)):
                     continue
                 if isinstance(call, ast.Call):
                     self.incomplete("helper", f"the request is passed to {_dotted(call.func) or 'a call'}, which isn't followed", call)
@@ -882,6 +913,9 @@ class _Reads:
         for expr in ast.walk(node):
             if isinstance(expr, ast.Name) and expr.id in aliases and isinstance(expr.ctx, ast.Load):
                 container(expr, aliases[expr.id][1])
+        for name, at in sized:
+            if name not in parsed:
+                self.incomplete("raw_body", f"{name} is taken as bytes", at)
 
     def key(self, node: ast.AST) -> Optional[str]:
         """A constant key, written out or held in a module-level string constant, or None."""
@@ -901,6 +935,10 @@ class _Reads:
     def follow(self, call: ast.Call, request: ast.AST, holder: ast.AST, container: Optional[str] = None) -> bool:
         """Whether a call the request is passed to is one these reads cover, following it if needed.
         With container, what's passed is that query or body container (its label), not the request."""
+        if isinstance(call.func, ast.Call):
+            # endpoint("scope")(impl)(request) or decorate(impl)(request): a decorator applied
+            # inline. Both its wrapper and impl are read; any other chained call isn't followed.
+            return container is None and self.applied(call, request, holder)
         callee = _dotted(call.func)
         method = callee.split(".")[-1]
         # A class view is read whole, so its own methods are covered; a plain View's dispatch and
@@ -925,20 +963,86 @@ class _Reads:
             name = parameters[index].arg if index < len(parameters) else None
         if not name:
             return False
+        if container is None:
+            self.enter(module, target, call, {name})
+        else:
+            self.enter(module, target, call, set(), {name: container})
+        return True
+
+    def enter(self, module: "_Module", target: ast.AST, at: ast.AST, requests: set,
+              containers: Optional[Dict[str, str]] = None, passthrough: Optional[set] = None) -> None:
+        """Walks another function (a helper, a decorator's wrapper) as part of this one, its reads
+        counted where at is."""
         self.active.add(id(target))
-        caller = self.module
+        caller, site, through = self.module, self.call_site, self.passthrough
         self.module = module
-        site = self.call_site
-        self.call_site = site or (call.lineno, call.col_offset)
+        self.call_site = site or (at.lineno, at.col_offset)
+        self.passthrough = passthrough if passthrough is not None else through
         try:
-            if container is None:
-                self.walk(target, {name})
-            else:
-                self.walk(target, set(), {name: container})
+            self.walk(target, requests, containers)
         finally:
-            self.module = caller
-            self.call_site = site
+            self.module, self.call_site, self.passthrough = caller, site, through
             self.active.discard(id(target))
+
+    def applied(self, call: ast.Call, request: ast.AST, holder: ast.AST) -> bool:
+        """decorator(impl)(request), or decorator(arguments)(impl)(request): reads impl with the
+        request, and the decorator's wrapper. False when either isn't a function of the project."""
+        applied = call.func
+        if not (isinstance(applied, ast.Call) and len(applied.args) == 1 and not applied.keywords
+                and not isinstance(holder, ast.keyword) and request in call.args):
+            return False
+        found = self.module.lookup("function", _dotted(applied.args[0]))
+        if found is None or not self.decorator(applied.func, applied):
+            return False
+        module, target = found
+        if id(target) in self.active or len(self.active) >= 4:
+            return False
+        parameters = [*target.args.posonlyargs, *target.args.args]
+        index = call.args.index(request)
+        if index >= len(parameters):
+            return False
+        self.enter(module, target, call, {parameters[index].arg})
+        return True
+
+    def decorators(self, node) -> None:
+        """A view's decorators that are functions of the project: each wrapper's reads are the view's."""
+        for decorator in getattr(node, "decorator_list", ()):
+            self.decorator(decorator, decorator)
+
+    def decorator(self, expression: ast.AST, at: ast.AST) -> bool:
+        """Reads a project decorator's wrappers (deco, or a factory deco(...)) with the request.
+        Whether it's a function of the project. One that isn't adds nothing, as before."""
+        if isinstance(expression, ast.Call):
+            if isinstance(expression.func, ast.Call):
+                return False
+            expression = expression.func
+        found = self.module.lookup("function", _dotted(expression))
+        if found is None:
+            return False
+        module, function = found
+        if id(function) in self.active or len(self.active) >= 4:
+            return True
+        parents: Dict[int, ast.AST] = {}
+        for parent in ast.walk(function):
+            for child in ast.iter_child_nodes(parent):
+                parents[id(child)] = parent
+        # Flask's and Quart's request is a global: a wrapper in a module that imports it may read it.
+        flask = _flask_request(module.tree)
+        for inner in ast.walk(function):
+            if inner is function or not isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            requests = {parameter.arg for parameter in [*inner.args.posonlyargs, *inner.args.args, *inner.args.kwonlyargs]
+                        if parameter.arg in _REQUEST_NAMES or _last(parameter.annotation) in _REQUEST_ANNOTATIONS}
+            if flask and _uses_request(inner, {"request"}):
+                requests.add("request")
+            if not requests:
+                continue
+            # The function the wrapper is defined in takes the view: decorate(view).
+            outer = parents.get(id(inner))
+            while outer is not None and not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                outer = parents.get(id(outer))
+            held = {parameter.arg for parameter in [*outer.args.posonlyargs, *outer.args.args]} if outer is not None else set()
+            self.enter(module, inner, at, requests, passthrough=held)
         return True
 
     def parameters(self, node) -> None:
@@ -1090,6 +1194,7 @@ def module_inputs(tree: ast.Module, filename: str, module: Optional[_Module] = N
             if not reads.arguments(node) and routed:
                 reads.parameters(node)
             reads.walk(node, requests)
+            reads.decorators(node)
             reads.close()
             results.append(_entry(node.name, filename, reads))
     return results

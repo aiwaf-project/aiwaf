@@ -523,6 +523,48 @@ class JavaSourceAnalysisCoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void methodsTheSourceDoesNotDeclareAreMarkedAsInferred() throws IOException {
+        JavaSourceAnalysisCore.Report report = analyze("""
+                @RestController
+                class Api {
+                    @GetMapping("/declared") public String a() { return ""; }
+                    @RequestMapping(value = "/listed", method = {RequestMethod.GET, RequestMethod.PUT}) public String b() { return ""; }
+                    @RequestMapping("/bare") public String c() { return ""; }
+                    @RequestMapping(value = "/constant", method = Verbs.WRITE) public String d() { return ""; }
+                    @GetMapping("/shared") public String e() { return ""; }
+                    @RequestMapping("/shared") public String f() { return ""; }
+                }
+                @WebServlet("/servlet")
+                class Plain extends HttpServlet {
+                    protected void doGet(HttpServletRequest req, HttpServletResponse resp) {}
+                }
+                @WebServlet("/inherits")
+                class Inherits extends BaseServlet {
+                    protected void doGet(HttpServletRequest req, HttpServletResponse resp) {}
+                }
+                @WebServlet("/service")
+                class Service extends HttpServlet {
+                    protected void service(HttpServletRequest req, HttpServletResponse resp) {}
+                }
+                """);
+        Map<String, Map<String, Object>> routes = (Map<String, Map<String, Object>>)
+                PathManifestCore.buildManifestFromSource("java-source", report.routes()).get("routes");
+        // Declared by a mapping, a readable method list or a servlet's own doX methods: no mark.
+        assertEquals(null, routes.get("/declared").get("methods_inferred"));
+        assertEquals(List.of("GET", "PUT"), routes.get("/listed").get("methods"));
+        assertEquals(null, routes.get("/listed").get("methods_inferred"));
+        assertEquals(null, routes.get("/servlet").get("methods_inferred"));
+        // Spring serves every method for a bare mapping; a constant can't be read; a base class's
+        // doPost isn't seen; service() answers any method.
+        for (String path : List.of("/bare", "/constant", "/inherits", "/service")) {
+            assertEquals(true, routes.get(path).get("methods_inferred"), path);
+        }
+        // Kept when another mapping on the path declares its methods.
+        assertEquals(true, routes.get("/shared").get("methods_inferred"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void listsOfDtosAndDeeperDtosKeepTheirKeys() throws IOException {
         JavaSourceAnalysisCore.Report report = analyze("""
                 @RestController
