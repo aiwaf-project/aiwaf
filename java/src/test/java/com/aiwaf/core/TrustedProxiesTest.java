@@ -87,6 +87,41 @@ class TrustedProxiesTest {
         assertEquals(PUBLIC_PEER, resolve(PUBLIC_PEER, CLIENT, trusted));
     }
 
+    private static String resolveWithMode(String mode, String forwardedFor, String realIp) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr(PROXY);
+        if (forwardedFor != null) request.addHeader("X-Forwarded-For", forwardedFor);
+        if (realIp != null) request.addHeader("X-Real-IP", realIp);
+        AiwafConfig config = new AiwafConfig();
+        config.trustedProxyCidrs = Set.of("10.0.0.0/8", "127.0.0.0/8");
+        AiwafConfigCompatCore.applyEnv(config, Map.of("AIWAF_PROXY_HEADER", mode));
+        return ServletRequestMapper.from(request, Set.of(), config).ip();
+    }
+
+    @Test
+    void proxy_header_reads_only_the_header_the_proxy_sets() {
+        // nginx that only sets X-Real-IP passes the client's own X-Forwarded-For through.
+        assertEquals(CLIENT, resolveWithMode("x-real-ip", "8.8.8.8", CLIENT));
+        assertEquals(PROXY, resolveWithMode("x-real-ip", "8.8.8.8", null));
+        // A proxy that only appends X-Forwarded-For passes a client's X-Real-IP through.
+        assertEquals(PROXY, resolveWithMode("x-forwarded-for", null, "8.8.8.8"));
+        assertEquals(CLIENT, resolveWithMode("x-forwarded-for", CLIENT, "8.8.8.8"));
+        assertEquals("8.8.8.8", resolveWithMode("auto", "8.8.8.8", CLIENT));
+        assertEquals(CLIENT, resolveWithMode("bogus", null, CLIENT));
+
+        AiwafConfig config = new AiwafConfig();
+        config.trustedProxyCidrs = Set.of("127.0.0.0/8");
+        config.proxyHeader = "x-real-ip";
+        assertEquals(CLIENT, WebSocketHandshakeCore.clientIp(PROXY, "8.8.8.8", CLIENT, config));
+        // Set in code, the value is read case-insensitively.
+        config.proxyHeader = "X-Real-IP";
+        assertEquals(CLIENT, WebSocketHandshakeCore.clientIp(PROXY, "8.8.8.8", CLIENT, config));
+        config.proxyHeader = " X-Forwarded-For ";
+        assertEquals(PROXY, WebSocketHandshakeCore.clientIp(PROXY, null, "8.8.8.8", config));
+        assertEquals("x-real-ip", SpringAiwafConfig.fromEnvironment(
+                new MockEnvironment().withProperty("aiwaf.proxy-header", "X-Real-IP")).proxyHeader);
+    }
+
     @Test
     void environment_variable_and_spring_property_replace_the_default() {
         AiwafConfig fromEnv = new AiwafConfig();

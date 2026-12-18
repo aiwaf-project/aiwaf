@@ -232,3 +232,46 @@ def test_trusted_proxy_networks_expands_names_and_skips_invalid_entries(monkeypa
     assert list(trusted_proxy_networks()) == [ipaddress.ip_network("192.0.2.1/32")]
     monkeypatch.delenv("AIWAF_TRUSTED_PROXIES")
     assert list(trusted_proxy_networks()) == [ipaddress.ip_network(e) for e in DEFAULT_TRUSTED_PROXIES]
+
+
+@pytest.mark.parametrize("mode, xff, real_ip, expected", [
+    # nginx that only sets X-Real-IP passes the client's own X-Forwarded-For through.
+    ("x-real-ip", "8.8.8.8", CLIENT, CLIENT),
+    ("x-real-ip", "8.8.8.8", None, PROXY),
+    # A proxy that only appends X-Forwarded-For passes a client's X-Real-IP through.
+    ("x-forwarded-for", None, "8.8.8.8", PROXY),
+    ("x-forwarded-for", CLIENT, "8.8.8.8", CLIENT),
+    ("auto", "8.8.8.8", CLIENT, "8.8.8.8"),
+    ("AUTO", None, CLIENT, CLIENT),
+    ("bogus", None, CLIENT, CLIENT),
+])
+def test_proxy_header_names_the_header_the_proxy_sets(monkeypatch, mode, xff, real_ip, expected):
+    monkeypatch.setenv("AIWAF_PROXY_HEADER", mode)
+    assert resolve_client_ip(PROXY, xff, real_ip) == expected
+
+
+def test_proxy_header_from_flask_config(monkeypatch):
+    flask = pytest.importorskip("flask")
+    monkeypatch.delenv("AIWAF_PROXY_HEADER", raising=False)
+    app = flask.Flask(__name__)
+    headers = {"X-Forwarded-For": "8.8.8.8", "X-Real-IP": CLIENT}
+    environ = {"REMOTE_ADDR": PROXY}
+    with app.test_request_context("/", headers=headers, environ_base=environ):
+        assert extract_ip_from_flask_request(flask.request) == "8.8.8.8"
+    app.config["AIWAF_PROXY_HEADER"] = "x-real-ip"
+    with app.test_request_context("/", headers=headers, environ_base=environ):
+        assert extract_ip_from_flask_request(flask.request) == CLIENT
+
+
+def test_proxy_header_from_django_settings(monkeypatch):
+    django = pytest.importorskip("django")
+    django.setup()  # tests/conftest.py names the settings module.
+    from django.test import override_settings
+
+    monkeypatch.delenv("AIWAF_PROXY_HEADER", raising=False)
+    meta = {"REMOTE_ADDR": PROXY, "HTTP_X_FORWARDED_FOR": "8.8.8.8", "HTTP_X_REAL_IP": CLIENT}
+    request = SimpleNamespace(META=meta)
+    with override_settings(AIWAF_TRUSTED_PROXIES=[PROXY]):
+        assert extract_ip_from_django_request(request) == "8.8.8.8"
+    with override_settings(AIWAF_TRUSTED_PROXIES=[PROXY], AIWAF_PROXY_HEADER="x-real-ip"):
+        assert extract_ip_from_django_request(request) == CLIENT

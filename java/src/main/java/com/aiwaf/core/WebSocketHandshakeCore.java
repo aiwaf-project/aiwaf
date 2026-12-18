@@ -44,6 +44,8 @@ public final class WebSocketHandshakeCore {
     public static String clientIp(String remote, String forwardedFor, String realIp, AiwafConfig config) {
         TrustedProxies.Compiled trusted = TrustedProxies.compile(config.trustedProxyCidrs);
         String peer = remote == null || remote.isBlank() ? "127.0.0.1" : remote;
+        forwardedFor = forwardedFor == null ? null : TrustedProxies.forwardedFor(config.proxyHeader, forwardedFor);
+        realIp = realIp == null ? null : TrustedProxies.realIp(config.proxyHeader, realIp);
         if (!trusted.contains(peer)) return peer;
         if (forwardedFor != null && !forwardedFor.isBlank() && forwardedFor.length() <= 4096) {
             String[] parts = forwardedFor.split(",");

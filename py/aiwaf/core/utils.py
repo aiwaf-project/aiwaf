@@ -172,6 +172,47 @@ def _in_networks(ip_text: str, networks: tuple) -> bool:
     return any(ip.version == net.version and ip in net for net in networks)
 
 
+PROXY_HEADER_MODES = ("auto", "x-forwarded-for", "x-real-ip")
+_proxy_header_warned = False
+
+
+def _framework_setting(name: str):
+    """A setting from Django settings or the current Flask app's config, or None."""
+    try:
+        from django.conf import settings
+        from django.core.exceptions import ImproperlyConfigured
+
+        try:
+            value = getattr(settings, name, None)
+        except ImproperlyConfigured:
+            value = None
+        if value is not None:
+            return value
+    except ImportError:
+        pass
+    try:
+        from flask import current_app, has_app_context
+    except ImportError:
+        return None
+    return current_app.config.get(name) if has_app_context() else None
+
+
+def proxy_header_mode() -> str:
+    """Which header a trusted proxy sets: AIWAF_PROXY_HEADER in Django settings or the Flask
+    config, then the environment variable. ``auto`` reads X-Forwarded-For, then X-Real-IP. Naming
+    the one header the proxy writes stops a client from supplying the other, for example
+    X-Forwarded-For through an nginx that only sets X-Real-IP."""
+    global _proxy_header_warned
+    configured = _framework_setting("AIWAF_PROXY_HEADER") or os.environ.get("AIWAF_PROXY_HEADER")
+    mode = str(configured or "auto").strip().lower()
+    if mode in PROXY_HEADER_MODES:
+        return mode
+    if not _proxy_header_warned:
+        _proxy_header_warned = True
+        logger.warning("Ignoring AIWAF_PROXY_HEADER=%r; use auto, x-forwarded-for or x-real-ip", mode)
+    return "auto"
+
+
 def resolve_client_ip(peer, forwarded_for=None, real_ip=None, trusted_proxies=None) -> str:
     """Resolve the client address, honoring proxy headers only from a trusted peer.
 
@@ -183,6 +224,11 @@ def resolve_client_ip(peer, forwarded_for=None, real_ip=None, trusted_proxies=No
     The walk runs in aiwaf-rust (``TrustedProxySet``). The Python version below is used
     only when an older aiwaf-rust without it is installed.
     """
+    mode = proxy_header_mode()
+    if mode == "x-real-ip":
+        forwarded_for = None
+    elif mode == "x-forwarded-for":
+        real_ip = None
     entries = _trusted_entries(trusted_proxies)
     native = _native_trusted_set(entries, rust_backend.aiwaf_rust)
     if native is None:

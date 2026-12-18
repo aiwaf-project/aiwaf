@@ -115,6 +115,8 @@ public final class AiwafConfig {
     /** Addresses, CIDR ranges, or the names "default" and "cloudflare". Empty trusts no proxy. */
     public Set<String> trustedProxyCidrs = new HashSet<>(TrustedProxies.DEFAULT);
     public int maxForwardedForEntries = 16;
+    /** Which header a trusted proxy sets: auto (X-Forwarded-For, then X-Real-IP), x-forwarded-for or x-real-ip. */
+    public String proxyHeader = "auto";
     public Set<String> exemptIps = new HashSet<>();
     public Set<String> exemptIpPatterns = new HashSet<>();
     public boolean privateIpsExempted = true;

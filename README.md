@@ -95,6 +95,8 @@ By default, Python and Node.js trust loopback, RFC 1918, link-local, and IPv6 un
 
 When a peer that isn't trusted sends `X-Forwarded-For` or `X-Real-IP`, all three runtimes log one warning per process naming that peer. If the peer is your proxy or CDN, add it to `AIWAF_TRUSTED_PROXIES`. A client sending the header directly causes the same warning, and then no action is needed.
 
+`AIWAF_PROXY_HEADER` names the header your proxy sets: `x-forwarded-for`, `x-real-ip`, or `auto` (the default: `X-Forwarded-For`, then `X-Real-IP`). Set it when the proxy writes only one of them, because the proxy passes the other through from the client, who can then choose any address and get around rate limits and blocks. For example, behind an nginx that sets only `X-Real-IP`, use `AIWAF_PROXY_HEADER=x-real-ip`. Set it where you set `AIWAF_TRUSTED_PROXIES` (table below): Django settings or Flask's `app.config`, the Node.js `AIWAF_PROXY_HEADER` or `proxyHeader` option, the `aiwaf.proxy-header` Spring property, `security.proxy_header` in the Java JSON config, or the environment variable.
+
 | Runtime | Where to set it |
 | --- | --- |
 | Django | `AIWAF_TRUSTED_PROXIES` in settings, or the environment variable |
@@ -674,7 +676,7 @@ three.
 ├── examples/                       Focused Python examples
 ├── .github/workflows/              Tests, security checks, and releases
 ├── README.md                       Canonical project documentation
-└── LICENSE                         Canonical Elastic License 2.0 (see NOTICE)
+└── LICENSE                         Apache License 2.0 (see NOTICE)
 ```
 
 ## Quick installation
@@ -2322,13 +2324,11 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for contributor setup and expectations,
 
 ## License
 
-Original AIWAF project code in this checkout uses the unmodified [Elastic License 2.0](LICENSE), with separately licensed material identified in [NOTICE](NOTICE). AIWAF is the business offering these terms. ELv2 permits commercial use, modification, redistribution, and consulting, subject to its conditions. It restricts providing substantial AIWAF functionality as a hosted or managed service, bypassing license-key functionality, and removing required notices. ELv2-covered code is source available.
+Original AIWAF project code in this checkout is licensed under the [Apache License, Version 2.0](LICENSE), with separately licensed material identified in [NOTICE](NOTICE). Apache 2.0 permits commercial use, modification, redistribution and use in hosted services, provided you keep the license and notices and mark files you change. It includes an express patent grant and grants no rights to the AIWAF name or other trademarks.
 
-This migration applies to this checkout and future releases expressly distributed under ELv2. Previously distributed MIT copies retain their permissions; version numbers do not retroactively change their license. Do not republish an existing version with new licensing terms. Independently versioned packages record their license in their release artifacts.
+The change applies to this checkout and to each package's next release: Python after `1.3.9`, Node.js after `1.4.0`, Java from `1.4.3`, Rust/Python after `0.2.21` and WASM after `0.2.16`. Releases already published keep the license they were published under: the Elastic License 2.0 from Python/Node.js `1.1.2`, Rust/Python and WASM `0.2.2` and Java `1.3.3`, and MIT before those. Do not republish an existing version with new licensing terms. Independently versioned packages record their license in their release artifacts.
 
-Initial ELv2 release boundaries are Python/Node.js `1.1.2`, Rust/Python and WASM `0.2.2`, and Java `1.3.3`. Earlier MIT distributions retain their MIT permissions.
-
-Retained MIT contributions keep their rights and notices in [licenses/MIT.txt](licenses/MIT.txt). The bundled IPinfo Lite database is provided by [IPinfo](https://ipinfo.io/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); ELv2 restrictions do not apply to that data. Package metadata uses an `AND` expression where separately licensed components are included; this does not offer a choice to license the entire package under MIT. Dependencies retain their respective terms.
+Retained MIT contributions keep their rights and notices in [licenses/MIT.txt](licenses/MIT.txt). The bundled IPinfo Lite database is provided by [IPinfo](https://ipinfo.io/) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); the Apache license does not apply to that data. Package metadata uses an `AND` expression where separately licensed components are included; this does not offer a choice to license the entire package under MIT. Dependencies retain their respective terms.
 
 Redistributions must include the applicable LICENSE, NOTICE, and licenses/ files. See [NOTICE](NOTICE) for historical rights, contributor notices, and attribution.
 

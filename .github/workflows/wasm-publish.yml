@@ -88,7 +88,7 @@ jobs:
           package = json.loads((package_dir / "package.json").read_text())
           assert package["name"] == "aiwaf-wasm"
           assert package["version"] == crate["version"]
-          assert package["license"] == "Elastic-2.0"
+          assert package["license"] == "Apache-2.0"
           assert package["repository"]["url"] == "git+https://github.com/aiwaf-project/aiwaf.git"
           assert (package_dir / "LICENSE").read_bytes() == Path("../LICENSE").read_bytes()
           assert (package_dir / "NOTICE").read_bytes() == Path("../NOTICE").read_bytes()

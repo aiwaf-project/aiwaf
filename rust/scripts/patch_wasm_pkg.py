@@ -33,7 +33,7 @@ def main(argv: list[str]) -> int:
 
     data = json.loads(pkg_json.read_text(encoding="utf-8"))
     data["keywords"] = KEYWORDS
-    data["license"] = "Elastic-2.0"
+    data["license"] = "Apache-2.0"
     data["repository"] = {
         "type": "git",
         "url": "git+https://github.com/aiwaf-project/aiwaf.git",

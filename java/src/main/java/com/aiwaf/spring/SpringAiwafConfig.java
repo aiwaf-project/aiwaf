@@ -122,6 +122,8 @@ public final class SpringAiwafConfig {
         config.localhostExempted = bool(environment, "aiwaf.exemptions.localhost", config.localhostExempted);
         String trustedProxies = environment.getProperty("aiwaf.trusted-proxies");
         if (trustedProxies != null) config.trustedProxyCidrs = new HashSet<>(TrustedProxies.parse(trustedProxies));
+        String proxyHeader = environment.getProperty("aiwaf.proxy-header");
+        if (proxyHeader != null) config.proxyHeader = TrustedProxies.proxyHeaderMode(proxyHeader);
         config.exemptIps.addAll(csv(environment.getProperty("aiwaf.exemptions.ips")));
         config.exemptIpPatterns.addAll(csv(environment.getProperty("aiwaf.exemptions.ip-patterns")));
         config.exemptPaths.addAll(csv(environment.getProperty("aiwaf.exemptions.paths")));

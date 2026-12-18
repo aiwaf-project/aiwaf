@@ -145,8 +145,34 @@ function isTrustedProxy(ip, list) {
   }
 }
 
-function resolveForwardedIp(req, list) {
-  const header = String(req.headers?.['x-forwarded-for'] ?? '');
+const PROXY_HEADER_MODES = ['auto', 'x-forwarded-for', 'x-real-ip'];
+let proxyHeaderWarned = false;
+
+// Which header a trusted proxy sets (the AIWAF_PROXY_HEADER option, then the environment
+// variable). 'auto' reads X-Forwarded-For, then X-Real-IP. Naming the one header the proxy writes
+// stops a client from supplying the other, for example X-Forwarded-For through an nginx that only
+// sets X-Real-IP.
+function proxyHeaderMode(configured) {
+  const mode = String(configured || process.env.AIWAF_PROXY_HEADER || 'auto').trim().toLowerCase();
+  if (PROXY_HEADER_MODES.includes(mode)) return mode;
+  if (!proxyHeaderWarned) {
+    proxyHeaderWarned = true;
+    console.warn(`[AIWAF] Ignoring AIWAF_PROXY_HEADER=${mode}; use auto, x-forwarded-for or x-real-ip`);
+  }
+  return 'auto';
+}
+
+// The proxy headers to read, per AIWAF_PROXY_HEADER.
+function proxyHeaders(req, configured) {
+  const mode = proxyHeaderMode(configured);
+  const forwardedFor = mode === 'x-real-ip' ? undefined : req.headers?.['x-forwarded-for'];
+  const realIp = mode === 'x-forwarded-for' ? undefined : req.headers?.['x-real-ip'];
+  return { forwardedFor, realIp };
+}
+
+function resolveForwardedIp(req, list, proxyHeader) {
+  const { forwardedFor, realIp } = proxyHeaders(req, proxyHeader);
+  const header = String(forwardedFor ?? '');
   if (header && header.length <= MAX_FORWARDED_FOR_LENGTH) {
     // Proxies append, so walk from the right and stop at the first untrusted
     // address. Anything further left is client-supplied.
@@ -162,7 +188,7 @@ function resolveForwardedIp(req, list) {
     // Every hop is internal. Only the rightmost was written by our proxy.
     if (rightmost) return rightmost;
   }
-  return normalizeIp(req.headers?.['x-real-ip']);
+  return normalizeIp(realIp);
 }
 
 /**
@@ -170,7 +196,7 @@ function resolveForwardedIp(req, list) {
  * A framework that already resolved req.ip (Express `trust proxy`, for example)
  * is respected. A missing peer means a local Unix socket.
  */
-function getRequestIp(req = {}, trustedProxies) {
+function getRequestIp(req = {}, trustedProxies, proxyHeader) {
   if (req.aiwafClientIp) return req.aiwafClientIp;
   const socketPeer = req.socket?.remoteAddress || req.connection?.remoteAddress || '';
   const rawPeer = String(socketPeer || req.ip || '');
@@ -179,9 +205,8 @@ function getRequestIp(req = {}, trustedProxies) {
 
   const config = getTrustedProxyConfig(trustedProxies);
   const native = nativeTrustedProxies(config);
-  if (!native) return resolveRequestIpInJavaScript(req, rawPeer, config.list);
-  const forwardedFor = req.headers?.['x-forwarded-for'];
-  const realIp = req.headers?.['x-real-ip'];
+  if (!native) return resolveRequestIpInJavaScript(req, rawPeer, config.list, proxyHeader);
+  const { forwardedFor, realIp } = proxyHeaders(req, proxyHeader);
   const ip = native.resolve(rawPeer, forwardedFor == null ? '' : String(forwardedFor),
     realIp == null ? '' : String(realIp));
   const ignored = native.ignored_header();
@@ -189,18 +214,18 @@ function getRequestIp(req = {}, trustedProxies) {
   return ip;
 }
 
-function resolveRequestIpInJavaScript(req, rawPeer, list) {
+function resolveRequestIpInJavaScript(req, rawPeer, list, proxyHeader) {
   const peer = normalizeIp(rawPeer);
   const fallback = peer || rawPeer.trim();
   if (!list) return fallback;
   if (rawPeer.trim() && !(peer && isTrustedProxy(peer, list))) {
-    const forwardedFor = req.headers?.['x-forwarded-for'];
-    if (peer && (forwardedFor || req.headers?.['x-real-ip'])) {
+    const { forwardedFor, realIp } = proxyHeaders(req, proxyHeader);
+    if (peer && (forwardedFor || realIp)) {
       warnUntrustedPeerOnce(peer, forwardedFor ? 'X-Forwarded-For' : 'X-Real-IP');
     }
     return fallback;
   }
-  return resolveForwardedIp(req, list) || fallback;
+  return resolveForwardedIp(req, list, proxyHeader) || fallback;
 }
 
 function isPrivateIp(ip) {
@@ -346,9 +371,9 @@ module.exports = {
   getRequestIp,
   resetUntrustedPeerWarning,
   // For parity tests: the JavaScript walk used until aiwaf-wasm has loaded.
-  _resolveRequestIpInJavaScript: (req, trustedProxies) => {
+  _resolveRequestIpInJavaScript: (req, trustedProxies, proxyHeader) => {
     const rawPeer = String(req.socket?.remoteAddress || req.connection?.remoteAddress || req.ip || '');
-    return resolveRequestIpInJavaScript(req, rawPeer, getTrustedProxies(trustedProxies));
+    return resolveRequestIpInJavaScript(req, rawPeer, getTrustedProxies(trustedProxies), proxyHeader);
   },
   isPrivateIp,
   isStaticFile,

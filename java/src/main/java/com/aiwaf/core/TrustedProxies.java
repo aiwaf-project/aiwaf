@@ -41,6 +41,34 @@ public final class TrustedProxies {
 
     private TrustedProxies() {}
 
+    /**
+     * Which header a trusted proxy sets (AIWAF_PROXY_HEADER, aiwaf.proxy-header or
+     * security.proxy_header). Naming the one header the proxy writes stops a client from supplying
+     * the other, for example X-Forwarded-For through an nginx that only sets X-Real-IP. Anything
+     * else is auto: X-Forwarded-For, then X-Real-IP.
+     */
+    public static String proxyHeaderMode(String value) {
+        String mode = normalizeMode(value);
+        if (mode.equals("x-forwarded-for") || mode.equals("x-real-ip") || mode.equals("auto")) return mode;
+        System.err.println("[AIWAF] Ignoring proxy header setting \"" + mode + "\"; use auto, x-forwarded-for or x-real-ip");
+        return "auto";
+    }
+
+    /** The X-Forwarded-For value to read, per mode. */
+    public static String forwardedFor(String mode, String value) {
+        return "x-real-ip".equals(normalizeMode(mode)) ? "" : value;
+    }
+
+    /** The X-Real-IP value to read, per mode. */
+    public static String realIp(String mode, String value) {
+        return "x-forwarded-for".equals(normalizeMode(mode)) ? "" : value;
+    }
+
+    // The field can also be set in code, so its value is normalized where it is read.
+    private static String normalizeMode(String value) {
+        return value == null ? "auto" : value.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Parse a comma-separated setting. An empty value trusts no proxy. */
     public static Set<String> parse(String value) {
         Set<String> entries = new LinkedHashSet<>();

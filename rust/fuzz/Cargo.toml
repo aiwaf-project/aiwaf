@@ -3,7 +3,7 @@ name = "aiwaf-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
-license = "Elastic-2.0"
+license = "Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true

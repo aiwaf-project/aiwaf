@@ -1,4 +1,4 @@
-const { CLOUDFLARE_PROXIES, getRequestIp, resetUntrustedPeerWarning } = require('../lib/runtimeUtils');
+const { CLOUDFLARE_PROXIES, getRequestIp, resetUntrustedPeerWarning, _resolveRequestIpInJavaScript } = require('../lib/runtimeUtils');
 
 const PUBLIC_PEER = '198.51.100.7';
 const PROXY = '10.0.0.1';
@@ -81,6 +81,49 @@ describe('getRequestIp trusted proxies', () => {
 
   test('reuses the address the middleware resolved', () => {
     expect(getRequestIp(request(PROXY, CLIENT, { aiwafClientIp: '192.0.2.9' }))).toBe('192.0.2.9');
+  });
+});
+
+describe('AIWAF_PROXY_HEADER', () => {
+  const originalMode = process.env.AIWAF_PROXY_HEADER;
+
+  afterEach(() => {
+    if (originalMode === undefined) delete process.env.AIWAF_PROXY_HEADER;
+    else process.env.AIWAF_PROXY_HEADER = originalMode;
+  });
+
+  const both = (xff, realIp) => request(PROXY, undefined, {
+    headers: { ...(xff ? { 'x-forwarded-for': xff } : {}), ...(realIp ? { 'x-real-ip': realIp } : {}) }
+  });
+
+  test.each([
+    // nginx that only sets X-Real-IP passes the client's own X-Forwarded-For through.
+    ['x-real-ip', '8.8.8.8', CLIENT, CLIENT],
+    ['x-real-ip', '8.8.8.8', undefined, PROXY],
+    // A proxy that only appends X-Forwarded-For passes a client's X-Real-IP through.
+    ['x-forwarded-for', undefined, '8.8.8.8', PROXY],
+    ['x-forwarded-for', CLIENT, '8.8.8.8', CLIENT],
+    ['auto', '8.8.8.8', CLIENT, '8.8.8.8'],
+    ['bogus', undefined, CLIENT, CLIENT]
+  ])('%s reads only the header the proxy sets', (mode, xff, realIp, expected) => {
+    process.env.AIWAF_PROXY_HEADER = mode;
+    expect(getRequestIp(both(xff, realIp))).toBe(expected);
+  });
+
+  test('the option overrides the environment variable', () => {
+    process.env.AIWAF_PROXY_HEADER = 'auto';
+    expect(getRequestIp(both('8.8.8.8', CLIENT))).toBe('8.8.8.8');
+    expect(getRequestIp(both('8.8.8.8', CLIENT), undefined, 'x-real-ip')).toBe(CLIENT);
+    expect(_resolveRequestIpInJavaScript(both('8.8.8.8', CLIENT), undefined, 'X-Real-IP')).toBe(CLIENT);
+  });
+
+  test('settings carry the option to the regular and native middleware', () => {
+    delete process.env.AIWAF_PROXY_HEADER;
+    const { normalizeSettings } = require('../lib/settingsCompat');
+    expect(normalizeSettings({ proxyHeader: 'x-real-ip' }).AIWAF_PROXY_HEADER).toBe('x-real-ip');
+    const { nativeOptionsFromSettings } = require('../lib/nativeSettings');
+    expect(nativeOptionsFromSettings({ AIWAF_PROXY_HEADER: 'x-real-ip' }).options.proxyHeader).toBe('x-real-ip');
+    expect(nativeOptionsFromSettings({}).options).not.toHaveProperty('proxyHeader');
   });
 });
 

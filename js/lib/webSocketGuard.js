@@ -44,7 +44,7 @@ function handshakeGate(options = {}) {
   const open = new Map();
   return {
     active: Boolean(allowed.length || limit || authorize),
-    ip: req => getRequestIp(req || {}, options.AIWAF_TRUSTED_PROXIES),
+    ip: req => getRequestIp(req || {}, options.AIWAF_TRUSTED_PROXIES, options.AIWAF_PROXY_HEADER ?? options.proxyHeader),
     /** The rule a handshake breaks, before counting it, or null. */
     async refusal(req, ip) {
       if (!originAllowed(req?.headers?.origin, allowed)) return 'websocket_origin';

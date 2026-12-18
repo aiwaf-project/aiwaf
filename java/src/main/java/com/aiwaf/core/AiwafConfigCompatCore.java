@@ -152,6 +152,9 @@ public final class AiwafConfigCompatCore {
             // Replaces the default list, like AIWAF_TRUSTED_PROXIES.
             cfg.trustedProxyCidrs = new HashSet<>(TrustedProxies.fromConfigValue(security.get("trusted_proxies")));
         }
+        if (security.get("proxy_header") != null) {
+            cfg.proxyHeader = TrustedProxies.proxyHeaderMode(String.valueOf(security.get("proxy_header")));
+        }
         cfg.methodValidationEnabled = bool(security.get("method_validation_enabled"), cfg.methodValidationEnabled);
         Set<String> allowedMethods = upperSet(security.get("allowed_methods"));
         if (!allowedMethods.isEmpty()) cfg.allowedMethods = allowedMethods;
@@ -231,6 +234,7 @@ public final class AiwafConfigCompatCore {
         get(env, "AIWAF_RATE_WINDOW_SECONDS").ifPresent(v -> cfg.rateLimitWindowSeconds = parseInt(v, cfg.rateLimitWindowSeconds));
         // Replaces the default list, as in Python and Node.js.
         get(env, "AIWAF_TRUSTED_PROXIES").ifPresent(v -> cfg.trustedProxyCidrs = new HashSet<>(TrustedProxies.parse(v)));
+        get(env, "AIWAF_PROXY_HEADER").ifPresent(v -> cfg.proxyHeader = TrustedProxies.proxyHeaderMode(v));
         get(env, "AIWAF_GEO_BLOCK_ENABLED").ifPresent(v -> cfg.geoBlockEnabled = parseBool(v, cfg.geoBlockEnabled));
         get(env, "AIWAF_GEO_BLOCK_COUNTRIES").ifPresent(v -> cfg.geoBlockedCountries.addAll(csvUpper(v)));
         get(env, "AIWAF_GEO_ALLOW_COUNTRIES").ifPresent(v -> cfg.geoAllowedCountries.addAll(csvUpper(v)));

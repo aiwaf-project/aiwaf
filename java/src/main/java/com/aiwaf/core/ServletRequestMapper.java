@@ -82,9 +82,9 @@ public final class ServletRequestMapper {
     private static String resolveClientIp(HttpServletRequest req, Map<String, String> headers, AiwafConfig config,
                                           TrustedProxies.Compiled trusted, boolean trustedPeer) {
         String remote = req.getRemoteAddr();
-        String forwardedFor = getHeader(headers, "X-Forwarded-For");
+        String forwardedFor = TrustedProxies.forwardedFor(config.proxyHeader, getHeader(headers, "X-Forwarded-For"));
         if (!trustedPeer) {
-            String realIpHeader = getHeader(headers, "X-Real-IP");
+            String realIpHeader = TrustedProxies.realIp(config.proxyHeader, getHeader(headers, "X-Real-IP"));
             if (remote != null && isIpLiteral(remote) && !trusted.isEmpty()
                     && (!forwardedFor.isBlank() || !realIpHeader.isBlank())) {
                 TrustedProxies.warnUntrustedPeerOnce(remote, forwardedFor.isBlank() ? "X-Real-IP" : "X-Forwarded-For");
@@ -106,7 +106,7 @@ public final class ServletRequestMapper {
                 }
             }
         }
-        String realIp = getHeader(headers, "X-Real-IP");
+        String realIp = TrustedProxies.realIp(config.proxyHeader, getHeader(headers, "X-Real-IP"));
         if (!realIp.isBlank() && !"unknown".equalsIgnoreCase(realIp) && isIpLiteral(realIp.trim())) {
             return realIp.trim();
         }

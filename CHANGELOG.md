@@ -1,10 +1,27 @@
 # Changelog
 
+## Next releases — Apache 2.0
+
+- **License change:** AIWAF moves from the Elastic License 2.0 to the Apache License, Version
+  2.0 for every package's next release: Python after 1.3.9, Node.js after 1.4.0, Java 1.4.3,
+  Rust/Python after 0.2.21 and WASM after 0.2.16. Apache 2.0 allows commercial use, including
+  hosted services, adds an express patent grant, and grants no rights to the AIWAF name.
+  Published releases keep their terms. Retained MIT contributions and the IPinfo Lite data keep
+  theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
+  now declare `Apache-2.0`.
+
 ## Python 1.3.9 / Node.js 1.4.0 / Java 1.4.3 — prepared
 
 - **Release note:** tag `python-v1.3.9`, `js-v1.4.0` and `java-v1.4.3`. No Rust or WASM release
   is needed. Java 1.4.3 was not published with the release below, so it also carries that
   release's Java changes.
+- **`AIWAF_PROXY_HEADER` (Python, Node.js and Java):** names the header a trusted proxy sets:
+  `x-forwarded-for`, `x-real-ip`, or `auto` (the default, unchanged: X-Forwarded-For, then
+  X-Real-IP). Behind a proxy that writes only one of them, the other reaches AIWAF straight from
+  the client, so a client could choose its own address; naming the header closes that. It can be set where
+  `AIWAF_TRUSTED_PROXIES` is: Django settings, Flask config, the Node.js `proxyHeader` option, or
+  Java's `aiwaf.proxy-header` and `security.proxy_header`. The Rust and WASM walks are unchanged:
+  each runtime drops the other header before calling them.
 - **Django view methods are read through every decorator layer, and guesses are marked
   (Python `init`):** a decorator factory that enforces methods (`@endpoint(methods=("POST",))`)
   under another decorator such as `csrf_exempt` was missed, so the view's methods were guessed

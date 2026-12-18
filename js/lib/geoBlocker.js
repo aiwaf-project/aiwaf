@@ -118,7 +118,7 @@ function createCountryLookup(opts = {}, trustedProxies, resolver = null) {
     return country;
   };
   return req => {
-    const ip = getRequestIp(req, trustedProxies);
+    const ip = getRequestIp(req, trustedProxies, opts.AIWAF_PROXY_HEADER);
     const entry = ip && cache.get(ip);
     if (entry) {
       if (Date.now() <= entry.expiresAt) return entry.country;

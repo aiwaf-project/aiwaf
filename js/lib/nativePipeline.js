@@ -261,7 +261,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Native adapter options must be an object');
   if (options.profile !== undefined && (!options.profile || typeof options.profile !== 'object' || Array.isArray(options.profile))) throw new TypeError('Native profile must be an object');
   const allowed = new Set(['profile', 'dataDir', 'logPath', 'logFsync', 'persistBlocks', 'model', 'countryLookup', 'authenticated', 'routeExists', 'onError', 'pathRules', 'manifestPath', 'injectionRiskMode', 'routeSchemaMode', 'strictInputs', 'strictInputsAllow', 'strictInputsExempt', 'logger', 'uuidResolver', 'stores', 'storeCacheSeconds', 'storesFallback',
-    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict']);
+    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict']);
   for (const key of Object.keys(options)) if (!allowed.has(key)) throw new Error(`Unknown native adapter option: ${key}`);
   if (options.uuidResolver != null && typeof options.uuidResolver !== 'function') throw new TypeError('uuidResolver must be a function');
   // countryLookup may return a promise; the request waits for it, as for uuidResolver.
@@ -289,7 +289,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // With trustedProxies, the client address is resolved as the regular middleware resolves
   // it (AIWAF_TRUSTED_PROXIES); without it, from req.ip, which Express trust proxy controls.
   const clientIp = options.trustedProxies === undefined ? peerIp
-    : req => getRequestIp(req, options.trustedProxies).replace(/^::ffff:/, '');
+    : req => getRequestIp(req, options.trustedProxies, options.proxyHeader).replace(/^::ffff:/, '');
   if (options.modelFile != null && (options.model != null || typeof options.modelFile !== 'string')) {
     throw new TypeError('modelFile must be a path, and can\'t be combined with model');
   }

@@ -336,7 +336,7 @@ module.exports = function aiwaf(rawOpts = {}) {
 
   const inspectPayload = async req => {
     const path = String(req.path || req.url || '/').split('?')[0].toLowerCase();
-    const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES);
+    const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES, opts.AIWAF_PROXY_HEADER);
     const plan = createRoutePlan(path, pathRules, req.aiwafRoute || {});
     if (!enabledMiddlewares.has('ip_keyword_block') || !plan.shouldApply('ip_keyword_block')
         || await exemptions.isExemptRequest(ip, path)) return null;
@@ -360,7 +360,7 @@ module.exports = function aiwaf(rawOpts = {}) {
   const handle = async (req, res, handOn) => {
     // Recording starts as the request is handed on, so AIWAF's own reads aren't the handler's.
     const next = (...args) => recordReads(req, res, () => handOn(...args));
-    const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES);
+    const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES, opts.AIWAF_PROXY_HEADER);
     // Geo checks and logging must judge the same address as this middleware.
     req.aiwafClientIp = ip;
     const path = String(req.path || req.url || '/').toLowerCase();
