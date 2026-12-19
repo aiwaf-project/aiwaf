@@ -1,12 +1,18 @@
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 from io import StringIO
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from aiwaf.core import rust_backend
 from aiwaf.core.logs import parse_log_line
-from aiwaf.core.training_pipeline import parse_training_logs, aggregate_training_records, learn_training_keywords
+from aiwaf.core.training_pipeline import (
+    aggregate_training_records,
+    convert_training_fields,
+    learn_training_keywords,
+    parse_training_logs,
+    python_training_features,
+)
 
 
 @pytest.fixture
@@ -220,3 +226,33 @@ def test_training_parser_routes_agree_on_issue_34_lines(native, monkeypatch):
     monkeypatch.setattr(rust_backend, 'aiwaf_rust', None)
     python_records = parse_training_logs(lines)
     assert python_records == native_records
+
+
+def test_convert_training_fields_normalizes_timestamps_to_utc():
+    """Logs written after the UTC switch carry an offset; older ones do not."""
+    records = convert_training_fields([
+        ('203.0.113.1', '2026-10-10T12:00:00.123456', '/old', '404', 0.1),
+        ('203.0.113.1', '2026-10-10T12:00:00.123456+00:00', '/new', '404', 0.1),
+    ])
+
+    assert [record['timestamp'].utcoffset().total_seconds() for record in records] == [0, 0]
+
+
+def test_burst_features_tolerate_a_log_spanning_the_utc_switch():
+    """A training run over one file can see both naive and aware timestamps.
+
+    Subtracting them used to raise TypeError, which failed the whole training
+    run rather than skipping the mixed records.
+    """
+    parsed = [
+        {'ip': '203.0.113.1', 'timestamp': datetime(2026, 10, 10, 12, 0, 0),
+         'path': '/before', 'status': '404', 'response_time': 0.1},
+        {'ip': '203.0.113.1', 'timestamp': datetime(2026, 10, 10, 12, 0, 5, tzinfo=timezone.utc),
+         'path': '/after', 'status': '404', 'response_time': 0.1},
+    ]
+    errors, _exempt_errors, times = aggregate_training_records(parsed, lambda path: False)
+
+    features = python_training_features(
+        parsed, errors, times, lambda path: False, lambda path: False, set(), ['404', '200'])
+
+    assert [feature['burst_count'] for feature in features] == [2, 2]

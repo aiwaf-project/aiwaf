@@ -2296,4 +2296,11 @@ Empty or partial overrides cannot silently remove existing list rules. Route ren
 an old rule also require this acknowledgement after updating the overrides.
 ### Access-log timestamp compatibility
 
-Access logs emitted by the middleware now use UTC timestamps. Logs written before this change may use the host's local timezone on non-UTC servers, so consumers that parse or compare timestamps should account for that format and timezone transition.
+Access logs emitted by the middleware now use UTC timestamps.
+
+On a server whose local timezone is not UTC this changes two things for anything that reads these logs:
+
+- **The value shifts.** `2026-12-19T11:40:39` written before the change is local time; the same moment is now written as `2026-12-19T06:10:39+00:00`. Logs written before and after the change therefore differ by the host's UTC offset on non-UTC servers.
+- **The format gains an offset.** CSV and JSON access logs used to carry a naive ISO stamp with no suffix; they now carry `+00:00`. A parser that hardcodes a naive format (for example `datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f")`) rejects the new rows, while `datetime.fromisoformat` accepts both. The error and aiwaf-event logs keep their `[%Y-%m-%d %H:%M:%S]` shape, but the value is now UTC rather than local time.
+
+Mixing the two in one file is safe for the built-in trainer: parsed timestamps are normalized to aware UTC (legacy naive stamps are read as local time) before any comparison, so a log that spans the upgrade no longer raises `TypeError: can't subtract offset-naive and offset-aware datetimes`. Anything outside AIWAF that compares these stamps against `datetime.now()` should use `datetime.now(timezone.utc)` or normalize both sides first.

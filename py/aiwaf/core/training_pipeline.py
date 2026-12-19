@@ -11,6 +11,20 @@ import locale
 import os
 
 
+def to_utc(value):
+    """Return ``value`` as an aware UTC datetime.
+
+    Access logs written before the switch to UTC timestamps carry naive
+    timestamps recorded in the host's local timezone; logs written after
+    carry an explicit offset. Normalizing both to aware UTC keeps a log
+    file that spans the upgrade from raising ``TypeError`` when two
+    timestamps are subtracted.
+    """
+    if value.tzinfo is None:
+        value = value.astimezone()
+    return value.astimezone(timezone.utc)
+
+
 def convert_training_fields(fields, apache=False, dates=None, legacy_csv=False, prefer_native_iso=False):
     dates = {} if dates is None else dates
     stamps = list(dict.fromkeys(field[1] for field in fields if field[1] not in dates))
@@ -49,7 +63,11 @@ def convert_training_fields(fields, apache=False, dates=None, legacy_csv=False, 
         if date is not None:
             # Django's previous CSV -> Apache conversion discarded zone/microseconds.
             if legacy_csv:
+                # Legacy Django CSV rows are kept naive on purpose: the native
+                # reader expects that shape for these files.
                 date = date.replace(tzinfo=None, microsecond=0)
+            else:
+                date = to_utc(date)
             parsed.append(dict(ip=ip, timestamp=date, path=path, status=status, response_time=elapsed))
     return parsed
 
@@ -198,12 +216,14 @@ def anomaly_statistics(features, predictions):
 def python_training_features(parsed, errors, times, exists, exempt, static_kw, statuses):
     """Explicit pure-Python fallback for adapters with native processing disabled."""
     features = []
+    times = {ip: [to_utc(stamp) for stamp in stamps] for ip, stamps in times.items()}
     for record in parsed:
         path, ip = record['path'], record['ip']
         eligible = not exists(path) and not exempt(path)
+        stamp = to_utc(record['timestamp'])
         features.append(dict(ip=ip, path_len=len(path),
             kw_hits=sum(kw in path.lower() for kw in static_kw) if eligible else 0,
             resp_time=record['response_time'], status_idx=statuses.index(record['status']) if record['status'] in statuses else -1,
-            burst_count=sum((record['timestamp'] - stamp).total_seconds() <= 10 for stamp in times.get(ip, [])),
+            burst_count=sum((stamp - other).total_seconds() <= 10 for other in times.get(ip, [])),
             total_404=errors.get(ip, 0)))
     return features
