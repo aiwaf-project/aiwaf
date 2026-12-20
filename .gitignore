@@ -271,3 +271,6 @@ js/aiwaf.sqlite
 /java/**/*~
 /java/pom.xml.versionsBackup
 /release-artifacts/
+
+# Local preview configs (machine-specific paths)
+/.claude/launch.json

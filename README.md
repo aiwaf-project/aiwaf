@@ -376,6 +376,39 @@ connection allowed.
   handshake request; on a container where it can't be, the limit isn't applied and a warning
   says so once.
 
+These guards inspect **message payloads only**:
+
+- **Size cap vs. rate limit:** `AIWAF_PAYLOAD_MAX_BYTES` (Java `requestBodyInspectionBytes`) caps
+  how large a single message can be before closing with `1009`. It is not a message-rate or
+  flood limit; add per-connection / per-IP message throttling in your handler or proxy if needed.
+- **Handshake, origin, authentication, and connection limits:** the message guards do **not**
+  validate the WebSocket upgrade handshake (`Origin` headers, auth/session checks, or concurrent
+  connection limits). Protect the upgrade separately per adapter:
+  - **Python ASGI (`WebSocketGuard` / Starlette / FastAPI / Django Channels):** regular ASGI HTTP
+    middleware skips `scope["type"] == "websocket"` and `WebSocketGuard` only inspects frames after
+    connect. Check `Origin`, authenticate, and limit connections on `websocket.connect` before
+    calling `accept()` (or at your reverse proxy).
+  - **Python Flask-SocketIO (`guard_socketio` / `@aiwaf_message`):** both skip Socket.IO `connect`
+    and `disconnect` lifecycle events. Validate `Origin` (`cors_allowed_origins` on `SocketIO`),
+    authenticate, and limit connections in `@socketio.on("connect")` and Flask's `before_request`
+    on the HTTP Engine.IO handshake.
+  - **Node.js `ws` (`guardWebSocketServer`):** `ws` attaches directly to `http.Server`'s
+    `upgrade` event and bypasses Express `aiwaf(...)` middleware completely. Add a
+    `server.on('upgrade', ...)` (or `verifyClient`) hook before `wss.handleUpgrade(...)` for
+    `Origin` validation, authentication, and connection limits.
+  - **Node.js Socket.IO (`guardSocketIo`):** `guardSocketIo` attaches `socket.use(...)` only after
+    connection. Configure `cors: { origin: ... }` / `allowRequest` and `io.use(...)` connection
+    middleware for `Origin` checks, authentication, and connection limits.
+  - **Java Spring WebSocket (`AiwafWebSocketHandler`):** pair `AiwafWebSocketHandler` with a
+    `HandshakeInterceptor`, `setAllowedOriginPatterns(...)`, and Spring Security (or servlet filters
+    on the upgrade endpoint) for `Origin`, auth, and connection limits.
+  - **Java Jakarta WebSocket (`AiwafEndpoint`):** `AiwafEndpoint` buffers `MessageHandler.Partial`
+    parts up to the cumulative `requestBodyInspectionBytes` limit so split attacks cannot bypass
+    inspection (annotated `@ServerEndpoint` classes calling `AiwafMessageCore.check` should require
+    whole messages). Pair it with `ServerEndpointConfig.Configurator.checkOrigin` /
+    `modifyHandshake` (or servlet filters on the upgrade path) for `Origin`, auth, and connection
+    limits.
+
 - Python (FastAPI, Starlette, Django Channels): `app.add_middleware(WebSocketGuard)`, from
   `aiwaf.core.websocket` (also `aiwaf.fast.WebSocketGuard`), or wrap your ASGI application.
   Flask-SocketIO: `guard_socketio(socketio)` for every event, or `@aiwaf_message()` under

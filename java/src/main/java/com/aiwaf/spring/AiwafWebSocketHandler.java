@@ -38,6 +38,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>Each session may send {@code websocketMaxMessages} messages in any
  * {@code websocketMessageWindowSeconds} (off until set); a client past it is closed with 1008.
+ *
+ * <p>Inspects message payloads only after the handshake: configure a Spring
+ * {@code HandshakeInterceptor} and {@code setAllowedOriginPatterns(...)} / Spring Security for
+ * Origin checks, authentication, and connection limits, and enforce message rate limits separately
+ * from {@code requestBodyInspectionBytes}.
  */
 public class AiwafWebSocketHandler extends WebSocketHandlerDecorator {
     private final AiwafConfig config;
