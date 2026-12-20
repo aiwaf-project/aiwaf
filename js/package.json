@@ -1,6 +1,6 @@
 {
     "name": "aiwaf",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "description": "AIWAF Web Application Firewall for JavaScript applications and major Node.js frameworks",
     "main": "index.js",
     "files": [

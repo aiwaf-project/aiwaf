@@ -24,7 +24,7 @@ pub const STAGES: [&str; 8] = [
 ];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
-pub const FEATURES: [&str; 21] = [
+pub const FEATURES: [&str; 22] = [
     "rate_overrides",
     "route_schema",
     "strict_inputs",
@@ -42,6 +42,7 @@ pub const FEATURES: [&str; 21] = [
     "user_agent_lists",
     "learn_context",
     "user_agent_verdict",
+    "crawler_fact",
     "monitor",
     // Manifest entries the route schema check reads: inputs_types_by_method,
     // inputs_types_by_location, and inputs_nested keys deeper than the first level.
@@ -49,6 +50,8 @@ pub const FEATURES: [&str; 21] = [
     "location_types",
     "nested_paths",
 ];
+/// The refusal for a request whose User-Agent claims a search crawler DNS didn't confirm.
+const UNVERIFIED_CRAWLER_REASON: &str = "Suspicious user agent: unverified crawler";
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -257,6 +260,10 @@ struct Request {
     /// the lists in the "node" header policy.
     #[serde(default)]
     user_agent_verdict: Option<String>,
+    /// The host's DNS check of a User-Agent claiming to be a search crawler: "verified" skips
+    /// the header checks, "unverified" is refused (without blocklisting).
+    #[serde(default)]
+    crawler: Option<String>,
 }
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -984,10 +991,11 @@ impl Engine {
                 .required_headers_by_method
                 .get(&r.method.to_uppercase())
                 .unwrap_or(&p.required_headers);
-            let found = if p.header_policy != "python" {
-                self.node_headers(&r, required)
-            } else {
-                validate_headers_full(&r.headers, required, p.header_min_score, &self.header_limits)
+            let found = match r.crawler.as_deref() {
+                Some("verified") => None,
+                Some("unverified") => Some(UNVERIFIED_CRAWLER_REASON.to_string()),
+                _ if p.header_policy != "python" => self.node_headers(&r, required),
+                _ => validate_headers_full(&r.headers, required, p.header_min_score, &self.header_limits),
             };
             if let Some(k) = found {
                 status = 403;
@@ -995,7 +1003,11 @@ impl Engine {
                 stage = "header_validation";
             }
         }
-        let blocklisted_new = status == 403 && reason != "blocklist";
+        // A User-Agent alone refuses the request but doesn't blocklist the address: it is easy
+        // to get wrong (an unverified crawler, a script) and easy to change.
+        let blocklisted_new = status == 403
+            && reason != "blocklist"
+            && !reason.starts_with("header:Suspicious user agent");
         let expires_at = r.now + p.block_duration;
         if blocklisted_new {
             self.blocks.insert(r.ip.clone(), expires_at);
@@ -1211,7 +1223,10 @@ impl Engine {
         let host = self.profile.policy_store == "host";
         let c = self.clients.entry(r.ip.clone()).or_default();
         c.last = now;
-        let mut block = if item.status == 403 && item.reason != "blocklist" {
+        let mut block = if item.status == 403
+            && item.reason != "blocklist"
+            && !item.reason.starts_with("header:Suspicious user agent")
+        {
             Some((
                 item.reason.clone(),
                 self.blocks
@@ -2010,5 +2025,42 @@ mod tests {
                 .unwrap()
                 .contains("/stream")
         );
+    }
+
+    #[test]
+    fn crawler_verdict_and_user_agent_refusals_do_not_blocklist() {
+        for policy in ["node", "python"] {
+            let profile = format!(r#"{{"enabled":["ip_keyword_block","header_validation"],"header_policy":"{policy}"}}"#);
+            let mut e = Engine::new(&profile).unwrap();
+            let send = |e: &mut Engine, ip: &str, ua: &str, crawler: Option<&str>, accept: bool| {
+                let mut r: Value = serde_json::from_str(&request(ip, "/docs", "GET", 100.0, json!(null))).unwrap();
+                r["headers"] = json!({"HTTP_USER_AGENT": ua});
+                if accept {
+                    r["headers"]["HTTP_ACCEPT"] = json!("text/html");
+                }
+                if let Some(c) = crawler {
+                    r["crawler"] = json!(c);
+                }
+                let d = begin(e, r.to_string());
+                let status = d["status"].as_u64().unwrap();
+                finish(e, &d, if status == 0 { 200 } else { status as u16 }, 100.5);
+                status
+            };
+            let googlebot = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+            // Confirmed by the host: header checks skipped, though it sends almost no headers.
+            assert_eq!(send(&mut e, "66.249.66.1", googlebot, Some("verified"), false), 0, "{policy}");
+            // Not confirmed, and a script: refused, but their next request isn't a blocklist hit.
+            assert_eq!(send(&mut e, "203.0.113.9", googlebot, Some("unverified"), true), 403, "{policy}");
+            assert_eq!(send(&mut e, "203.0.113.10", "curl/8.4.0", None, true), 403, "{policy}");
+            let ok = "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36";
+            let mut r: Value = serde_json::from_str(&request("203.0.113.9", "/docs", "GET", 101.0, json!(null))).unwrap();
+            r["headers"]["HTTP_USER_AGENT"] = json!(ok);
+            assert_eq!(begin(&mut e, r.to_string())["status"], 0, "{policy}: not blocklisted");
+            // Other header failures still blocklist.
+            assert_eq!(send(&mut e, "203.0.113.11", ok, None, false), 403, "{policy}");
+            let mut r: Value = serde_json::from_str(&request("203.0.113.11", "/docs", "GET", 101.0, json!(null))).unwrap();
+            r["headers"]["HTTP_USER_AGENT"] = json!(ok);
+            assert_eq!(begin(&mut e, r.to_string())["status"], 403, "{policy}: blocklisted");
+        }
     }
 }

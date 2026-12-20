@@ -38,6 +38,7 @@ public final class SpringAiwafConfig {
         config.maxHeaderCount = integer(environment, "aiwaf.header-validation.max-header-count", config.maxHeaderCount);
         config.maxUserAgentLength = integer(environment, "aiwaf.header-validation.max-user-agent-length", config.maxUserAgentLength);
         config.maxAcceptLength = integer(environment, "aiwaf.header-validation.max-accept-length", config.maxAcceptLength);
+        config.verifyCrawlers = bool(environment, "aiwaf.header-validation.verify-crawlers", config.verifyCrawlers);
         config.rateLimitEnabled = bool(environment, "aiwaf.rate-limit.enabled", config.rateLimitEnabled);
         config.rateLimitMax = integer(environment, "aiwaf.rate-limit.max", config.rateLimitMax);
         config.rateLimitWindowSeconds = integer(environment, "aiwaf.rate-limit.window-seconds", config.rateLimitWindowSeconds);

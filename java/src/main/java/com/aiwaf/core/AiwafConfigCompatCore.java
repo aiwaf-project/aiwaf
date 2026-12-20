@@ -63,6 +63,7 @@ public final class AiwafConfigCompatCore {
         cfg.maxHeaderCount = intval(hv.get("max_header_count"), cfg.maxHeaderCount);
         cfg.maxUserAgentLength = intval(hv.get("max_user_agent_length"), cfg.maxUserAgentLength);
         cfg.maxAcceptLength = intval(hv.get("max_accept_length"), cfg.maxAcceptLength);
+        cfg.verifyCrawlers = bool(hv.get("verify_crawlers"), cfg.verifyCrawlers);
         cfg.exemptPaths.addAll(strSet(hv.get("exempt_paths")));
 
         Map<String, Object> rl = map(settings.get("rate_limiting"));
@@ -227,6 +228,7 @@ public final class AiwafConfigCompatCore {
         get(env, "AIWAF_RATE_FLOOD").ifPresent(v -> cfg.rateLimitFloodThreshold = parseInt(v, cfg.rateLimitFloodThreshold));
         get(env, "AIWAF_HEADER_VALIDATION").ifPresent(v -> cfg.headerValidationEnabled = parseBool(v, cfg.headerValidationEnabled));
         get(env, "AIWAF_HEADER_VALIDATION_ENABLED").ifPresent(v -> cfg.headerValidationEnabled = parseBool(v, cfg.headerValidationEnabled));
+        get(env, "AIWAF_VERIFY_CRAWLERS").ifPresent(v -> cfg.verifyCrawlers = parseBool(v, cfg.verifyCrawlers));
         get(env, "AIWAF_HEADER_QUALITY_MIN_SCORE").ifPresent(v -> cfg.minHeaderQualityScore = parseInt(v, cfg.minHeaderQualityScore));
         get(env, "AIWAF_HEADER_QUALITY_THRESHOLD").ifPresent(v -> cfg.minHeaderQualityScore = parseInt(v, cfg.minHeaderQualityScore));
         get(env, "AIWAF_RATE_LIMITING_ENABLED").ifPresent(v -> cfg.rateLimitEnabled = parseBool(v, cfg.rateLimitEnabled));

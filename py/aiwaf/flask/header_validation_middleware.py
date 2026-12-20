@@ -6,6 +6,7 @@ from .blocklist_manager import BlocklistManager
 from .exemption_decorators import should_apply_middleware
 from aiwaf.core import rust_backend
 from aiwaf.core import header_validation
+from aiwaf.core import crawler_verification
 
 def _get_min_quality_score(config_required_headers=None, method=None):
     default_min = current_app.config.get("AIWAF_HEADER_QUALITY_MIN_SCORE", 3)
@@ -35,13 +36,24 @@ class HeaderValidationMiddleware:
                 return None  # Allow request to proceed
             
             ip = get_ip()
+
+            # A search crawler confirmed by DNS skips the header checks; one that only claims to
+            # be a crawler is refused (without being blocklisted, below).
+            user_agent = request.headers.get("User-Agent", "")
+            crawler_reason = None
+            if (current_app.config.get("AIWAF_VERIFY_CRAWLERS", True)
+                    and crawler_verification.claimed_crawler_domains(user_agent) is not None):
+                if crawler_verification.is_verified_crawler(user_agent, ip):
+                    return None
+                crawler_reason = crawler_verification.UNVERIFIED_CRAWLER_REASON
+
             req_method = (request.method or "GET").upper()
             configured_required = current_app.config.get("AIWAF_REQUIRED_HEADERS")
 
             effective_required_headers = header_validation.resolve_required_headers(configured_required, req_method)
             min_score = _get_min_quality_score(configured_required, req_method)
 
-            used_rust, reason = rust_backend.evaluate_headers_full_default(
+            used_rust, reason = (True, crawler_reason) if crawler_reason else rust_backend.evaluate_headers_full_default(
                 request.environ, effective_required_headers, min_score
             )
             if not used_rust:
@@ -53,11 +65,13 @@ class HeaderValidationMiddleware:
                 )
 
             if reason:
-                BlocklistManager.block(
-                    ip,
-                    reason,
-                    extended_request_info=get_blocklist_extended_info(request),
-                )
+                # A User-Agent alone refuses the request but doesn't blocklist the address.
+                if not crawler_verification.is_user_agent_only(reason):
+                    BlocklistManager.block(
+                        ip,
+                        reason,
+                        extended_request_info=get_blocklist_extended_info(request),
+                    )
                 logger = getattr(current_app, "aiwaf_logger", None)
                 if logger is not None:
                     logger.mark_request_blocked(reason)

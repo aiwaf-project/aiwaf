@@ -1,6 +1,6 @@
 [package]
 name = "aiwaf_rust"
-version = "0.2.21"
+version = "0.2.22"
 edition = "2024"
 description = "Rust-powered WAF heuristics exposed to Python via PyO3"
 license = "Apache-2.0"

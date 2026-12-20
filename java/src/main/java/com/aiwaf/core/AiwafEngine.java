@@ -294,7 +294,13 @@ public final class AiwafEngine {
             int maxHeaderCount = resolveOverride(rule, "header_validation", "max_header_count", config.maxHeaderCount);
             int maxUserAgentLength = resolveOverride(rule, "header_validation", "max_user_agent_length", config.maxUserAgentLength);
             int maxAcceptLength = resolveOverride(rule, "header_validation", "max_accept_length", config.maxAcceptLength);
-            String headerIssue = HeaderValidationCore.validate(
+            // A search crawler confirmed by DNS skips the header checks; one that only claims to be
+            // a crawler is refused.
+            String userAgent = req.headers() == null ? null : HeaderValidationCore.getHeader(req.headers(), "user-agent");
+            boolean claimsCrawler = config.verifyCrawlers && CrawlerVerificationCore.claimedCrawlerDomains(userAgent) != null;
+            String headerIssue = claimsCrawler
+                    ? CrawlerVerificationCore.crawlerIssue(userAgent, req.ip())
+                    : HeaderValidationCore.validate(
                     req.headers(),
                     req.method(),
                     serverProtocolFrom(req),

@@ -63,7 +63,8 @@ class AIWAFConfig:
                 ],
                 'custom_suspicious_patterns': [],
                 'custom_legitimate_patterns': [],
-                'trust_legitimate_bots': False
+                'trust_legitimate_bots': False,
+                'verify_crawlers': True
             },
             
             # Rate limiting
@@ -192,6 +193,7 @@ class AIWAFConfig:
             # Header validation
             'AIWAF_HEADER_VALIDATION_ENABLED': ('header_validation', 'enabled', bool),
             'AIWAF_HEADER_BLOCK_SUSPICIOUS': ('header_validation', 'block_suspicious', bool),
+            'AIWAF_VERIFY_CRAWLERS': ('header_validation', 'verify_crawlers', bool),
             'AIWAF_HEADER_QUALITY_THRESHOLD': ('header_validation', 'quality_threshold', int),
             'AIWAF_HEADER_EXEMPT_PATHS': ('header_validation', 'exempt_paths', list),
             

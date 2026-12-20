@@ -257,6 +257,7 @@ class AIWAF:
                 custom_suspicious_patterns=header_config.get('custom_suspicious_patterns', []),
                 custom_legitimate_patterns=header_config.get('custom_legitimate_patterns', []),
                 trust_legitimate_bots=header_config.get('trust_legitimate_bots', False),
+                verify_crawlers=header_config.get('verify_crawlers', True),
                 path_rules=path_rules,
             )
             

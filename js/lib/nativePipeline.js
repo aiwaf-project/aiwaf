@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { performance } = require('perf_hooks');
 const { createRequestPipeline } = require('./wasmAdapter');
+const crawlerVerification = require('./crawlerVerification');
 const wasmChecks = require('./wasmChecks');
 // Monitor mode's would-be blocks the pipeline remembers, as the engines bound theirs.
 const MAX_MONITOR_BLOCKS = 10000;
@@ -261,7 +262,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Native adapter options must be an object');
   if (options.profile !== undefined && (!options.profile || typeof options.profile !== 'object' || Array.isArray(options.profile))) throw new TypeError('Native profile must be an object');
   const allowed = new Set(['profile', 'dataDir', 'logPath', 'logFsync', 'persistBlocks', 'model', 'countryLookup', 'authenticated', 'routeExists', 'onError', 'pathRules', 'manifestPath', 'injectionRiskMode', 'routeSchemaMode', 'strictInputs', 'strictInputsAllow', 'strictInputsExempt', 'logger', 'uuidResolver', 'stores', 'storeCacheSeconds', 'storesFallback',
-    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict']);
+    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict', 'verifyCrawlers']);
   for (const key of Object.keys(options)) if (!allowed.has(key)) throw new Error(`Unknown native adapter option: ${key}`);
   if (options.uuidResolver != null && typeof options.uuidResolver !== 'function') throw new TypeError('uuidResolver must be a function');
   // countryLookup may return a promise; the request waits for it, as for uuidResolver.
@@ -282,6 +283,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   }
   if (options.storesFallback != null && options.storesFallback !== 'csv') throw new TypeError('storesFallback must be "csv"');
   let rateCounter = options.rateCounter ?? null;
+  let verifyCrawlers = !!options.verifyCrawlers;
   if (rateCounter !== null && typeof rateCounter?.count !== 'function') throw new TypeError('rateCounter must have a count(key, now, windowSeconds) method');
   if (options.rateCounterFallback != null && options.rateCounterFallback !== 'memory') throw new TypeError('rateCounterFallback must be "memory"');
   const rateFailureMode = options.rateFailureMode ?? 'closed';
@@ -354,6 +356,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
     // runs without them only when they're the regular defaults, which it handled as before.
     const { LEGACY_DEFAULTS } = require('./nativeSettings');
     const given = Object.keys(LEGACY_DEFAULTS).filter(key => profile[key] !== undefined);
+    if (options.verifyCrawlers) {
+      // Search crawlers are confirmed by DNS here and the verdict passed per request.
+      const probe = await createRequestPipeline({});
+      const supported = typeof probe.native.supports === 'function' && probe.native.supports('crawler_fact');
+      probe.native.free();
+      if (!supported) {
+        verifyCrawlers = false;
+        console.warn('AIWAF: search crawlers need a newer aiwaf-wasm to be confirmed by DNS; their User-Agent is '
+          + 'trusted. Run: npm install aiwaf-wasm@latest');
+      }
+    }
     if (options.userAgentVerdict) {
       // The app's User-Agent lists are matched here and passed per request.
       const probe = await createRequestPipeline({});
@@ -649,11 +662,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
       }
     }
     const counted = rateCounter && stageOn(route, 'rate_limit');
+    // A User-Agent claiming a search crawler is confirmed by DNS before the engine sees it.
+    const userAgent = req.headers?.['user-agent'];
+    const crawler = verifyCrawlers && stageOn(route, 'header_validation') && crawlerVerification.claimedCrawlerDomains(userAgent)
+      ? crawlerVerification.isVerifiedCrawler(userAgent, clientIp(req)).then(ok => (ok ? 'verified' : 'unverified'), () => 'unverified')
+      : null;
     const peek = !req[DEFER_BODY] && !req[PEEKED] && profile.sql_mode !== 'off' && stageOn(route, 'ip_keyword_block') && readable(req)
       ? peekBody(req, maxBytes).then(prefix => { req[PEEKED] = prefix; }) : null;
-    if (!stores && !counted && !peek && !country && !(found && typeof found.then === 'function')) return handle(req, res, next, route, start, found, null);
-    return Promise.all([found, stores ? storeFacts(req, route) : null, peek, country])
-      .then(async ([exists, facts]) => {
+    if (!stores && !counted && !peek && !country && !crawler && !(found && typeof found.then === 'function')) return handle(req, res, next, route, start, found, null);
+    return Promise.all([found, stores ? storeFacts(req, route) : null, peek, country, crawler])
+      .then(async ([exists, facts, , , crawlerVerdict]) => {
+        if (crawlerVerdict) facts = { ...(facts || {}), crawler: crawlerVerdict };
         if (counted) {
           let count;
           try { count = await rateCount(req, route, facts?.exempt); } catch (error) {

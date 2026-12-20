@@ -87,6 +87,7 @@ _DEFAULT_RUNTIME_ENGINE_ADD = RuntimeKeywordStore.add_keyword
 _DEFAULT_RUNTIME_ENGINE_TOP = RuntimeKeywordStore.get_top_keywords
 from ..core.method_validation import evaluate_method_policy, ACTION_BLOCK as METHOD_BLOCK
 from ..core import header_validation as core_header_validation
+from ..core import crawler_verification
 from ..core.geo_policy import evaluate_geo_policy, normalize_country_list
 _DEFAULT_GEO_POLICY = evaluate_geo_policy
 from ..core.block_responses import throttle_response
@@ -1399,6 +1400,15 @@ class HeaderValidationMiddleware(NativeDefault, MiddlewareMixin):
         # Get headers from request.META
         headers = request.META
 
+        # A search crawler confirmed by DNS skips the header checks; one that only claims to be
+        # a crawler is refused (without being blocklisted).
+        user_agent = headers.get('HTTP_USER_AGENT', '')
+        if (getattr(settings, 'AIWAF_VERIFY_CRAWLERS', True)
+                and crawler_verification.claimed_crawler_domains(user_agent) is not None):
+            if crawler_verification.is_verified_crawler(user_agent, ip):
+                return None
+            return self._block_request(request, ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.path)
+
         required_headers = self._get_required_headers(request)
         min_score = self._get_min_quality_score(required_headers)
 
@@ -1592,6 +1602,10 @@ class HeaderValidationMiddleware(NativeDefault, MiddlewareMixin):
         """Block the request and raise PermissionDenied"""
         # Double-check exemption before blocking
         if not is_ip_exempted(ip):
+            if crawler_verification.is_user_agent_only(reason):
+                # Refused, but a User-Agent alone doesn't put the address on the blocklist.
+                _raise_blocked(request, f"Header validation: {reason}", status_code=403,
+                               rule="header_validation")
             BlocklistManager.block(
                 ip,
                 f"Header validation: {reason}",

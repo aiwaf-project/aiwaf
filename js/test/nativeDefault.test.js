@@ -406,6 +406,43 @@ describe('the regular and native pipelines answer alike', () => {
     expect(answers).toEqual([403, 403, 200, 403]);
   });
 
+  test('search crawlers are confirmed by DNS, and a User-Agent alone never blocklists', async () => {
+    const crawlers = require('../lib/crawlerVerification');
+    // DNS confirms only addresses ending in .1; nothing is looked up for real.
+    crawlers.setResolver(async ip => ip.endsWith('.1'));
+    const googlebot = { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      accept: '*/*', 'accept-language': '', 'accept-encoding': '', connection: '' };
+    const run = async (mode, base, options) => {
+      const middleware = aiwaf({ MAX_REQ: 1000, FLOOD_REQ: 2000, AIWAF_PATH_MANIFEST: path.join(temp(), 'none.json'),
+        AIWAF_HEADER_VALIDATION: true, ...(mode === 'regular' ? { AIWAF_NATIVE_PIPELINE: false } : {}), ...options });
+      if (middleware.ready) handles.push(await middleware.ready);
+      const app = express();
+      app.use(middleware);
+      app.use((_req, res) => res.json({ ok: true }));
+      const send = (ip, headers) => request(app).get('/docs').set({ ...browser, 'x-forwarded-for': `66.249.${base}.${ip}`, ...headers })
+        .then(response => response.status);
+      return [await send(1, googlebot), await send(2, googlebot), await send(2, {}),
+        await send(3, { 'user-agent': 'curl/8.4.0' }), await send(3, {}),
+        await send(4, { accept: '' }), await send(4, {})];
+    };
+    try {
+      for (const [mode, base] of [['regular', 40], ['native', 41]]) {
+        // Confirmed crawler passes despite its sparse headers; a fake one and curl are refused,
+        // but their next browser request passes. A missing Accept header still blocklists.
+        expect(await run(mode, base, {})).toEqual([200, 403, 200, 403, 200, 403, 403]);
+      }
+      crawlers.clearCache();
+      // Turned off, a claimed crawler is trusted on its User-Agent, as before (the other header
+      // checks still apply, so it sends the usual ones).
+      Object.assign(googlebot, { accept: 'text/html', 'accept-language': 'en', 'accept-encoding': 'gzip' });
+      for (const [mode, base] of [['regular', 42], ['native', 43]]) {
+        expect((await run(mode, base, { AIWAF_VERIFY_CRAWLERS: false })).slice(0, 2)).toEqual([200, 200]);
+      }
+    } finally {
+      crawlers.setResolver(null);
+    }
+  });
+
   test('the header check, with the regular defaults and the app\'s own lists', async () => {
     const cases = [['get', '/docs'], ['get', '/docs', { accept: '' }], ['get', '/docs', { 'user-agent': '' }],
       ['get', '/docs', { 'accept-language': '', 'accept-encoding': '', connection: '' }],

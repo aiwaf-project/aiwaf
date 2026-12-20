@@ -168,6 +168,9 @@ class CSVPipeline:
         elif honeypot_cache is not None and backend != "django_cache":
             raise ValueError("A honeypot cache object requires honeypot_backend=cache")
         rate_counter = self._configure_rate_counter(config, rate_counter)
+        # Confirming search crawlers by DNS is the host's part; the engine gets the verdict.
+        self._verify_crawlers = bool(config.pop("verify_crawlers", True)) \
+            and "header_validation" in config.get("enabled", STAGES)
         self.profile = config
         self.needs_country = "geo_block" in config.get("enabled", STAGES)
         try:
@@ -178,6 +181,11 @@ class CSVPipeline:
         self._check_engine_supports(factory)
         supports = getattr(factory, "supports", None)
         self._uuid_fact = bool(supports and supports("uuid_fact"))
+        if self._verify_crawlers and not (supports and supports("crawler_fact")):
+            # An older engine can't take the verdict: claimed crawlers are trusted, as it always did.
+            self._verify_crawlers = False
+            LOGGER.warning("Search crawlers need a newer aiwaf-rust to be confirmed by DNS; their User-Agent "
+                           "is trusted. Run: pip install -U aiwaf-rust")
         self._uuid_fact_warned = False
         directory = config.get('data_dir', 'aiwaf_data')
         if isinstance(directory, str) and directory:
@@ -365,6 +373,14 @@ class CSVPipeline:
         disabled, rate, route_rule = self._route(path, method, endpoint, query or b"", body or b"")
         headers = dict(headers)
         headers["AIWAF_COUNTRY"] = country or ""
+        headers.pop("AIWAF_CRAWLER", None)
+        if getattr(self, "_verify_crawlers", False) and "header_validation" not in disabled:
+            from . import crawler_verification
+
+            user_agent = str(headers.get("HTTP_USER_AGENT") or "")
+            if crawler_verification.claimed_crawler_domains(user_agent) is not None:
+                verified = crawler_verification.is_verified_crawler(user_agent, ip or "")
+                headers["AIWAF_CRAWLER"] = "verified" if verified else "unverified"
         now = time.time()
         ip = ip or "unknown"
         extra = {}

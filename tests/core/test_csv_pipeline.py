@@ -1108,3 +1108,46 @@ def test_native_monitor_replay_parity_and_shadow_isolation(tmp_path, monkeypatch
     monkeypatch.setattr(rust.NativeCSVPipeline, "supports", staticmethod(lambda name: name != "monitor"), raising=False)
     with pytest.raises(RuntimeError, match="monitor"):
         CSVPipeline({"monitor": True, "data_dir": str(tmp_path / "old")})
+
+
+def test_crawler_verdict_and_user_agent_refusals(tmp_path):
+    if not rust.NativeCSVPipeline.supports("crawler_fact"):
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    e = engine(tmp_path, enabled=["header_validation"])
+    googlebot = {"HTTP_USER_AGENT": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}
+    # Confirmed by the host: the header checks are skipped, though it sends no Accept header.
+    assert begin(e, headers={**googlebot, "AIWAF_CRAWLER": "verified"}, ip="66.249.66.1")[1] == 0
+    # Not confirmed: refused for its User-Agent.
+    ctx, status, payload = begin(e, headers={**googlebot, "HTTP_ACCEPT": "text/html", "AIWAF_CRAWLER": "unverified"},
+                                 ip="203.0.113.9")
+    assert status == 403 and json.loads(payload) == {"error": "blocked"}
+    # A script's User-Agent is refused too; neither is blocklisted.
+    assert begin(e, headers={"HTTP_USER_AGENT": "curl/8.4.0", "HTTP_ACCEPT": "*/*"}, ip="203.0.113.10")[1] == 403
+    assert not (tmp_path / "blocklist.csv").exists() or rows(tmp_path, "blocklist.csv") == []
+    # Other header failures still blocklist.
+    assert begin(e, headers={"HTTP_ACCEPT": "text/html"}, ip="203.0.113.11")[1] == 403
+    assert [row["ip"] for row in rows(tmp_path, "blocklist.csv")] == ["203.0.113.11"]
+
+
+def test_adapter_confirms_search_crawlers_by_dns(tmp_path, monkeypatch):
+    if not rust.NativeCSVPipeline.supports("crawler_fact"):
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    from aiwaf.core import crawler_verification
+
+    crawler_verification.clear_cache()
+    looked_up = []
+    monkeypatch.setattr(crawler_verification, "_confirm_by_dns",
+                        lambda ip, domains: looked_up.append(ip) or ip == "8.8.8.8")
+    googlebot = {"HTTP_USER_AGENT": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}
+    try:
+        assert _request(_adapter(tmp_path, enabled=["header_validation"]), "/page", headers=googlebot)[0] == 0
+        assert looked_up == ["8.8.8.8"]
+        crawler_verification.clear_cache()
+        monkeypatch.setattr(crawler_verification, "_confirm_by_dns", lambda ip, domains: False)
+        assert _request(_adapter(tmp_path / "b", enabled=["header_validation"]), "/page", headers=googlebot)[0] == 403
+        # Off: the User-Agent is trusted, as before (the other header checks still apply).
+        off = _adapter(tmp_path / "c", enabled=["header_validation"], verify_crawlers=False)
+        assert _request(off, "/page", headers={**googlebot, "HTTP_ACCEPT": "text/html", "HTTP_ACCEPT_LANGUAGE": "en",
+                                               "HTTP_ACCEPT_ENCODING": "gzip"})[0] == 0
+    finally:
+        crawler_verification.clear_cache()

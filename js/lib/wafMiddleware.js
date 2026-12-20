@@ -10,6 +10,7 @@ const honeypotDetector = require('./honeypotDetector');
 const uuidDetector = require('./uuidDetector');
 const anomalyDetector = require('./anomalyDetector');
 const headerValidation = require('./headerValidation');
+const crawlerVerification = require('./crawlerVerification');
 const geoBlocker = require('./geoBlocker');
 const middlewareLogger = require('./middlewareLogger');
 const exemptions = require('./exemptions');
@@ -463,18 +464,32 @@ module.exports = function aiwaf(rawOpts = {}) {
     const payloadFinding = await inspectPayload(req);
     if (payloadFinding) return deny(payloadFinding.status, payloadFinding.rule, payloadFinding.rule);
 
-    if (shouldApply('header_validation')) {
+    // A search crawler confirmed by DNS skips the header checks; one that only claims to be a
+    // crawler is refused. A refusal for the User-Agent alone doesn't blocklist the address.
+    let confirmedCrawler = false;
+    if (shouldApply('header_validation') && opts.AIWAF_HEADER_VALIDATION && opts.AIWAF_VERIFY_CRAWLERS !== false
+      && !headerValidation.isStaticRequest(req.path || req.url || '')) {
+      const userAgent = req.headers?.['user-agent'];
+      if (crawlerVerification.claimedCrawlerDomains(userAgent)) {
+        if (!await crawlerVerification.isVerifiedCrawler(userAgent, ip)) {
+          return deny(403, 'blocked', crawlerVerification.UNVERIFIED_CRAWLER_REASON);
+        }
+        confirmedCrawler = true;
+      }
+    }
+
+    if (shouldApply('header_validation') && !confirmedCrawler) {
       const headerReason = headerValidation.validate(req);
       if (headerReason) {
         if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
           console.error(`[AIWAF-BLOCK-HEADER] reason=${headerReason}`);
         }
-        await blockIp(headerReason);
+        if (!crawlerVerification.isUserAgentOnly(headerReason)) await blockIp(headerReason);
         return deny(403, 'blocked', headerReason);
       }
     }
 
-    const headerValidationApplies = shouldApply('header_validation');
+    const headerValidationApplies = shouldApply('header_validation') && !confirmedCrawler;
     const ipKeywordApplies = shouldApply('ip_keyword_block');
     const wasmValidationEnabled = opts.AIWAF_WASM_VALIDATION !== false && (headerValidationApplies || ipKeywordApplies);
     const wasmHeaderValidationEnabled = opts.AIWAF_WASM_HEADER_VALIDATION !== false;
@@ -489,7 +504,9 @@ module.exports = function aiwaf(rawOpts = {}) {
         if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
           console.error(`[AIWAF-BLOCK-WASM-HEADER] reason=${headerWasmReason}`);
         }
-        await blockIp(`wasm_header:${headerWasmReason}`);
+        if (!crawlerVerification.isUserAgentOnly(`wasm_header:${headerWasmReason}`)) {
+          await blockIp(`wasm_header:${headerWasmReason}`);
+        }
         return deny(403, 'blocked', `wasm_header:${headerWasmReason}`);
       }
 

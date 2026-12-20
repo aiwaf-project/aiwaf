@@ -169,6 +169,8 @@ public final class AiwafConfig {
     public int maxHeaderCount = 100;
     public int maxUserAgentLength = 500;
     public int maxAcceptLength = 4096;
+    /** Confirm by DNS a User-Agent claiming a search crawler (Googlebot, Bingbot...) before trusting it. */
+    public boolean verifyCrawlers = true;
     public int maxRequestBodyBytes = 1024 * 1024;
     public int requestBodyInspectionBytes = 64 * 1024;
     public boolean requestBodyInspectionEnabled = true;

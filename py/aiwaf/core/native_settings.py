@@ -64,7 +64,7 @@ _HEADER_LIMITS = {
 _ENVIRONMENT = ("AIWAF_SQL_INJECTION_MODE", "AIWAF_PAYLOAD_MAX_BYTES", "AIWAF_INJECTION_RISK_MODE",
                 "AIWAF_PATH_MANIFEST")
 # Settings the converter reads itself, so they aren't reported as unknown.
-_HANDLED = {"AIWAF_CSV_DATA_DIR", "AIWAF_DATA_DIR", "AIWAF_STORAGE_MODE", "AIWAF_EXEMPT_PATHS",
+_HANDLED = {"AIWAF_CSV_DATA_DIR", "AIWAF_VERIFY_CRAWLERS", "AIWAF_DATA_DIR", "AIWAF_STORAGE_MODE", "AIWAF_EXEMPT_PATHS",
             "AIWAF_EXEMPT_IPS", "AIWAF_MALICIOUS_KEYWORDS", "AIWAF_MIDDLEWARE_LOGGING",
             "AIWAF_CSV_PIPELINE", "AIWAF_GEO_BLOCK_ENABLED", "AIWAF_RATE_CACHE_BACKEND", "AIWAF_REDIS_URL",
             "AIWAF_USE_CSV",
@@ -147,6 +147,18 @@ class NativeConversion:
     def log(self, logger=LOGGER):
         """Log the report: a warning when anything differs, otherwise one info line."""
         (logger.warning if self.differences() else logger.info)("%s", self.report())
+
+
+def _crawler_verification(result, verify):
+    """Search crawlers are confirmed by DNS in the host; the engine needs to take the verdict."""
+    if "header_validation" not in result.config.get("enabled", ()):
+        return
+    result.config["verify_crawlers"] = bool(verify)
+    if verify and not _engine_supports("crawler_fact"):
+        result.config["verify_crawlers"] = False
+        result.note("AIWAF_VERIFY_CRAWLERS", "changed", "The regular header check confirms search crawlers by DNS; "
+                                                        "the installed aiwaf-rust trusts their User-Agent. "
+                                                        "Upgrade it: pip install -U aiwaf-rust")
 
 
 def _engine_supports(feature: str) -> bool:
@@ -502,6 +514,11 @@ def native_config(settings: Mapping[str, Any], framework: str, *, middleware: It
             result.note("HeaderValidationMiddleware", "changed", "The regular header check skips static files; "
                                                                  "the installed aiwaf-rust checks them too. "
                                                                  "Upgrade it: pip install -U aiwaf-rust")
+    try:
+        verify = _value(bool, settings.get("AIWAF_VERIFY_CRAWLERS", True))
+    except ValueError:
+        verify = bool(settings.get("AIWAF_VERIFY_CRAWLERS"))
+    _crawler_verification(result, verify)
     if framework == "django" and "geo_block" in result.config.get("enabled", ()):
         # Django's regular geo middleware does nothing unless AIWAF_GEO_BLOCK_ENABLED is on.
         try:
@@ -549,7 +566,7 @@ _FASTAPI_DIRECT = {
 _FASTAPI_STAGES = {"geo_block": "geo_block", "ip_keyword_block": "ip_keyword_block", "rate_limiting": "rate_limit",
                    "ai_anomaly": "ai_anomaly", "honeypot": "honeypot", "uuid_tamper": "uuid_tamper",
                    "header_validation": "header_validation", "logging_middleware": "logging"}
-_FASTAPI_HANDLED = {"ai_anomaly.model_path", "AIWAF_MODEL_PATH", "storage.backend", "storage.data_dir", "header_validation.exempt_paths", "rate_limiting.exempt_ips",
+_FASTAPI_HANDLED = {"header_validation.verify_crawlers", "header_validation.trust_legitimate_bots", "ai_anomaly.model_path", "AIWAF_MODEL_PATH", "storage.backend", "storage.data_dir", "header_validation.exempt_paths", "rate_limiting.exempt_ips",
                     "rate_limiting.cache_backend", "rate_limiting.redis_url", "path_rules", "PATH_RULES", "path_manifest", "PATH_MANIFEST",
                     "exemptions.private_ips_exempted", "exemptions.auto_exempt_patterns",
                     "exemptions.localhost_exempted"} | {f"{section}.enabled" for section in _FASTAPI_STAGES}
@@ -674,6 +691,8 @@ def native_config_fastapi(config=None, *, environ: Mapping[str, str] | None = No
                                 "Native monitor mode needs a newer aiwaf-rust: pip install -U aiwaf-rust")
             elif "AIWAF_PROFILE" in changed or "profile" in changed:
                 result.note("AIWAF_PROFILE", "carried")
+    _crawler_verification(result, bool(values.get("header_validation.verify_crawlers", True))
+                          and not values.get("header_validation.trust_legitimate_bots", False))
     maximum, flood = result.config.get("rate_max", 20), result.config.get("rate_flood", 40)
     if flood < maximum:
         result.config["rate_max"] = flood

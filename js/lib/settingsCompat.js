@@ -95,6 +95,7 @@ function normalizeSettings(rawOpts = {}) {
     AIWAF_EXEMPTIONS_DB: toBool(firstDefined(rawOpts.AIWAF_EXEMPTIONS_DB, rawOpts.exemptionsDb, legacy.exemptions?.dbEnabled, process.env.AIWAF_EXEMPTIONS_DB), true),
 
     AIWAF_HEADER_VALIDATION: toBool(firstDefined(rawOpts.AIWAF_HEADER_VALIDATION, rawOpts.enableHeaderValidation, legacy.headerValidation?.enabled, process.env.AIWAF_HEADER_VALIDATION), false),
+    AIWAF_VERIFY_CRAWLERS: toBool(firstDefined(rawOpts.AIWAF_VERIFY_CRAWLERS, rawOpts.verifyCrawlers, process.env.AIWAF_VERIFY_CRAWLERS), true),
     AIWAF_REQUIRED_HEADERS: firstDefined(rawOpts.AIWAF_REQUIRED_HEADERS, rawOpts.requiredHeaders, legacy.headerValidation?.requiredHeaders, process.env.AIWAF_REQUIRED_HEADERS) ?? [],
     AIWAF_HEADER_QUALITY_MIN_SCORE: toNumber(firstDefined(rawOpts.AIWAF_HEADER_QUALITY_MIN_SCORE, rawOpts.headerQualityMinScore, legacy.headerValidation?.minScore, process.env.AIWAF_HEADER_QUALITY_MIN_SCORE), 3),
     AIWAF_MAX_HEADER_BYTES: toNumber(firstDefined(rawOpts.AIWAF_MAX_HEADER_BYTES, rawOpts.maxHeaderBytes, legacy.headerValidation?.maxHeaderBytes, process.env.AIWAF_MAX_HEADER_BYTES), 32 * 1024),

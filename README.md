@@ -1193,7 +1193,7 @@ Python adapters use flat `AIWAF_*` settings or their equivalent constructor opti
 | --- | --- |
 | Training | `AIWAF_ACCESS_LOG`, `AIWAF_MIN_TRAIN_LOGS`, `AIWAF_MIN_AI_LOGS`, `AIWAF_FORCE_AI_TRAINING` |
 | Rate limiting | `AIWAF_RATE_WINDOW`, `AIWAF_RATE_MAX`, `AIWAF_RATE_FLOOD` |
-| Headers | `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE` |
+| Headers | `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS` |
 | Honeypot | `AIWAF_MIN_FORM_TIME`, `AIWAF_MAX_PAGE_TIME` |
 | UUID checks | `AIWAF_UUID_SCORE_ENABLED`, `AIWAF_UUID_SCORE_BLOCK_THRESHOLD` |
 | GeoIP | `AIWAF_GEO_BLOCK_ENABLED`, `AIWAF_GEO_BLOCK_COUNTRIES`, `AIWAF_GEO_ALLOW_COUNTRIES` |
@@ -1553,13 +1553,21 @@ with `res.json()` is classified as an API route as it is from the live app:
 npx aiwaf manifest --framework express --routes routes.json --output .aiwaf/paths.json
 ```
 
+Search engine crawlers are checked by DNS in every runtime: a request whose User-Agent names
+Googlebot, Bingbot, Applebot, YandexBot or Baiduspider passes the header checks only when the
+address's reverse DNS name belongs to that search engine and resolves back to the address.
+One that only claims to be a crawler is refused. Answers are cached for a day. Link previews and
+uptime monitors publish no such check and are still trusted on their User-Agent. A request refused
+for its User-Agent alone is not added to the blocklist. Set `AIWAF_VERIFY_CRAWLERS` to false
+(Java: `verifyCrawlers`, `aiwaf.header-validation.verify-crawlers`) to trust claimed crawlers again.
+
 ### JavaScript configuration
 
 | Area | Important options |
 | --- | --- |
 | Middleware | `AIWAF_MIDDLEWARES`, `AIWAF_DISABLE_MIDDLEWARES`, `AIWAF_PATH_RULES` |
 | Rate limiting | `WINDOW_SEC`, `MAX_REQ`, `FLOOD_REQ`, `cache` |
-| Headers | `AIWAF_HEADER_VALIDATION`, `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE` |
+| Headers | `AIWAF_HEADER_VALIDATION`, `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS` |
 | Methods | `AIWAF_METHOD_POLICY_ENABLED`, `AIWAF_ALLOWED_METHODS` |
 | Keywords | `staticKeywords`, `AIWAF_ENABLE_KEYWORD_LEARNING`, `AIWAF_DYNAMIC_TOP_N` |
 | Honeypot | `HONEYPOT_FIELD`, timing settings |
@@ -2075,7 +2083,7 @@ supplies the schema the analyzer could not infer.
 | Area | Main `AiwafConfig` fields |
 | --- | --- |
 | Rate limiting | `rateLimitEnabled`, `rateLimitScope`, `rateLimitWindowSeconds`, `rateLimitMax`, `rateLimitFloodThreshold` |
-| Headers | `headerValidationEnabled`, `requiredHeadersByMethod`, `minHeaderQualityScore`, size/count limits |
+| Headers | `headerValidationEnabled`, `requiredHeadersByMethod`, `minHeaderQualityScore`, `verifyCrawlers`, size/count limits |
 | Request | body, parameter, method, and content-type limits |
 | Proxies | `trustedProxyCidrs`, `maxForwardedForEntries` |
 | Exemptions | `exemptIps`, `exemptPaths`, `autoExemptPathPrefixes` |

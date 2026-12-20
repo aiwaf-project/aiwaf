@@ -32,6 +32,8 @@ const STAGES: [&str; 8] = [
 /// Monitor mode's shadow state is bounded, as the WASM engine bounds its learned keywords: past
 /// these sizes, new keywords and blocks aren't remembered (the request is still reported).
 const MAX_SHADOW_KEYWORDS: usize = 4096;
+/// The refusal for a request whose User-Agent claims a search crawler DNS didn't confirm.
+const UNVERIFIED_CRAWLER_REASON: &str = "Suspicious user agent: unverified crawler";
 const MAX_SHADOW_BLOCKS: usize = 10_000;
 const ALLOWLIST_CSV: &str = "allowlist.csv";
 const BLOCKLIST_CSV: &str = "blocklist.csv";
@@ -1086,6 +1088,15 @@ impl NativeCSVPipeline {
             || p.header_skip_paths.iter().any(|prefix| path.starts_with(prefix.as_str()));
         if f.active.contains("header_validation") && !skipped {
             stage.set("header_validation");
+            // The host confirms a request claiming to be a search crawler by DNS: a confirmed
+            // crawler skips the header checks, and one that isn't confirmed is refused.
+            match f.headers.get("AIWAF_CRAWLER").map(String::as_str) {
+                Some("verified") => return Ok((0, Value::Null, String::new())),
+                Some("unverified") => {
+                    return Ok((403, json!({"error":"blocked"}), UNVERIFIED_CRAWLER_REASON.to_string()));
+                }
+                _ => {}
+            }
             let limits = &self.header_limits;
             let required = p
                 .required_headers_by_method
@@ -1103,6 +1114,11 @@ impl NativeCSVPipeline {
                     limits,
                 )
             }) {
+                // A User-Agent alone refuses the request but doesn't blocklist the address: it is
+                // easy to get wrong (an unverified crawler, a script) and easy to change.
+                if reason.starts_with("Suspicious user agent") {
+                    return Ok((403, json!({"error":"blocked"}), reason));
+                }
                 return block(reason, 403, None);
             }
         }
@@ -1297,6 +1313,7 @@ impl NativeCSVPipeline {
     fn supports(feature: &str) -> bool {
         [
             "route_rule",
+            "crawler_fact",
             "route_schema",
             "strict_inputs",
             "strict_exempt",

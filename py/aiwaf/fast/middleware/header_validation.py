@@ -12,6 +12,7 @@ from ..utils import get_blocklist_extended_info, get_ip, is_exempt, is_static_fi
 from ..blocklist import BlocklistManager
 from ..decorators import should_apply_middleware
 from aiwaf.core import header_validation as core_header_validation
+from aiwaf.core import crawler_verification
 from aiwaf.core.rust_backend import validate_headers as rust_validate_headers, rust_available
 from aiwaf.core.request_context import normalized_headers_to_wsgi_environ
 
@@ -58,6 +59,7 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         custom_legitimate_patterns: Optional[List[str]] = None,
         trust_legitimate_bots: bool = False,
         path_rules: Optional[List[Dict[str, Any]]] = None,
+        verify_crawlers: bool = True,
     ):
         """
         Initialize the header validation middleware.
@@ -78,6 +80,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         self.quality_threshold = quality_threshold
         self.exempt_paths = exempt_paths or set()
         self.trust_legitimate_bots = trust_legitimate_bots
+        # Search crawlers are confirmed by DNS unless their User-Agent is trusted outright.
+        self.verify_crawlers = verify_crawlers and not trust_legitimate_bots
         self.path_rules = path_rules or []
         
         # Extend patterns with custom ones
@@ -132,6 +136,14 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
             except Exception:
                 continue
         headers.update({k.lower(): v for k, v in request.headers.items()})
+
+        # A search crawler confirmed by DNS skips the header checks; one that only claims to be
+        # a crawler is refused (without being blocklisted).
+        user_agent = headers.get("user-agent", "")
+        if self.verify_crawlers and crawler_verification.claimed_crawler_domains(user_agent) is not None:
+            if crawler_verification.is_verified_crawler(user_agent, ip):
+                return await call_next(request)
+            return self._block_request(ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.url.path, request=request)
         
         try:
             quality_score = self._calculate_header_quality(headers)
@@ -302,6 +314,20 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         from ..storage import get_exemption_store
         exemption_store = get_exemption_store()
         
+        if not exemption_store.is_exempted(ip) and crawler_verification.is_user_agent_only(reason):
+            # Refused, but a User-Agent alone doesn't put the address on the blocklist.
+            logger.warning(f"Refused {ip}: {reason} (Path: {path})")
+            from aiwaf.core.telemetry_hook import count_runtime_rule
+            count_runtime_rule("header_validation", framework="fastapi")
+            return JSONResponse(
+                content={
+                    "error": "blocked",
+                    "message": "Request blocked due to suspicious headers",
+                    "path": path
+                },
+                status_code=403
+            )
+
         # Double-check exemption before blocking
         if not exemption_store.is_exempted(ip):
             extended_info = get_blocklist_extended_info(request) if request is not None else None

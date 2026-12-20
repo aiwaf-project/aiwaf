@@ -10,7 +10,25 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.3.9 / Node.js 1.4.0 / Java 1.4.3 — prepared
+## Python 1.4.0 / Node.js 1.4.1 / aiwaf-rust 0.2.22 / WASM 0.2.17 / Java 1.4.3 — prepared
+
+- **Release note:** tag `python-v1.4.0`, `js-v1.4.1`, `rust-v0.2.22`, `wasm-v0.2.17` and, if it
+  is still unpublished, `java-v1.4.3`. Publish aiwaf-rust and aiwaf-wasm first, so the native
+  pipelines get the crawler check. Python 1.3.9 and Node.js 1.4.0 are already published; Java
+  1.4.3 also carries the Java changes in the section below.
+- **Search engine crawlers are checked by DNS, and a User-Agent alone never blocklists (Python,
+  Node.js and Java):** a User-Agent naming Googlebot, Bingbot, Applebot, YandexBot or Baiduspider
+  was trusted as sent, so any client could skip the header checks by claiming to be one. Now it
+  passes only when the address's reverse DNS name belongs to that search engine and resolves back
+  to it (cached for a day); otherwise it is refused. Link previews and uptime monitors are still
+  trusted on their User-Agent. A refusal for the User-Agent alone (a script's agent, an unverified
+  crawler) no longer adds the address to the blocklist in Django, Flask, FastAPI or Node.js, since
+  a User-Agent is easy to get wrong and easy to change. `AIWAF_VERIFY_CRAWLERS` (default true; Java
+  `verifyCrawlers`) turns the DNS check off; FastAPI's `trust_legitimate_bots` also skips it. The
+  native pipelines get the verdict from the adapter, which needs aiwaf-rust 0.2.22 and aiwaf-wasm
+  0.2.17; with an older one the adapter warns and trusts claimed crawlers as before.
+
+## Python 1.3.9 / Node.js 1.4.0 — released (Java 1.4.3 not yet published)
 
 - **Release note:** tag `python-v1.3.9`, `js-v1.4.0` and `java-v1.4.3`. No Rust or WASM release
   is needed. Java 1.4.3 was not published with the release below, so it also carries that
