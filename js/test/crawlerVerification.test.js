@@ -46,6 +46,70 @@ describe('crawlerVerification', () => {
     expect(looked).toHaveLength(3);
   });
 
+  describe('the DNS check itself', () => {
+    const dns = require('dns').promises;
+    let reverse;
+    let lookup;
+    beforeEach(() => {
+      crawlers.clearCache();
+      reverse = jest.spyOn(dns, 'reverse');
+      lookup = jest.spyOn(dns, 'lookup');
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      crawlers.clearCache();
+    });
+
+    test('confirms an address whose crawler name resolves back to it', async () => {
+      reverse.mockResolvedValue(['crawl-66-249-66-1.googlebot.com.']);
+      lookup.mockResolvedValue([{ address: '66.249.66.1', family: 4 }]);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.1')).toBe(true);
+      expect(reverse).toHaveBeenCalledWith('66.249.66.1');
+      expect(lookup).toHaveBeenCalledWith('crawl-66-249-66-1.googlebot.com', { all: true, family: 4 });
+    });
+
+    test('checks an IPv4-mapped address as plain IPv4', async () => {
+      reverse.mockResolvedValue(['crawl-66-249-66-1.googlebot.com']);
+      lookup.mockResolvedValue([{ address: '66.249.66.1', family: 4 }]);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '::ffff:66.249.66.1')).toBe(true);
+      expect(reverse).toHaveBeenCalledWith('66.249.66.1');
+    });
+
+    test('compares IPv6 addresses in their expanded form', async () => {
+      reverse.mockResolvedValue(['crawl.googlebot.com']);
+      lookup.mockResolvedValue([{ address: '2001:4860:0:0:0:0:0:1', family: 6 }]);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '2001:4860::1')).toBe(true);
+      expect(lookup).toHaveBeenCalledWith('crawl.googlebot.com', { all: true, family: 6 });
+    });
+
+    test('refuses a name outside the crawler domains without looking it up', async () => {
+      reverse.mockResolvedValue(['googlebot.com.attacker.example', 'host.example.net']);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '203.0.113.9')).toBe(false);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    test('refuses a crawler name that resolves to another address', async () => {
+      reverse.mockResolvedValue(['crawl.googlebot.com']);
+      lookup.mockResolvedValue([{ address: '66.249.66.2', family: 4 }]);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.1')).toBe(false);
+    });
+
+    test('tries the next name when a forward lookup fails', async () => {
+      reverse.mockResolvedValue(['a.googlebot.com', 'b.googlebot.com']);
+      lookup.mockRejectedValueOnce(new Error('ENOTFOUND'))
+        .mockResolvedValueOnce([{ address: '66.249.66.1', family: 4 }]);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.1')).toBe(true);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    });
+
+    test('a failing reverse lookup or no names counts as unconfirmed', async () => {
+      reverse.mockRejectedValueOnce(new Error('ENOTFOUND')).mockResolvedValueOnce(null);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.1')).toBe(false);
+      expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.3')).toBe(false);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+  });
+
   test('a failing lookup counts as unconfirmed', async () => {
     crawlers.setResolver(async () => { throw new Error('SERVFAIL'); });
     expect(await crawlers.isVerifiedCrawler(GOOGLEBOT, '66.249.66.1')).toBe(false);
