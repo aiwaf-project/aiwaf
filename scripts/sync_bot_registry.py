@@ -24,7 +24,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("aiwaf_bot_lists", ROOT / "py" / "aiwaf" / "core" / "bot_lists.py")
+# Under its own name: with another, coverage would ignore the file for the rest of a test run.
+_spec = importlib.util.spec_from_file_location("aiwaf.core.bot_lists", ROOT / "py" / "aiwaf" / "core" / "bot_lists.py")
 bot_lists = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bot_lists)
 REGISTRY = ROOT / "rust" / "crates" / "aiwaf_core" / "src" / "bot_registry.json"

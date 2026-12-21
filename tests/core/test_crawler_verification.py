@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,15 @@ def test_requests_from_one_address_share_a_dns_lookup():
     finally:
         release.set()
         cv.clear_cache()
+
+
+def test_a_forked_process_starts_with_free_locks_and_no_waiting_lookups(monkeypatch):
+    held = threading.Lock()
+    held.acquire()
+    for name, value in (("_lists_lock", held), ("_cache_lock", held), ("_store", object()),
+                        ("_lists", {"file": object()}), ("_pending", {"8.8.8.8": object()})):
+        monkeypatch.setattr(cv, name, value)
+    cv._after_fork()
+    assert not cv._lists_lock.locked() and not cv._cache_lock.locked()
+    assert cv._lists == {} and cv._pending == {}
+    assert cv._store.lists == {}
