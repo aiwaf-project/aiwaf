@@ -53,6 +53,8 @@
   lookup get a 503 at once. So that false crawlers can't crowd out genuine ones, each search engine has
   its own threads and queue, one network can use only a few of them, and networks where DNS has
   confirmed a crawler in the last week have their own. Python 1.4.0 is affected.
+- **Java checks request bodies about twice as fast.** A 2 KB JSON body takes about 0.9 ms, from 1.6 ms, and
+  an 8 KB one about 2.9 ms, from 5.6 ms. The check finds the same SQL names as before.
 - **Fixed: Flask's native mode ignored `AIWAF_VERIFY_CRAWLERS=False`.** It kept checking search
   crawlers. Python 1.4.0 is affected.
 

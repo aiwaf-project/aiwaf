@@ -1,8 +1,10 @@
 package com.aiwaf.core;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -160,6 +162,36 @@ class SqlTokenizerCoreTest {
         }
         for (JsonNode pair : cases.get("ordinary")) {
             assertNull(SqlInjectionCore.inspect(withHeaders(Map.of(pair.get(0).asText(), pair.get(1).asText()), ""), config), pair::toString);
+        }
+    }
+
+    /** One example of every name the pattern has, each found at the start, inside a sentence and in capitals. */
+    @Test
+    void every_sql_only_name_is_found() {
+        String examples = """
+                pg_sleep(|load_file(|extractvalue(|updatexml(|dbms_pipe.receive(|utl_inaddr.get(|utl_http.request(|sys_eval(|sys_exec(
+                randomblob(|generate_series(|lo_import(|lo_export(|lo_get(|lo_put(|lo_from_bytea(
+                pg_sleep|xp_cmdshell|information_schema|pg_catalog|mysql.user|sysobjects
+                select sleep(|select benchmark(|select pg_sleep(|benchmark(1|from sys.objects|join sys.tables|from sys.columns
+                waitfor delay '|into outfile|into dumpfile|@@version
+                group_concat(|concat_ws(|name_const(|make_set(|unhex(|uncompress(|char(1|chr(1|nchar(1|nchr(1
+                database()|db_name()|current_user()|session_user()|system_user()|schema_name()
+                select char(|select (concat(|select(version(|select if(
+                if(1=2|iif(1=2|elt((1=2|case when 1=1 then|select(case|drop function f|in boolean mode)
+                1.e(|1.e.ab|@x:=(select
+                tempdb|msdb|sysdatabases|syscolumns|pg_shadow|pg_user|mysql.db|msysaccessobjects|master..|master.dbo|exec master.
+                xp_dirtree|xp_regread|xp_fileexist|xp_servicecontrol|xp_availablemedia|sp_password|sp_executesql|sp_oacreate|sp_makewebtask
+                utl_http|utl_inaddr|dbms_pipe|dbms_lock|dbms_xmlgen|user_lock|declare @a|exec(@|procedure analyse
+                [$ne]|[$where]
+                """;
+        for (String example : examples.strip().split("[|\n]")) {
+            for (String text : new String[]{example, "some words " + example, example.toUpperCase(java.util.Locale.ROOT)}) {
+                assertTrue(SqlTokenizerCore.hasSqlOnlyName(text), text);
+            }
+        }
+        assertTrue(SqlTokenizerCore.hasSqlOnlyName("$where"));
+        for (String text : new String[]{"", "the database user selected a table", "myinformation_schema", "await version()", "$50 off", "if (a == 1)"}) {
+            assertFalse(SqlTokenizerCore.hasSqlOnlyName(text), text);
         }
     }
 }

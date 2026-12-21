@@ -1186,7 +1186,8 @@ def test_a_bot_the_profile_refuses_stays_refused_when_confirmed(tmp_path, option
     assert status("Googlebot", "googlebot", ["googlebot"]) == 0, "search engines excepted"
 
 
-@pytest.mark.parametrize("pattern", [r"\p{Lu}zzz", r"zzz(?i)bot"])
+# Python refuses both in every version; (?i) in the middle is only refused from 3.11.
+@pytest.mark.parametrize("pattern", [r"\p{Lu}zzz", r"zzz(?U)bot"])
 def test_a_pattern_only_the_engine_reads_still_starts(tmp_path, caplog, pattern):
     from aiwaf.core import crawler_verification as cv
 

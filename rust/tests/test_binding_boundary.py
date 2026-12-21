@@ -791,3 +791,36 @@ def test_route_risk_checker_and_rules():
     assert aiwaf_rust.policy_route_rule("command", "x; ls -la") == "command_chain"
     assert aiwaf_rust.policy_route_rule("command", "Fish & chips; cat food") is None
     assert aiwaf_rust.policy_route_rule("sql", "1 OR 1=1") == "sql_breakout_numeric"
+
+
+# Known bots
+
+
+def test_bot_registry_version_is_a_date():
+    datetime.strptime(aiwaf_rust.bot_registry_version(), "%Y-%m-%d")
+
+
+def test_identify_bot_returns_a_tuple_or_none():
+    found = aiwaf_rust.identify_bot("YandexBot/3.0", "8.8.8.8", [])
+    assert found == ("yandexbot", "search_engine", "dns", found[3])
+    assert isinstance(found[3], list) and ".yandex.com" in found[3]
+    assert aiwaf_rust.identify_bot("Mozilla/5.0", "8.8.8.8", []) is None
+    assert aiwaf_rust.identify_bot("GPTBot/1.0", "8.8.8.8", []) is None
+    assert aiwaf_rust.identify_bot("GPTBot/1.0", "8.8.8.8", ["gptbot"])[:3] == ("gptbot", "ai_training", "unknown")
+    with pytest.raises(TypeError):
+        aiwaf_rust.identify_bot("YandexBot/3.0", "8.8.8.8", None)
+
+
+def test_set_bot_ranges_replaces_and_restores_a_bots_ranges():
+    def status():
+        return aiwaf_rust.identify_bot("YandexBot/3.0", "8.8.8.8", [])[2]
+
+    try:
+        aiwaf_rust.set_bot_ranges("yandexbot", ["8.8.8.0/24"])
+        assert status() == "verified"
+        with pytest.raises(ValueError):
+            aiwaf_rust.set_bot_ranges("yandexbot", ["8.8.8.0/33"])
+        assert status() == "verified"
+    finally:
+        aiwaf_rust.set_bot_ranges("yandexbot")
+    assert status() == "dns"

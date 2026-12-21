@@ -2,7 +2,10 @@ package com.aiwaf.core;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,36 +38,69 @@ public final class SqlTokenizerCore {
     private static final Pattern VERSIONED_COMMENT = Pattern.compile("/\\*!\\d{0,6}([\\s\\S]*?)\\*/");
     private static final Pattern COMMENT = Pattern.compile("/\\*[\\s\\S]*?\\*/");
     // Names that only appear in SQL, as in pg_sleep( or information_schema.
-    private static final Pattern SQL_ONLY_NAME = Pattern.compile(
-            "(?i)\\b(?:pg_sleep|load_file|extractvalue|updatexml|dbms_pipe\\.\\w+|utl_inaddr\\.\\w+|utl_http\\.\\w+|sys_eval|sys_exec)\\s*\\("
-            + "|\\b(?:randomblob|generate_series)\\s*\\(|\\bpg_sleep\\b|\\blo_(?:import|export|get|put|from_bytea)\\s*\\("
-            + "|\\bxp_cmdshell\\b|\\bselect\\s+(?:sleep|benchmark|pg_sleep)\\s*\\("
-            + "|\\bbenchmark\\s*\\(\\s*\\d"
-            + "|\\binformation_schema\\b|\\bpg_catalog\\b|\\bmysql\\.user\\b|\\bsysobjects\\b|\\b(?:from|join)\\s+sys\\.(?:objects|tables|columns)\\b"
-            + "|\\bwaitfor\\s+delay\\s*'"
-            + "|\\binto\\s+(?:out|dump)file\\b"
+    private static final Pattern SQL_ONLY_NAME = sqlOnlyName();
+
+    /**
+     * Java tries a pattern's alternatives one by one at every character, which made this the slowest
+     * part of checking a body. So names are grouped by first letter, and tried only where a word
+     * starting with it begins.
+     */
+    private static Pattern sqlOnlyName() {
+        Map<Character, StringJoiner> names = new TreeMap<>();
+        addNames(names, "pg_sleep|load_file|extractvalue|updatexml|dbms_pipe\\.\\w+|utl_inaddr\\.\\w+|utl_http\\.\\w+|sys_eval|sys_exec", "\\s*\\(");
+        addNames(names, "randomblob|generate_series|lo_import|lo_export|lo_get|lo_put|lo_from_bytea", "\\s*\\(");
+        addNames(names, "pg_sleep|xp_cmdshell|information_schema|pg_catalog|mysql\\.user|sysobjects", "\\b");
+        addNames(names, "select", "\\s+(?:sleep|benchmark|pg_sleep)\\s*\\(");
+        addNames(names, "benchmark", "\\s*\\(\\s*\\d");
+        addNames(names, "from|join", "\\s+sys\\.(?:objects|tables|columns)\\b");
+        addNames(names, "waitfor", "\\s+delay\\s*'");
+        addNames(names, "into", "\\s+(?:out|dump)file\\b");
+        // Functions sqlmap and friends lean on, written as calls, as in group_concat( or char(113).
+        addNames(names, "group_concat|concat_ws|name_const|make_set|unhex|uncompress", "\\s*\\(");
+        addNames(names, "char|chr|nchar|nchr", "\\(\\s*\\d");
+        // version() and user() are common outside SQL, as in await version(), so only after SELECT.
+        addNames(names, "database|db_name|current_user|session_user|system_user|schema_name", "\\(\\s*(?:\\)|$)");
+        addNames(names, "select", "(?:\\s+\\(?|\\s*\\()\\s*(?:char|chr|cast|concat|convert|count|version|user|database|substring|ascii|if)\\s*\\(");
+        // Conditions written as calls, as in if(1234=, which code writes with ==.
+        addNames(names, "if|iif|elt", "\\(\\s*\\(*\\s*\\d+\\s*=(?:[^=]|$)");
+        addNames(names, "case", "\\s+when\\s+\\(?\\s*\\d+\\s*=\\s*\\d+\\s*\\)?\\s+then\\b");
+        addNames(names, "select", "\\s*\\(\\s*case\\b");
+        addNames(names, "drop", "\\s+function\\s+\\w");
+        addNames(names, "in", "\\s+boolean\\s+mode\\s*\\)");
+        // Database and procedure names, as in tempdb, master..sysdatabases or xp_dirtree.
+        addNames(names, "tempdb|msdb|sysdatabases|syscolumns|pg_shadow|pg_user|mysql\\.db|msysaccessobjects", "\\b");
+        addNames(names, "master", "\\.(?:\\.|dbo\\b)");
+        addNames(names, "exec", "\\s+master\\.");
+        addNames(names, "xp_dirtree|xp_regread|xp_fileexist|xp_servicecontrol|xp_availablemedia|sp_password|sp_executesql|sp_oacreate|sp_makewebtask", "\\b");
+        addNames(names, "utl_http|utl_inaddr|dbms_pipe|dbms_lock|dbms_xmlgen|user_lock", "\\b");
+        addNames(names, "declare", "\\s+@\\w");
+        addNames(names, "exec", "\\s*\\(\\s*@");
+        addNames(names, "procedure", "\\s+analyse\\b");
+        StringJoiner words = new StringJoiner("|");
+        names.forEach((letter, alternatives) -> words.add("(?=" + letter + ")" + alternatives));
+        return Pattern.compile("(?i)\\b(?:" + words + ")"
             + "|@@version\\b"
-            // Functions sqlmap and friends lean on, written as calls, as in group_concat( or char(113).
-            + "|\\b(?:group_concat|concat_ws|name_const|make_set|unhex|uncompress)\\s*\\("
-            + "|\\bn?(?:char|chr)\\(\\s*\\d"
-            // version() and user() are common outside SQL, as in await version(), so only after SELECT.
-            + "|\\b(?:database|db_name|current_user|session_user|system_user|schema_name)\\(\\s*(?:\\)|$)"
-            + "|\\bselect(?:\\s+\\(?|\\s*\\()\\s*(?:char|chr|cast|concat|convert|count|version|user|database|substring|ascii|if)\\s*\\("
-            // Conditions written as calls, as in if(1234=, which code writes with ==.
-            + "|\\b(?:if|iif|elt)\\(\\s*\\(*\\s*\\d+\\s*=(?:[^=]|$)|\\bcase\\s+when\\s+\\(?\\s*\\d+\\s*=\\s*\\d+\\s*\\)?\\s+then\\b"
-            + "|\\bselect\\s*\\(\\s*case\\b|\\bdrop\\s+function\\s+\\w|\\bin\\s+boolean\\s+mode\\s*\\)"
             // MySQL reads 1.e( and 1.e.tables as a number, which hides the call from filters.
             + "|\\d\\.e\\(|\\d\\.e\\.[a-z_]{2,}"
             // A user variable set from a subquery, as in @x:=(SELECT.
             + "|@[\\w.]*\\s*:?=\\s*\\(\\s*select\\b"
-            // Database and procedure names, as in tempdb, master..sysdatabases or xp_dirtree.
-            + "|\\b(?:tempdb|msdb|sysdatabases|syscolumns|pg_shadow|pg_user|mysql\\.db)\\b|\\bmaster\\.(?:\\.|dbo\\b)|\\bexec\\s+master\\.|\\bmsysaccessobjects\\b"
-            + "|\\b(?:xp_dirtree|xp_regread|xp_fileexist|xp_servicecontrol|xp_availablemedia|sp_password|sp_executesql|sp_oacreate|sp_makewebtask)\\b"
-            + "|\\b(?:utl_http|utl_inaddr|dbms_pipe|dbms_lock|dbms_xmlgen|user_lock)\\b"
-            + "|\\bdeclare\\s+@\\w|\\bexec\\s*\\(\\s*@|\\bprocedure\\s+analyse\\b"
             // MongoDB operators, as in u_id[$ne]=2 or {"$not": ...}. "$50 off" isn't one.
             + "|\\[\\$(?:ne|eq|gt|gte|lt|lte|in|nin|regex|where|exists|not|nor|or|and|expr|elemMatch|size|type|all|mod|text)\\]"
             + "|^\\$(?:ne|eq|gt|gte|lt|lte|in|nin|regex|where|exists|not|nor|or|and|expr|elemMatch|size|type|all|mod|text|function|accumulator)$");
+    }
+
+    /** Adds each name, separated by {@code |}, with what must follow it. */
+    private static void addNames(Map<Character, StringJoiner> names, String list, String then) {
+        for (String name : list.split("\\|")) {
+            names.computeIfAbsent(name.charAt(0), letter -> new StringJoiner("|", "(?:", ")")).add(name + then);
+        }
+    }
+
+    /** Whether the text has a name that only appears in SQL. */
+    static boolean hasSqlOnlyName(String text) {
+        return SQL_ONLY_NAME.matcher(text).find();
+    }
+
     // PostgreSQL casts, as in password::int. Lower case only: Ruby and C++ names use ::Text.
     private static final Pattern POSTGRES_CAST =
             Pattern.compile("::(?:int|integer|bigint|smallint|text|bool|boolean|jsonb?|varchar|numeric|regclass|bytea|float[48]?|double\\s+precision)\\b");
@@ -491,7 +527,7 @@ public final class SqlTokenizerCore {
     }
 
     public static String classify(String value) {
-        if (plainWord(value)) return SQL_ONLY_NAME.matcher(value).find() ? "sql_function" : null;
+        if (plainWord(value)) return hasSqlOnlyName(value) ? "sql_function" : null;
         String text = clean(value);
         List<Token> tokens = lex(text);
         // A value that starts by closing a call or statement, as in ) UNION SELECT or ; DROP TABLE.
@@ -580,7 +616,7 @@ public final class SqlTokenizerCore {
             }
         }
         // Names that only appear in SQL, as in pg_sleep( or information_schema.
-        if (SQL_ONLY_NAME.matcher(text).find() || POSTGRES_CAST.matcher(text).find() || sleepCall(text)) return "sql_function";
+        if (hasSqlOnlyName(text) || POSTGRES_CAST.matcher(text).find() || sleepCall(text)) return "sql_function";
         if (value != null && COMMENT_OBFUSCATION.matcher(value).find()) return "sql_comment";
         return null;
     }
