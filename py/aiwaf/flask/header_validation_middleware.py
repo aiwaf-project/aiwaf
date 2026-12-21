@@ -4,6 +4,7 @@ from flask import request, jsonify, current_app
 from .utils import get_blocklist_extended_info, get_ip, is_exempt
 from .blocklist_manager import BlocklistManager
 from .exemption_decorators import should_apply_middleware
+from .storage import _get_data_dir
 from aiwaf.core import rust_backend
 from aiwaf.core import header_validation
 from aiwaf.core import crawler_verification
@@ -37,15 +38,19 @@ class HeaderValidationMiddleware:
             
             ip = get_ip()
 
-            # A search crawler confirmed by DNS skips the header checks; one that only claims to
-            # be a crawler is refused (without being blocklisted, below).
-            user_agent = request.headers.get("User-Agent", "")
+            # A known bot confirmed by its IP ranges or DNS skips the header checks; one that only
+            # claims to be a search crawler is refused (without being blocklisted, below).
             crawler_reason = None
-            if (current_app.config.get("AIWAF_VERIFY_CRAWLERS", True)
-                    and crawler_verification.claimed_crawler_domains(user_agent) is not None):
-                if crawler_verification.is_verified_crawler(user_agent, ip):
+            if current_app.config.get("AIWAF_VERIFY_CRAWLERS", True):
+                verdict = crawler_verification.bot_verdict(
+                    request.headers.get("User-Agent", ""), ip,
+                    crawler_verification.allowed_bots(current_app.config.get("AIWAF_ALLOWED_BOTS")),
+                    lists=crawler_verification.list_file(current_app.config.get("AIWAF_BOT_LIST_REFRESH"),
+                                                         _get_data_dir()))
+                if verdict == "verified":
                     return None
-                crawler_reason = crawler_verification.UNVERIFIED_CRAWLER_REASON
+                if verdict == "unverified":
+                    crawler_reason = crawler_verification.UNVERIFIED_CRAWLER_REASON
 
             req_method = (request.method or "GET").upper()
             configured_required = current_app.config.get("AIWAF_REQUIRED_HEADERS")

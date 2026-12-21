@@ -1079,6 +1079,33 @@ fn contamination_to_py<'py>(py: Python<'py>, value: &Contamination) -> Py<PyAny>
     }
 }
 
+/// The bot a User-Agent names, checked against its published ranges, as
+/// `(id, category, status, dns_suffixes)`; None when it names none the site allows.
+#[pyfunction]
+fn identify_bot(
+    user_agent: &str,
+    ip: &str,
+    allowed: Vec<String>,
+) -> Option<(&'static str, &'static str, &'static str, Vec<&'static str>)> {
+    aiwaf_core::bots::identify(user_agent, ip, &allowed).map(|bot| {
+        let suffixes = bot.dns_suffixes.iter().map(String::as_str).collect();
+        (bot.id, bot.category, bot.status.as_str(), suffixes)
+    })
+}
+
+/// Uses downloaded ranges for a bot, or the built-in ones again when `ranges` is None.
+#[pyfunction]
+#[pyo3(signature = (bot, ranges=None))]
+fn set_bot_ranges(bot: &str, ranges: Option<Vec<String>>) -> PyResult<()> {
+    aiwaf_core::bots::set_ranges(bot, ranges.as_deref()).map_err(PyValueError::new_err)
+}
+
+/// The date of the bot registry built into this package.
+#[pyfunction]
+fn bot_registry_version() -> &'static str {
+    aiwaf_core::bots::registry_version()
+}
+
 #[pymodule]
 fn aiwaf_rust(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     client_ip::register(m)?;
@@ -1109,6 +1136,9 @@ fn aiwaf_rust(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeTrainingBuilder>()?;
     m.add_function(wrap_pyfunction!(extract_native_training_features, m)?)?;
     m.add_class::<KeywordMatcher>()?;
+    m.add_function(wrap_pyfunction!(identify_bot, m)?)?;
+    m.add_function(wrap_pyfunction!(bot_registry_version, m)?)?;
+    m.add_function(wrap_pyfunction!(set_bot_ranges, m)?)?;
     m.add_class::<RouteMatcher>()?;
     Ok(())
 }

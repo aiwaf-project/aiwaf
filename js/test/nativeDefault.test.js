@@ -443,6 +443,62 @@ describe('the regular and native pipelines answer alike', () => {
     }
   });
 
+  test('AI bots\' lists are downloaded only when that is turned on', async () => {
+    const { bots } = require('../lib/botRegistry.json');
+    const fetched = jest.spyOn(global, 'fetch').mockImplementation(async url => new Response(JSON.stringify({
+      // The ranges AIWAF comes with, so the other tests aren't affected.
+      prefixes: bots.find(bot => bot.sources.includes(url)).ranges.map(range => ({ ipv4Prefix: range }))
+    })));
+    // Apps in one process share the lists, so each app starts a day after the last one's download.
+    const realNow = Date.now;
+    let later = 0;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + later);
+    try {
+      for (const mode of ['regular', 'native']) {
+        for (const refresh of [false, true]) {
+          later += 25 * 60 * 60 * 1000;
+          fetched.mockClear();
+          const file = path.join(temp(), 'lists', 'bot_lists.json');
+          const middleware = aiwaf({ MAX_REQ: 1000, FLOOD_REQ: 2000, AIWAF_PATH_MANIFEST: path.join(temp(), 'none.json'),
+            AIWAF_HEADER_VALIDATION: true, AIWAF_BOT_LIST_REFRESH: refresh, AIWAF_BOT_LIST_FILE: file,
+            ...(mode === 'regular' ? { AIWAF_NATIVE_PIPELINE: false } : {}) });
+          if (middleware.ready) handles.push(await middleware.ready);
+          const app = express();
+          app.use(middleware);
+          app.use((_req, res) => res.json({ ok: true }));
+          await request(app).get('/docs').set({ ...browser, 'x-forwarded-for': '9.9.9.9', 'user-agent': 'OAI-SearchBot/1.0' });
+          expect([mode, refresh, fetched.mock.calls.length > 0, fs.existsSync(file)]).toEqual([mode, refresh, refresh, refresh]);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      }
+    } finally {
+      fetched.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  test('listed AI bots pass by address when allowed, and the app\'s own list still refuses them', async () => {
+    const shared = require('../../tests/fixtures/bot_registry_cases.json').cases;
+    const listed = id => shared.find(entry => entry.bot === id && entry.status === 'verified').ip;
+    const statuses = async (mode, options) => {
+      const middleware = aiwaf({ MAX_REQ: 1000, FLOOD_REQ: 2000, AIWAF_PATH_MANIFEST: path.join(temp(), 'none.json'),
+        AIWAF_HEADER_VALIDATION: true, ...(mode === 'regular' ? { AIWAF_NATIVE_PIPELINE: false } : {}), ...options });
+      if (middleware.ready) handles.push(await middleware.ready);
+      const app = express();
+      app.use(middleware);
+      app.use((_req, res) => res.json({ ok: true }));
+      const send = (agent, ip) => request(app).get('/docs').set({ ...browser, 'x-forwarded-for': ip,
+        'user-agent': `Mozilla/5.0 (compatible; ${agent}/1.0)` }).then(response => response.status);
+      return [await send('OAI-SearchBot', listed('oai-searchbot')), await send('OAI-SearchBot', '8.8.4.4'),
+        await send('GPTBot', listed('gptbot'))];
+    };
+    for (const mode of ['regular', 'native']) {
+      expect([mode, await statuses(mode, {})]).toEqual([mode, [200, 403, 403]]);
+      expect([mode, await statuses(mode, { AIWAF_ALLOWED_BOTS: ['gptbot'] })]).toEqual([mode, [403, 403, 200]]);
+      expect([mode, await statuses(mode, { AIWAF_BLOCKED_USER_AGENTS: ['oai-searchbot'] })]).toEqual([mode, [403, 403, 403]]);
+    }
+  });
+
   test('the header check, with the regular defaults and the app\'s own lists', async () => {
     const cases = [['get', '/docs'], ['get', '/docs', { accept: '' }], ['get', '/docs', { 'user-agent': '' }],
       ['get', '/docs', { 'accept-language': '', 'accept-encoding': '', connection: '' }],

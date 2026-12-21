@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from contextlib import asynccontextmanager
 
 from aiwaf import __version__ as AIWAF_VERSION
+from .crawler_verification import list_file
 from .runtime_config import AIWAFConfig, initialize_config
 from .runtime_storage import initialize_storage, get_exemption_store, get_geo_block_store
 from .runtime_blocklist import BlocklistManager
@@ -258,6 +259,9 @@ class AIWAF:
                 custom_legitimate_patterns=header_config.get('custom_legitimate_patterns', []),
                 trust_legitimate_bots=header_config.get('trust_legitimate_bots', False),
                 verify_crawlers=header_config.get('verify_crawlers', True),
+                allowed_bots=header_config.get('allowed_bots'),
+                bot_list_file=list_file(header_config.get('bot_list_refresh'),
+                                        self.config.get('storage.data_dir') or os.environ.get('AIWAF_DATA_DIR')),
                 path_rules=path_rules,
             )
             

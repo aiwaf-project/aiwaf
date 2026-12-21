@@ -103,7 +103,7 @@ const NOT_CARRIED = {
 // Options that carry over exactly, reported as carried when they differ from the regular defaults.
 const CARRIED = ['WINDOW_SEC', 'MAX_REQ', 'FLOOD_REQ', 'AIWAF_MIN_FORM_TIME', 'AIWAF_MAX_PAGE_TIME', 'HONEYPOT_FIELD',
   'AIWAF_METHOD_POLICY_ENABLED', 'AIWAF_ALLOWED_METHODS', 'staticKeywords', 'AIWAF_ENABLE_KEYWORD_LEARNING',
-  'AIWAF_GEO_BLOCK_ENABLED', 'AIWAF_GEO_ALLOW_COUNTRIES', 'AIWAF_GEO_BLOCK_COUNTRIES', 'AIWAF_HEADER_VALIDATION', 'AIWAF_VERIFY_CRAWLERS',
+  'AIWAF_GEO_BLOCK_ENABLED', 'AIWAF_GEO_ALLOW_COUNTRIES', 'AIWAF_GEO_BLOCK_COUNTRIES', 'AIWAF_HEADER_VALIDATION', 'AIWAF_VERIFY_CRAWLERS', 'AIWAF_ALLOWED_BOTS', 'AIWAF_BOT_LIST_REFRESH', 'AIWAF_BOT_LIST_FILE',
   'AIWAF_REQUIRED_HEADERS', 'AIWAF_HEADER_QUALITY_MIN_SCORE', 'AIWAF_EXEMPT_PATHS', 'AIWAF_EXEMPT_IPS',
   'AIWAF_MIDDLEWARES', 'AIWAF_DISABLE_MIDDLEWARES', 'AIWAF_MIDDLEWARE_LOGGING', 'AIWAF_PATH_RULES',
   'AIWAF_PATH_MANIFEST', 'AIWAF_INJECTION_RISK_MODE', 'dynamicTopN', 'AIWAF_EXEMPTIONS_DB', 'AIWAF_TRUSTED_PROXIES', 'AIWAF_PROXY_HEADER',
@@ -338,8 +338,13 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   if (opts.AIWAF_RATE_CACHE_FAILURE_MODE !== 'closed') note('AIWAF_RATE_CACHE_FAILURE_MODE', 'carried');
   if (regularLog) options.regularLog = { ...opts, AIWAF_MIDDLEWARE_LOGGING: true };
   if (userAgentVerdict) options.userAgentVerdict = userAgentVerdict;
-  // As the regular check, search crawlers are confirmed by DNS (in the adapter) unless turned off.
-  if (opts.AIWAF_HEADER_VALIDATION && opts.AIWAF_VERIFY_CRAWLERS !== false) options.verifyCrawlers = true;
+  // As the regular check, known bots are confirmed (in the adapter) unless turned off.
+  if (opts.AIWAF_HEADER_VALIDATION && opts.AIWAF_VERIFY_CRAWLERS !== false) {
+    options.verifyCrawlers = true;
+    options.allowedBots = opts.AIWAF_ALLOWED_BOTS;
+    if (opts.AIWAF_BOT_LIST_REFRESH) options.botListFile = opts.AIWAF_BOT_LIST_FILE;
+    options.userAgentBlocked = require('./crawlerVerification').ownUserAgentBlocks(opts);
+  }
   // Anomalies are checked by the regular anomaly check, after the engine's stages, with the
   // regular model, wherever the app keeps it and in whatever format.
   const regularAnomaly = profile.enabled.includes('ai_anomaly');

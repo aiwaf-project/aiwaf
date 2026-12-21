@@ -262,12 +262,13 @@ module.exports = async function createNativeMiddleware(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Native adapter options must be an object');
   if (options.profile !== undefined && (!options.profile || typeof options.profile !== 'object' || Array.isArray(options.profile))) throw new TypeError('Native profile must be an object');
   const allowed = new Set(['profile', 'dataDir', 'logPath', 'logFsync', 'persistBlocks', 'model', 'countryLookup', 'authenticated', 'routeExists', 'onError', 'pathRules', 'manifestPath', 'injectionRiskMode', 'routeSchemaMode', 'strictInputs', 'strictInputsAllow', 'strictInputsExempt', 'logger', 'uuidResolver', 'stores', 'storeCacheSeconds', 'storesFallback',
-    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict', 'verifyCrawlers']);
+    'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict', 'verifyCrawlers', 'allowedBots', 'userAgentBlocked', 'botListFile']);
   for (const key of Object.keys(options)) if (!allowed.has(key)) throw new Error(`Unknown native adapter option: ${key}`);
   if (options.uuidResolver != null && typeof options.uuidResolver !== 'function') throw new TypeError('uuidResolver must be a function');
   // countryLookup may return a promise; the request waits for it, as for uuidResolver.
   if (options.countryLookup != null && typeof options.countryLookup !== 'function') throw new TypeError('countryLookup must be a function');
   if (options.modelLoader != null && typeof options.modelLoader !== 'function') throw new TypeError('modelLoader must be a function');
+  if (options.userAgentBlocked != null && typeof options.userAgentBlocked !== 'function') throw new TypeError('userAgentBlocked must be a function');
   if (options.userAgentVerdict != null && typeof options.userAgentVerdict !== 'function') throw new TypeError('userAgentVerdict must be a function');
   for (const key of ['authenticated','routeExists','onError']) {
     if (options[key] != null && (typeof options[key] !== 'function' || options[key].constructor.name === 'AsyncFunction')) throw new TypeError(`${key} must be synchronous`);
@@ -284,6 +285,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
   if (options.storesFallback != null && options.storesFallback !== 'csv') throw new TypeError('storesFallback must be "csv"');
   let rateCounter = options.rateCounter ?? null;
   let verifyCrawlers = !!options.verifyCrawlers;
+  const allowedBots = crawlerVerification.allowedBots(options.allowedBots);
+  // Tells whether the app's own User-Agent lists refuse a bot; without it, the profile's words do.
+  const userAgentBlocked = options.userAgentBlocked
+    ?? crawlerVerification.ownUserAgentBlocks({ AIWAF_BLOCKED_USER_AGENTS: options.profile?.blocked_user_agents });
   if (rateCounter !== null && typeof rateCounter?.count !== 'function') throw new TypeError('rateCounter must have a count(key, now, windowSeconds) method');
   if (options.rateCounterFallback != null && options.rateCounterFallback !== 'memory') throw new TypeError('rateCounterFallback must be "memory"');
   const rateFailureMode = options.rateFailureMode ?? 'closed';
@@ -357,7 +362,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
     const { LEGACY_DEFAULTS } = require('./nativeSettings');
     const given = Object.keys(LEGACY_DEFAULTS).filter(key => profile[key] !== undefined);
     if (options.verifyCrawlers) {
-      // Search crawlers are confirmed by DNS here and the verdict passed per request.
+      // Known bots are confirmed here and the verdict passed per request.
       const probe = await createRequestPipeline({});
       const supported = typeof probe.native.supports === 'function' && probe.native.supports('crawler_fact');
       probe.native.free();
@@ -662,10 +667,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
       }
     }
     const counted = rateCounter && stageOn(route, 'rate_limit');
-    // A User-Agent claiming a search crawler is confirmed by DNS before the engine sees it.
+    // A User-Agent claiming a known bot is confirmed before the engine sees it.
     const userAgent = req.headers?.['user-agent'];
-    const crawler = verifyCrawlers && stageOn(route, 'header_validation') && crawlerVerification.claimedCrawlerDomains(userAgent)
-      ? crawlerVerification.isVerifiedCrawler(userAgent, clientIp(req)).then(ok => (ok ? 'verified' : 'unverified'), () => 'unverified')
+    const crawler = verifyCrawlers && stageOn(route, 'header_validation') && crawlerVerification.claimedBot(userAgent, allowedBots)
+      ? crawlerVerification.botVerdict(userAgent, clientIp(req), allowedBots, userAgentBlocked, options.botListFile).catch(() => 'unverified')
       : null;
     const peek = !req[DEFER_BODY] && !req[PEEKED] && profile.sql_mode !== 'off' && stageOn(route, 'ip_keyword_block') && readable(req)
       ? peekBody(req, maxBytes).then(prefix => { req[PEEKED] = prefix; }) : null;

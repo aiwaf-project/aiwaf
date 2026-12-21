@@ -51,3 +51,26 @@ class CrawlerVerificationTestCase(AIWAFMiddlewareTestCase):
         with patch.object(cv, "_confirm_by_dns", lambda ip, domains: False):
             self.assertIsNone(self._run("203.0.113.9", GOOGLEBOT, HTTP_ACCEPT="text/html",
                                         HTTP_ACCEPT_LANGUAGE="en", HTTP_ACCEPT_ENCODING="gzip"))
+
+    @override_settings(AIWAF_USE_RUST=False)
+    def test_a_listed_ai_bot_passes_when_allowed(self):
+        def listed(bot):
+            return next(b for b in cv._registry()["bots"] if b["id"] == bot)["ranges"][0].split("/")[0]
+
+        gptbot = "Mozilla/5.0 (compatible; GPTBot/1.2)"
+        self.assertIsNone(self._run(listed("oai-searchbot"), "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)"))
+        with self.assertRaises(PermissionDenied):
+            self._run(listed("gptbot"), gptbot)
+        with override_settings(AIWAF_ALLOWED_BOTS=["gptbot"]):
+            self.assertIsNone(self._run(listed("gptbot"), gptbot))
+
+    @override_settings(AIWAF_USE_RUST=False, AIWAF_DATA_DIR="/data")
+    def test_the_lists_are_refreshed_only_when_turned_on(self):
+        with patch.object(cv, "_check_lists") as check:
+            for _ in range(2):
+                with self.assertRaises(PermissionDenied):
+                    self._run("203.0.113.9", "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)")
+            check.assert_not_called()
+            with override_settings(AIWAF_BOT_LIST_REFRESH=True), self.assertRaises(PermissionDenied):
+                self._run("203.0.113.9", "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)")
+            self.assertEqual(check.call_args.args[0], os.path.join("/data", "bot_lists.json"))

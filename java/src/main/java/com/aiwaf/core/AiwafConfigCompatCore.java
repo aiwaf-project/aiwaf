@@ -64,6 +64,9 @@ public final class AiwafConfigCompatCore {
         cfg.maxUserAgentLength = intval(hv.get("max_user_agent_length"), cfg.maxUserAgentLength);
         cfg.maxAcceptLength = intval(hv.get("max_accept_length"), cfg.maxAcceptLength);
         cfg.verifyCrawlers = bool(hv.get("verify_crawlers"), cfg.verifyCrawlers);
+        if (list(hv.get("allowed_bots")) != null) cfg.allowedBots = strSet(hv.get("allowed_bots"));
+        cfg.botListRefresh = bool(hv.get("bot_list_refresh"), cfg.botListRefresh);
+        cfg.botListFile = str(hv.get("bot_list_file"), cfg.botListFile);
         cfg.exemptPaths.addAll(strSet(hv.get("exempt_paths")));
 
         Map<String, Object> rl = map(settings.get("rate_limiting"));
@@ -229,6 +232,9 @@ public final class AiwafConfigCompatCore {
         get(env, "AIWAF_HEADER_VALIDATION").ifPresent(v -> cfg.headerValidationEnabled = parseBool(v, cfg.headerValidationEnabled));
         get(env, "AIWAF_HEADER_VALIDATION_ENABLED").ifPresent(v -> cfg.headerValidationEnabled = parseBool(v, cfg.headerValidationEnabled));
         get(env, "AIWAF_VERIFY_CRAWLERS").ifPresent(v -> cfg.verifyCrawlers = parseBool(v, cfg.verifyCrawlers));
+        get(env, "AIWAF_ALLOWED_BOTS").ifPresent(v -> cfg.allowedBots = commaSet(v));
+        get(env, "AIWAF_BOT_LIST_REFRESH").ifPresent(v -> cfg.botListRefresh = parseBool(v, cfg.botListRefresh));
+        get(env, "AIWAF_BOT_LIST_FILE").ifPresent(v -> cfg.botListFile = v);
         get(env, "AIWAF_HEADER_QUALITY_MIN_SCORE").ifPresent(v -> cfg.minHeaderQualityScore = parseInt(v, cfg.minHeaderQualityScore));
         get(env, "AIWAF_HEADER_QUALITY_THRESHOLD").ifPresent(v -> cfg.minHeaderQualityScore = parseInt(v, cfg.minHeaderQualityScore));
         get(env, "AIWAF_RATE_LIMITING_ENABLED").ifPresent(v -> cfg.rateLimitEnabled = parseBool(v, cfg.rateLimitEnabled));
@@ -325,6 +331,11 @@ public final class AiwafConfigCompatCore {
     private static Set<String> strSet(Object o) {
         Set<String> out = new HashSet<>();
         if (o instanceof List<?> l) for (Object v : l) if (v != null) out.add(String.valueOf(v));
+        return out;
+    }
+    private static Set<String> commaSet(String value) {
+        Set<String> out = new HashSet<>();
+        for (String part : value.split(",")) if (!part.isBlank()) out.add(part.trim());
         return out;
     }
     private static Set<String> upperSet(Object o) {

@@ -316,6 +316,33 @@ pub fn sql_tokenizer(value: &str) -> Option<String> {
     aiwaf_core::sql::classify(value).map(str::to_owned)
 }
 
+/// The bot a User-Agent names, checked against its published ranges, as JSON with `id`, `category`,
+/// `status` and `dns_suffixes`; undefined when it names none the site allows.
+#[wasm_bindgen]
+pub fn identify_bot(user_agent: &str, ip: &str, allowed: Vec<String>) -> Option<String> {
+    aiwaf_core::bots::identify(user_agent, ip, &allowed).map(|bot| {
+        serde_json::json!({
+            "id": bot.id,
+            "category": bot.category,
+            "status": bot.status.as_str(),
+            "dns_suffixes": bot.dns_suffixes,
+        })
+        .to_string()
+    })
+}
+
+/// Uses downloaded ranges for a bot, or the built-in ones again when `ranges` is undefined.
+#[wasm_bindgen]
+pub fn set_bot_ranges(bot: &str, ranges: Option<Vec<String>>) -> Result<(), JsValue> {
+    aiwaf_core::bots::set_ranges(bot, ranges.as_deref()).map_err(|error| JsValue::from_str(&error))
+}
+
+/// The date of the bot registry built into this package.
+#[wasm_bindgen]
+pub fn bot_registry_version() -> String {
+    aiwaf_core::bots::registry_version().to_string()
+}
+
 /// Returns the first route-check rule for this operation that matches the value, or undefined.
 #[wasm_bindgen]
 pub fn route_rule(sink: &str, value: &str) -> Option<String> {

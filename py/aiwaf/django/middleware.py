@@ -1400,14 +1400,18 @@ class HeaderValidationMiddleware(NativeDefault, MiddlewareMixin):
         # Get headers from request.META
         headers = request.META
 
-        # A search crawler confirmed by DNS skips the header checks; one that only claims to be
-        # a crawler is refused (without being blocklisted).
-        user_agent = headers.get('HTTP_USER_AGENT', '')
-        if (getattr(settings, 'AIWAF_VERIFY_CRAWLERS', True)
-                and crawler_verification.claimed_crawler_domains(user_agent) is not None):
-            if crawler_verification.is_verified_crawler(user_agent, ip):
+        # A known bot confirmed by its IP ranges or DNS skips the header checks; one that only
+        # claims to be a search crawler is refused (without being blocklisted).
+        if getattr(settings, 'AIWAF_VERIFY_CRAWLERS', True):
+            verdict = crawler_verification.bot_verdict(
+                headers.get('HTTP_USER_AGENT', ''), ip,
+                crawler_verification.allowed_bots(getattr(settings, 'AIWAF_ALLOWED_BOTS', None)),
+                lists=crawler_verification.list_file(getattr(settings, 'AIWAF_BOT_LIST_REFRESH', None),
+                                                     _engine_storage._resolve_csv_data_dir()))
+            if verdict == "verified":
                 return None
-            return self._block_request(request, ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.path)
+            if verdict == "unverified":
+                return self._block_request(request, ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.path)
 
         required_headers = self._get_required_headers(request)
         min_score = self._get_min_quality_score(required_headers)

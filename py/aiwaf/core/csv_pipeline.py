@@ -6,6 +6,7 @@ import json
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -168,9 +169,14 @@ class CSVPipeline:
         elif honeypot_cache is not None and backend != "django_cache":
             raise ValueError("A honeypot cache object requires honeypot_backend=cache")
         rate_counter = self._configure_rate_counter(config, rate_counter)
-        # Confirming search crawlers by DNS is the host's part; the engine gets the verdict.
+        # Confirming known bots is the host's part, since it can need DNS; the engine gets the verdict.
+        from .crawler_verification import allowed_bots, list_file
+        self._allowed_bots = allowed_bots(config.pop("allowed_bots", None))
+        self._bot_list_file = list_file(
+            config.pop("bot_list_refresh", None), config.get("data_dir"), monitor=bool(config.get("monitor")))
         self._verify_crawlers = bool(config.pop("verify_crawlers", True)) \
             and "header_validation" in config.get("enabled", STAGES)
+        self._refused_agents = self._own_refused_agents(config) if self._verify_crawlers else ()
         self.profile = config
         self.needs_country = "geo_block" in config.get("enabled", STAGES)
         try:
@@ -367,9 +373,34 @@ class CSVPipeline:
             rule = finding.rule if finding else None
         return set(disabled), dict(rate), rule
 
+    @staticmethod
+    def _own_refused_agents(config):
+        """The profile's own User-Agent refusals as patterns; an allowed AI bot they name stays refused."""
+        words = [re.escape(str(word).strip()) for word in config.get("blocked_user_agents") or () if str(word).strip()]
+        patterns = list(config.get("extra_suspicious_user_agents") or ())
+        for pattern in patterns:
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except (re.error, TypeError) as error:
+                # The engine's pattern syntax isn't quite Python's, so it may still accept this one.
+                LOGGER.warning("AIWAF can't check AI bots against the User-Agent pattern %r (%s), so every AI "
+                               "bot goes through the ordinary header checks.", pattern, error)
+                return ("",)  # matches every User-Agent
+        return tuple(words + patterns)
+
+    def needs_dns(self, headers, ip, path, endpoint=None):
+        """Whether `begin` may wait for DNS to confirm a crawler, so an event loop should run it in a thread."""
+        if not getattr(self, "_verify_crawlers", False):
+            return False
+        from . import crawler_verification
+
+        return crawler_verification.needs_dns(str(headers.get("HTTP_USER_AGENT") or ""), ip or "", self._allowed_bots) \
+            and "header_validation" not in self._planned(path, endpoint)[0]
+
     def begin(self, *, ip, path, method, headers, query, body, exists, methods,
-              authenticated=False, endpoint=None, country="", exhausted=False, uuid=None):
-        """``uuid`` is a route's UUID parameter, as Django routes carry it; otherwise ``?uuid=`` is used."""
+              authenticated=False, endpoint=None, country="", exhausted=False, uuid=None, crawler=None):
+        """``uuid`` is a route's UUID parameter, as Django routes carry it; otherwise ``?uuid=`` is used.
+        ``crawler`` is the verdict on the User-Agent when the host has decided it."""
         disabled, rate, route_rule = self._route(path, method, endpoint, query or b"", body or b"")
         headers = dict(headers)
         headers["AIWAF_COUNTRY"] = country or ""
@@ -377,10 +408,11 @@ class CSVPipeline:
         if getattr(self, "_verify_crawlers", False) and "header_validation" not in disabled:
             from . import crawler_verification
 
-            user_agent = str(headers.get("HTTP_USER_AGENT") or "")
-            if crawler_verification.claimed_crawler_domains(user_agent) is not None:
-                verified = crawler_verification.is_verified_crawler(user_agent, ip or "")
-                headers["AIWAF_CRAWLER"] = "verified" if verified else "unverified"
+            verdict = crawler or crawler_verification.bot_verdict(
+                str(headers.get("HTTP_USER_AGENT") or ""), ip or "", self._allowed_bots,
+                blocked=self._refused_agents, lists=self._bot_list_file)
+            if verdict is not None:
+                headers["AIWAF_CRAWLER"] = verdict
         now = time.time()
         ip = ip or "unknown"
         extra = {}

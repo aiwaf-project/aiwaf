@@ -169,8 +169,14 @@ public final class AiwafConfig {
     public int maxHeaderCount = 100;
     public int maxUserAgentLength = 500;
     public int maxAcceptLength = 4096;
-    /** Confirm by DNS a User-Agent claiming a search crawler (Googlebot, Bingbot...) before trusting it. */
+    /** Confirm a User-Agent claiming a known bot (Googlebot, Bingbot...) by its IP ranges or DNS before trusting it. */
     public boolean verifyCrawlers = true;
+    /** Bots and bot categories let in once confirmed, besides search engines: AIWAF_ALLOWED_BOTS. */
+    public Set<String> allowedBots = new HashSet<>(BotRegistryCore.DEFAULT_ALLOWED_BOTS);
+    /** Download the allowed AI bots' IP lists from their providers once a day: AIWAF_BOT_LIST_REFRESH. The monitor profile turns it off. */
+    public boolean botListRefresh = true;
+    /** Where the downloaded lists are kept. */
+    public String botListFile = BotListsCore.DEFAULT_FILE;
     public int maxRequestBodyBytes = 1024 * 1024;
     public int requestBodyInspectionBytes = 64 * 1024;
     public boolean requestBodyInspectionEnabled = true;
@@ -201,6 +207,7 @@ public final class AiwafConfig {
         } else if (chosen.equals("monitor")) {
             sqlInjectionMode = "monitor";
             injectionRiskMode = "log";
+            botListRefresh = false;
         }
         return this;
     }

@@ -3,4 +3,5 @@ include LICENSE
 include NOTICE
 recursive-include licenses *.txt
 recursive-include py/aiwaf *.py
+include py/aiwaf/core/bot_registry.json
 recursive-include py/aiwaf/core/geolock *

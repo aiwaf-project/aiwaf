@@ -1151,3 +1151,84 @@ def test_adapter_confirms_search_crawlers_by_dns(tmp_path, monkeypatch):
                                                "HTTP_ACCEPT_ENCODING": "gzip"})[0] == 0
     finally:
         crawler_verification.clear_cache()
+
+
+def test_adapter_lets_in_listed_ai_bots_when_allowed(tmp_path):
+    if not rust.NativeCSVPipeline.supports("crawler_fact"):
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    from aiwaf.core import crawler_verification as cv
+
+    def status(directory, name, bot, **options):
+        ip = next(b for b in cv._registry()["bots"] if b["id"] == bot)["ranges"][0].split("/")[0]
+        adapter = _adapter(tmp_path / directory, enabled=["header_validation"], **options)
+        return adapter.begin(ip=ip, path="/page", method="GET", query=b"", body=b"", exists=True, methods=["GET"],
+                             headers={"HTTP_USER_AGENT": f"Mozilla/5.0 (compatible; {name}/1.0)"})[1]
+
+    assert status("a", "OAI-SearchBot", "oai-searchbot") == 0
+    assert status("b", "GPTBot", "gptbot") == 403
+    assert status("c", "GPTBot", "gptbot", allowed_bots=["gptbot"]) == 0
+
+
+@pytest.mark.parametrize("option", ["blocked_user_agents", "extra_suspicious_user_agents"])
+def test_a_bot_the_profile_refuses_stays_refused_when_confirmed(tmp_path, option):
+    if not rust.NativeCSVPipeline.supports("crawler_fact"):
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    from aiwaf.core import crawler_verification as cv
+
+    def status(name, bot, words):
+        ip = next(b for b in cv._registry()["bots"] if b["id"] == bot)["ranges"][0].split("/")[0]
+        adapter = _adapter(tmp_path / f"{bot}{len(words)}", enabled=["header_validation"], **{option: words})
+        return adapter.begin(ip=ip, path="/page", method="GET", query=b"", body=b"", exists=True, methods=["GET"],
+                             headers={"HTTP_USER_AGENT": f"Mozilla/5.0 (compatible; {name}/1.0)"})[1]
+
+    assert status("OAI-SearchBot", "oai-searchbot", []) == 0
+    assert status("OAI-SearchBot", "oai-searchbot", ["", "OAI-searchbot"][option == "extra_suspicious_user_agents":]) == 403
+    assert status("Googlebot", "googlebot", ["googlebot"]) == 0, "search engines excepted"
+
+
+@pytest.mark.parametrize("pattern", [r"\p{Lu}zzz", r"zzz(?i)bot"])
+def test_a_pattern_only_the_engine_reads_still_starts(tmp_path, caplog, pattern):
+    from aiwaf.core import crawler_verification as cv
+
+    _adapter(tmp_path / "rate", enabled=["rate_limit"], extra_suspicious_user_agents=[pattern])
+    assert "User-Agent pattern" not in caplog.text
+    adapter = _adapter(tmp_path / "headers", enabled=["header_validation"], extra_suspicious_user_agents=[pattern])
+    if not adapter._verify_crawlers:
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    assert "User-Agent pattern" in caplog.text
+    for name, bot, status in (("OAI-SearchBot", "oai-searchbot", 403), ("Googlebot", "googlebot", 0)):
+        ip = next(b for b in cv._registry()["bots"] if b["id"] == bot)["ranges"][0].split("/")[0]
+        assert adapter.begin(ip=ip, path="/page", method="GET", query=b"", body=b"", exists=True, methods=["GET"],
+                             headers={"HTTP_USER_AGENT": f"Mozilla/5.0 (compatible; {name}/1.0)"})[1] == status
+
+
+def test_the_environment_turns_the_refresh_on_in_monitor_mode(tmp_path, monkeypatch):
+    for value, on in (("true", True), ("false", False), ("", False)):
+        monkeypatch.setenv("AIWAF_BOT_LIST_REFRESH", value)
+        adapter = _adapter(tmp_path / f"env{value}", enabled=["header_validation"], monitor=True)
+        assert (adapter._bot_list_file is not None) is on
+
+
+def test_adapter_refreshes_the_bot_lists_only_when_turned_on(tmp_path, monkeypatch):
+    if not rust.NativeCSVPipeline.supports("crawler_fact"):
+        pytest.skip("this aiwaf-rust build has no crawler verdict")
+    from aiwaf.core import crawler_verification as cv
+    from aiwaf.core.native_settings import native_config, native_config_fastapi
+
+    checked = []
+    monkeypatch.setattr(cv, "_check_lists", lambda path, *args: checked.append(path))
+    searchbot = {"HTTP_USER_AGENT": "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)"}
+    _request(_adapter(tmp_path / "a", enabled=["header_validation"]), "/page", headers=searchbot)
+    assert checked == []
+    _request(_adapter(tmp_path / "b", enabled=["header_validation"], bot_list_refresh=True), "/page", headers=searchbot)
+    assert checked == [str(tmp_path / "b" / "data" / "bot_lists.json")]
+    monkeypatch.delenv("AIWAF_BOT_LIST_REFRESH")
+    for name, options in (("c", {}), ("d", {"monitor": True})):
+        _request(_adapter(tmp_path / name, enabled=["header_validation"], **options), "/page", headers=searchbot)
+        assert len(checked) == 2, "on by default, except in monitor mode"
+    assert "bot_list_refresh" not in native_config({}, "flask").config
+    assert native_config({"AIWAF_BOT_LIST_REFRESH": False}, "flask").config["bot_list_refresh"] is False
+    converted = native_config({"AIWAF_BOT_LIST_REFRESH": True}, "flask")
+    assert converted.config["bot_list_refresh"] is True
+    converted = native_config_fastapi({"header_validation": {"enabled": True, "bot_list_refresh": True}}, environ={})
+    assert converted.config["bot_list_refresh"] is True

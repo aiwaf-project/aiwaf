@@ -1,5 +1,8 @@
 'use strict';
 
+// Tests don't contact the AI providers. Tests of the daily list refresh replace the download.
+process.env.AIWAF_BOT_LIST_REFRESH ??= 'false';
+
 const vm = require('node:vm');
 
 // fastify -> light-my-request depends on cookie@2, which is ESM-only ("type": "module").

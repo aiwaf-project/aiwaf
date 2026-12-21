@@ -7,6 +7,8 @@ import os
 
 # The regular middleware's tests run the regular chain. Tests of the native default unset this.
 os.environ.setdefault("AIWAF_NATIVE_PIPELINE", "false")
+# Tests don't contact the AI providers. Tests of the daily list refresh replace the download.
+os.environ.setdefault("AIWAF_BOT_LIST_REFRESH", "false")
 import sys
 import tempfile
 from pathlib import Path

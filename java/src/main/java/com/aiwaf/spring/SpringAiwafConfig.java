@@ -39,6 +39,10 @@ public final class SpringAiwafConfig {
         config.maxUserAgentLength = integer(environment, "aiwaf.header-validation.max-user-agent-length", config.maxUserAgentLength);
         config.maxAcceptLength = integer(environment, "aiwaf.header-validation.max-accept-length", config.maxAcceptLength);
         config.verifyCrawlers = bool(environment, "aiwaf.header-validation.verify-crawlers", config.verifyCrawlers);
+        String allowedBots = environment.getProperty("aiwaf.header-validation.allowed-bots");
+        if (allowedBots != null) config.allowedBots = new HashSet<>(csv(allowedBots));
+        config.botListRefresh = bool(environment, "aiwaf.header-validation.bot-list-refresh", config.botListRefresh);
+        config.botListFile = text(environment, "aiwaf.header-validation.bot-list-file", config.botListFile);
         config.rateLimitEnabled = bool(environment, "aiwaf.rate-limit.enabled", config.rateLimitEnabled);
         config.rateLimitMax = integer(environment, "aiwaf.rate-limit.max", config.rateLimitMax);
         config.rateLimitWindowSeconds = integer(environment, "aiwaf.rate-limit.window-seconds", config.rateLimitWindowSeconds);

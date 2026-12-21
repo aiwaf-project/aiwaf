@@ -2488,6 +2488,7 @@ mod model_contract_tests {
         assert_eq!(predictions[1], -1);
     }
 }
+pub mod bots;
 pub mod client_ip;
 #[cfg(test)]
 mod fuzz_smoke;

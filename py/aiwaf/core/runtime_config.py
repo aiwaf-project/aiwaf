@@ -64,7 +64,9 @@ class AIWAFConfig:
                 'custom_suspicious_patterns': [],
                 'custom_legitimate_patterns': [],
                 'trust_legitimate_bots': False,
-                'verify_crawlers': True
+                'verify_crawlers': True,
+                'allowed_bots': ['ai_search', 'ai_assistant'],
+                'bot_list_refresh': None  # on, except in the monitor profile
             },
             
             # Rate limiting
@@ -194,6 +196,8 @@ class AIWAFConfig:
             'AIWAF_HEADER_VALIDATION_ENABLED': ('header_validation', 'enabled', bool),
             'AIWAF_HEADER_BLOCK_SUSPICIOUS': ('header_validation', 'block_suspicious', bool),
             'AIWAF_VERIFY_CRAWLERS': ('header_validation', 'verify_crawlers', bool),
+            'AIWAF_ALLOWED_BOTS': ('header_validation', 'allowed_bots', list),
+            'AIWAF_BOT_LIST_REFRESH': ('header_validation', 'bot_list_refresh', bool),
             'AIWAF_HEADER_QUALITY_THRESHOLD': ('header_validation', 'quality_threshold', int),
             'AIWAF_HEADER_EXEMPT_PATHS': ('header_validation', 'exempt_paths', list),
             

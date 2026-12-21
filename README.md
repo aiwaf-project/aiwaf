@@ -39,14 +39,14 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.3.9, Node.js 1.4.0 and Java 1.4.3 are the next releases; Rust/Python 0.2.21 and WASM 0.2.16 are unchanged. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.4.1, Node.js 1.4.2, Java 1.4.3, Rust/Python 0.2.23 and WASM 0.2.18 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
-| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.3.9` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.0` | Express and Node framework middleware |
-| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.21` | Native Python acceleration and JSON model inference |
-| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.16` | Rust detection and model primitives for JavaScript |
+| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.1` | Django, Flask, and FastAPI protection |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.2` | Express and Node framework middleware |
+| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.23` | Native Python acceleration and JSON model inference |
+| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.18` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
@@ -76,9 +76,9 @@ FastAPI's `AIWAFConfig` (or `AIWAF(app, profile=...)`), the Node.js options, the
 
 | Profile | What it does |
 | --- | --- |
-| `balanced` (default) | Every default as it is. |
+| `balanced` (default) | Every default as it is, including the daily refresh of the [AI bots' IP lists](#refreshing-the-ai-bots-lists). |
 | `strict` | Halves the rate and flood limits (Django, Flask, FastAPI and Java: 10 and 20 a window; Node.js: 50 and 100), turns on UUID scoring, header validation and the method policy where the runtime has them as settings, and keeps the SQL and route checks blocking. |
-| `monitor` | A dry run. Every check runs, and what it would block is logged instead, as `AIWAF monitor: would block GET /.env from 203.0.113.9 with 403 (...)`. Nothing is blocked and no IP is added to the blocklist. |
+| `monitor` | A dry run. Every check runs, and what it would block is logged instead, as `AIWAF monitor: would block GET /.env from 203.0.113.9 with 403 (...)`. Nothing is blocked, no IP is added to the blocklist and the AI bots' lists aren't refreshed. |
 
 Use `monitor` to try AIWAF on real traffic before turning it on. Its log lines go to the
 `aiwaf.monitor` logger in Python, `console.warn` in Node.js and `com.aiwaf.monitor` in Java.
@@ -1193,7 +1193,7 @@ Python adapters use flat `AIWAF_*` settings or their equivalent constructor opti
 | --- | --- |
 | Training | `AIWAF_ACCESS_LOG`, `AIWAF_MIN_TRAIN_LOGS`, `AIWAF_MIN_AI_LOGS`, `AIWAF_FORCE_AI_TRAINING` |
 | Rate limiting | `AIWAF_RATE_WINDOW`, `AIWAF_RATE_MAX`, `AIWAF_RATE_FLOOD` |
-| Headers | `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS` |
+| Headers | `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS`, `AIWAF_ALLOWED_BOTS`, `AIWAF_BOT_LIST_REFRESH` |
 | Honeypot | `AIWAF_MIN_FORM_TIME`, `AIWAF_MAX_PAGE_TIME` |
 | UUID checks | `AIWAF_UUID_SCORE_ENABLED`, `AIWAF_UUID_SCORE_BLOCK_THRESHOLD` |
 | GeoIP | `AIWAF_GEO_BLOCK_ENABLED`, `AIWAF_GEO_BLOCK_COUNTRIES`, `AIWAF_GEO_ALLOW_COUNTRIES` |
@@ -1553,13 +1553,74 @@ with `res.json()` is classified as an API route as it is from the live app:
 npx aiwaf manifest --framework express --routes routes.json --output .aiwaf/paths.json
 ```
 
-Search engine crawlers are checked by DNS in every runtime: a request whose User-Agent names
-Googlebot, Bingbot, Applebot, YandexBot or Baiduspider passes the header checks only when the
-address's reverse DNS name belongs to that search engine and resolves back to the address.
-One that only claims to be a crawler is refused. Answers are cached for a day. Link previews and
-uptime monitors publish no such check and are still trusted on their User-Agent. A request refused
-for its User-Agent alone is not added to the blocklist. Set `AIWAF_VERIFY_CRAWLERS` to false
-(Java: `verifyCrawlers`, `aiwaf.header-validation.verify-crawlers`) to trust claimed crawlers again.
+### Search crawlers and AI bots
+
+A User-Agent can claim anything, so every runtime checks a request naming a known bot against the
+bot's own addresses. The IP ranges the provider publishes are checked first and need no DNS. For
+an address outside them, a bot that publishes DNS names is confirmed by reverse DNS: the name must
+belong to the provider and resolve back to the address. A confirmed bot skips the header checks;
+payload checks, rate limits and every other check still apply to it.
+
+| Category | Bots | Default |
+| --- | --- | --- |
+| `search_engine` | `googlebot`, `adsbot-google`, `feedfetcher-google`, `bingbot`, `applebot`, `yandexbot`, `baiduspider` | Let in once confirmed; a false one is refused |
+| `ai_search` | `oai-searchbot`, `perplexitybot`, `claude-searchbot` | Let in once confirmed |
+| `ai_assistant` | `chatgpt-user`, `perplexity-user`, `claude-user` | Let in once confirmed |
+| `ai_training` | `gptbot`, `claudebot` | Refused |
+| `seo` | `ahrefsbot` | Refused |
+
+`AIWAF_ALLOWED_BOTS` (default `ai_search,ai_assistant`) lists the bots and categories let in besides
+search engines, so `ai_search,ai_assistant,gptbot` adds GPTBot and an empty list lets in search engines only. In Java it
+is `allowedBots` or `aiwaf.header-validation.allowed-bots`; in FastAPI,
+`header_validation.allowed_bots`. A User-Agent your own settings refuse (`AIWAF_BLOCKED_USER_AGENTS`
+or `AIWAF_SUSPICIOUS_USER_AGENTS` in Node.js, `custom_suspicious_patterns` in FastAPI,
+`blocked_user_agents` or `extra_suspicious_user_agents` in a Python native profile) stays refused
+even when the bot is allowed, except for search engines.
+
+AI assistants open a page because someone asked about it. A bot you don't allow, or an AI bot at an
+address its provider doesn't list, goes through the ordinary header checks, which refuse a User-Agent
+containing a word like "bot". Perplexity-User and Claude-User name none, so they pass like a browser
+even then. The settings above can refuse them by name; Java and the regular Django and Flask
+middleware have no such setting.
+
+The AI bots publish ranges but no DNS names, so one of them at an address its provider added after
+your AIWAF release isn't confirmed until you update, or until its list is refreshed (below). Yandex and Baidu publish no ranges and always need
+DNS. DNS answers are cached for a day, and a failed lookup is tried again after five minutes.
+Google Cloud's customer servers (`googleusercontent.com`) don't count as Google's crawlers. Link
+previews and uptime monitors publish no such check and are still trusted on their User-Agent. A
+request refused for its User-Agent alone is not added to the blocklist. Set `AIWAF_VERIFY_CRAWLERS`
+to false (Java: `verifyCrawlers`, `aiwaf.header-validation.verify-crawlers`) to turn all of this off
+and trust claimed search crawlers again.
+
+#### Refreshing the AI bots' lists
+
+`AIWAF_BOT_LIST_REFRESH` keeps the lists of the AI bots you allow current without an AIWAF update. It
+is on in the `balanced` and `strict` profiles and off in `monitor`; set it to `false` to turn it off
+anywhere, for example on a server without outbound HTTPS. When one of them visits and its list is a day old, AIWAF downloads the list again in
+the background; no request waits for it. The lists come straight from the providers:
+
+| Bots | Downloaded from |
+| --- | --- |
+| `oai-searchbot`, `gptbot`, `chatgpt-user` | `openai.com` (one list each) |
+| `perplexitybot`, `perplexity-user` | `www.perplexity.ai` (one list each) |
+| `claude-searchbot`, `claude-user`, `claudebot` | `claude.com` (one list for all three) |
+
+The providers see your server's address and the User-Agent `aiwaf-bot-lists`; nothing about your site
+or its visitors is sent. A list is used only if it came over HTTPS and every range in it is public and
+of a believable size. When a download fails, it is tried again after an hour and the last good list
+is used for up to seven days, then the one AIWAF came with. Search engines aren't downloaded: DNS
+already covers their new addresses.
+
+The lists are saved in `bot_lists.json`, which the site's processes share, in the AIWAF data folder
+(`AIWAF_DATA_DIR`) for Python. Node.js and Java use `aiwaf_data/bot_lists.json` unless
+`AIWAF_BOT_LIST_FILE` names another file. In FastAPI the setting is
+`header_validation.bot_list_refresh`; in Java, `botListRefresh` or
+`aiwaf.header-validation.bot-list-refresh` (and `bot-list-file`). PHP has no background work, so
+aiwaf-php does this with a cron command, and its WordPress plugin asks the site's owner first.
+
+Python and Node.js match the ranges in Rust when the installed aiwaf-rust or aiwaf-wasm has ranges
+as new as theirs, and in their own language otherwise. For maintainers:
+`python scripts/sync_bot_registry.py --fetch` downloads the current ranges and updates every copy.
 
 ### JavaScript configuration
 
@@ -1567,7 +1628,7 @@ for its User-Agent alone is not added to the blocklist. Set `AIWAF_VERIFY_CRAWLE
 | --- | --- |
 | Middleware | `AIWAF_MIDDLEWARES`, `AIWAF_DISABLE_MIDDLEWARES`, `AIWAF_PATH_RULES` |
 | Rate limiting | `WINDOW_SEC`, `MAX_REQ`, `FLOOD_REQ`, `cache` |
-| Headers | `AIWAF_HEADER_VALIDATION`, `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS` |
+| Headers | `AIWAF_HEADER_VALIDATION`, `AIWAF_REQUIRED_HEADERS`, `AIWAF_HEADER_QUALITY_MIN_SCORE`, `AIWAF_VERIFY_CRAWLERS`, `AIWAF_ALLOWED_BOTS`, `AIWAF_BOT_LIST_REFRESH` |
 | Methods | `AIWAF_METHOD_POLICY_ENABLED`, `AIWAF_ALLOWED_METHODS` |
 | Keywords | `staticKeywords`, `AIWAF_ENABLE_KEYWORD_LEARNING`, `AIWAF_DYNAMIC_TOP_N` |
 | Honeypot | `HONEYPOT_FIELD`, timing settings |
@@ -2083,7 +2144,7 @@ supplies the schema the analyzer could not infer.
 | Area | Main `AiwafConfig` fields |
 | --- | --- |
 | Rate limiting | `rateLimitEnabled`, `rateLimitScope`, `rateLimitWindowSeconds`, `rateLimitMax`, `rateLimitFloodThreshold` |
-| Headers | `headerValidationEnabled`, `requiredHeadersByMethod`, `minHeaderQualityScore`, `verifyCrawlers`, size/count limits |
+| Headers | `headerValidationEnabled`, `requiredHeadersByMethod`, `minHeaderQualityScore`, `verifyCrawlers`, `allowedBots`, size/count limits |
 | Request | body, parameter, method, and content-type limits |
 | Proxies | `trustedProxyCidrs`, `maxForwardedForEntries` |
 | Exemptions | `exemptIps`, `exemptPaths`, `autoExemptPathPrefixes` |
@@ -2285,10 +2346,10 @@ Release versions and tags must match the relevant manifest.
 
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
-| Python `aiwaf` | `pyproject.toml` | `python-v1.3.9` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.4.0` | `npm-publish.yml` |
-| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.21` | `rust-publish.yml` |
-| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.16` | `wasm-publish.yml` |
+| Python `aiwaf` | `pyproject.toml` | `python-v1.4.1` | `python-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.4.2` | `npm-publish.yml` |
+| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.23` | `rust-publish.yml` |
+| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.18` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
@@ -2297,13 +2358,22 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is Python `aiwaf 1.3.9`, npm `aiwaf 1.4.0` and Java `aiwaf-java 1.4.3`:
+The next release is Python `aiwaf 1.4.1`, npm `aiwaf 1.4.2`, Java `aiwaf-java 1.4.3`,
+`aiwaf-rust 0.2.23` and `aiwaf-wasm 0.2.18`: search crawlers and AI bots are confirmed by the IP
+ranges their providers publish (see [Search crawlers and AI bots](#search-crawlers-and-ai-bots)).
+Java 1.4.3 also carries the Java changes of the releases before it. Publish `aiwaf-rust` and
+`aiwaf-wasm` first.
+
+Before it came Python `aiwaf 1.4.0`, npm `aiwaf 1.4.1`, `aiwaf-rust 0.2.22` and `aiwaf-wasm 0.2.17`:
+search crawlers are confirmed by DNS, and a User-Agent alone never blocklists an address.
+
+Before that came Python `aiwaf 1.3.9` and npm `aiwaf 1.4.0`:
 `aiwaf init` marks the HTTP methods it only guesses for a route (`methods_inferred: true`), in
 Django, Flask, FastAPI, Next.js and Java source analysis, so Bouvane proposes no edge method
 allowlist from a guess; and Python `init` reads project decorators, so more routes get a
-complete inputs list. Java 1.4.3 also carries the Java changes of the release before it.
+complete inputs list.
 
-Before it came Python `aiwaf 1.3.8`, npm `aiwaf 1.3.10` and `aiwaf-rust 0.2.21`: the runtime middleware reports rule counts, coverage gaps and AIWAF's own
+Before that came Python `aiwaf 1.3.8`, npm `aiwaf 1.3.10` and `aiwaf-rust 0.2.21`: the runtime middleware reports rule counts, coverage gaps and AIWAF's own
 crashes to the optional `aiwaf-telemetry` package when it is installed and turned on (see
 Telemetry), and Django's `ExemptPath.path` is at most 255 characters, so Django's system check no
 longer warns about it on MySQL (`mysql.W003`). aiwaf-rust 0.2.21 reports a request from an
@@ -2330,7 +2400,7 @@ with the WebSocket handshake checks, message rate and Spring's 403 interceptor, 
 
 ## Telemetry
 
-The optional `aiwaf-telemetry` package (`pip install "aiwaf[telemetry]"` or `pip install aiwaf-telemetry`, `npm install aiwaf-telemetry`, or `io.github.aiwaf-project:aiwaf-telemetry` on Maven Central) sends anonymous reports to bouvane.com. Python 1.3.7, npm 1.3.8 and Java 1.4.1 use it when it is installed; without it, AIWAF sends nothing.
+The optional `aiwaf-telemetry` package (`pip install "aiwaf[telemetry]"` or `pip install aiwaf-telemetry`, `npm install aiwaf-telemetry`, or `io.github.aiwaf-project:aiwaf-telemetry` on Maven Central) sends anonymous reports to bouvane.com. Python 1.3.7, npm 1.3.8 and Java 1.4.1 use it when it is installed; without it, AIWAF sends no reports. Separately, AIWAF downloads the [AI bots' IP lists](#refreshing-the-ai-bots-lists) unless you turn that off.
 
 With it installed, the first `aiwaf init` in a terminal asks once whether to send reports. It never asks in CI, and `AIWAF_TELEMETRY=on|off` or `DO_NOT_TRACK=1` decide without asking. After a yes, every `init` run reports:
 

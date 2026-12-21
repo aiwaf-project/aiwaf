@@ -56,6 +56,7 @@ public final class AiwafEngine {
             RuntimeStorage.Context runtimeStorage
     ) {
         this.config = config;
+        BotRegistryCore.reportUnknown(config.allowedBots);
         RuntimeTelemetry.configure(config.monitoring() ? "monitor" : "block", config.storageBackend);
         PathManifestCore.applyManifest(config);
         this.uuidLookup = uuidLookup;
@@ -294,12 +295,17 @@ public final class AiwafEngine {
             int maxHeaderCount = resolveOverride(rule, "header_validation", "max_header_count", config.maxHeaderCount);
             int maxUserAgentLength = resolveOverride(rule, "header_validation", "max_user_agent_length", config.maxUserAgentLength);
             int maxAcceptLength = resolveOverride(rule, "header_validation", "max_accept_length", config.maxAcceptLength);
-            // A search crawler confirmed by DNS skips the header checks; one that only claims to be
-            // a crawler is refused.
+            // A known bot confirmed by its IP ranges or DNS skips the header checks; one that only
+            // claims to be a search crawler is refused.
             String userAgent = req.headers() == null ? null : HeaderValidationCore.getHeader(req.headers(), "user-agent");
-            boolean claimsCrawler = config.verifyCrawlers && CrawlerVerificationCore.claimedCrawlerDomains(userAgent) != null;
-            String headerIssue = claimsCrawler
-                    ? CrawlerVerificationCore.crawlerIssue(userAgent, req.ip())
+            if (config.verifyCrawlers && config.botListRefresh) {
+                BotListsCore.check(config.botListFile, userAgent, config.allowedBots);
+            }
+            CrawlerVerificationCore.Verdict bot = config.verifyCrawlers
+                    ? CrawlerVerificationCore.botVerdict(userAgent, req.ip(), config.allowedBots)
+                    : CrawlerVerificationCore.Verdict.NONE;
+            String headerIssue = bot == CrawlerVerificationCore.Verdict.VERIFIED ? null
+                    : bot == CrawlerVerificationCore.Verdict.UNVERIFIED ? CrawlerVerificationCore.UNVERIFIED_CRAWLER_REASON
                     : HeaderValidationCore.validate(
                     req.headers(),
                     req.method(),

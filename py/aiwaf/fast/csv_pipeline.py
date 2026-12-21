@@ -1,6 +1,7 @@
 """Pure ASGI adapter: inspect a bounded body prefix and replay exact messages."""
 from functools import partial
 from starlette.concurrency import run_in_threadpool
+from .dns_threads import look_up
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Match
@@ -140,12 +141,20 @@ class NativeAIWAFMiddleware:
         endpoint, exists, methods = route_facts(router, scope)
         ip = resolve_ip_from_fastapi_request(request)
         query, body, exhausted = await self.pipeline.capture_asgi(request)
+        headers = environ_headers(request.headers, "HTTP/" + scope.get("http_version", "1.1"))
         begin = partial(self.pipeline.begin, ip=ip, path=scope.get("path", "/"), method=request.method,
-            headers=environ_headers(request.headers, "HTTP/" + scope.get("http_version", "1.1")),
+            headers=headers,
             query=query, body=body, exists=exists, methods=methods, endpoint=endpoint,
             country=(fact_value(self.country_lookup, ip) if self.country_lookup else get_country_for_ip(ip)) if self.pipeline.needs_country else "",
             authenticated=fact_value(self.authenticated, request) if self.authenticated else False, exhausted=exhausted)
+        busy = self.pipeline.needs_dns(headers, ip, scope.get("path", "/"), endpoint) \
+            and not await look_up(headers["HTTP_USER_AGENT"], ip or "", self.pipeline._allowed_bots)
+        if busy:
+            # The engine still lets exempt requests through; only its refusal becomes a 503.
+            begin = partial(begin, crawler="unverified")
         ctx, status, payload = await run_in_threadpool(begin) if self.cache_io else begin()
+        if busy and status == 403 and getattr(ctx, "blocked_stage", None) == "header_validation":
+            status, payload = 503, '{"error":"temporarily_unavailable"}'
         if status:
             self.pipeline.finish(ctx, status, len(payload.encode()))
             return await Response(payload, status_code=status, media_type="application/json")(scope, request.receive, send)

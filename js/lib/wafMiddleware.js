@@ -323,6 +323,9 @@ module.exports = function aiwaf(rawOpts = {}) {
   anomalyDetector.init(opts);
   initFeatureUtils(opts);
   headerValidation.init(opts);
+  const allowedBots = crawlerVerification.allowedBots(opts.AIWAF_ALLOWED_BOTS);
+  const userAgentBlocked = crawlerVerification.ownUserAgentBlocks(opts);
+  const botListFile = opts.AIWAF_BOT_LIST_REFRESH ? opts.AIWAF_BOT_LIST_FILE : null;
   geoBlocker.init(opts);
   middlewareLogger.init(opts);
   exemptions.init(opts);
@@ -464,18 +467,14 @@ module.exports = function aiwaf(rawOpts = {}) {
     const payloadFinding = await inspectPayload(req);
     if (payloadFinding) return deny(payloadFinding.status, payloadFinding.rule, payloadFinding.rule);
 
-    // A search crawler confirmed by DNS skips the header checks; one that only claims to be a
-    // crawler is refused. A refusal for the User-Agent alone doesn't blocklist the address.
+    // A known bot confirmed by its IP ranges or DNS skips the header checks; one that only claims to
+    // be a search crawler is refused. A refusal for the User-Agent alone doesn't blocklist the address.
     let confirmedCrawler = false;
     if (shouldApply('header_validation') && opts.AIWAF_HEADER_VALIDATION && opts.AIWAF_VERIFY_CRAWLERS !== false
       && !headerValidation.isStaticRequest(req.path || req.url || '')) {
-      const userAgent = req.headers?.['user-agent'];
-      if (crawlerVerification.claimedCrawlerDomains(userAgent)) {
-        if (!await crawlerVerification.isVerifiedCrawler(userAgent, ip)) {
-          return deny(403, 'blocked', crawlerVerification.UNVERIFIED_CRAWLER_REASON);
-        }
-        confirmedCrawler = true;
-      }
+      const verdict = await crawlerVerification.botVerdict(req.headers?.['user-agent'], ip, allowedBots, userAgentBlocked, botListFile);
+      if (verdict === 'unverified') return deny(403, 'blocked', crawlerVerification.UNVERIFIED_CRAWLER_REASON);
+      confirmedCrawler = verdict === 'verified';
     }
 
     if (shouldApply('header_validation') && !confirmedCrawler) {

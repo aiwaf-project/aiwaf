@@ -164,6 +164,9 @@ public final class AiwafConfigFileCore {
                 "max_user_agent_length", config.maxUserAgentLength,
                 "max_accept_length", config.maxAcceptLength,
                 "verify_crawlers", config.verifyCrawlers,
+                "allowed_bots", config.allowedBots,
+                "bot_list_refresh", config.botListRefresh,
+                "bot_list_file", config.botListFile,
                 "exempt_paths", config.exemptPaths
         ));
         root.put("rate_limiting", map(

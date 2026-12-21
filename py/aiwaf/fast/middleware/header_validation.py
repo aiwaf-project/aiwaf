@@ -8,6 +8,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from ..dns_threads import look_up
 from ..utils import get_blocklist_extended_info, get_ip, is_exempt, is_static_file
 from ..blocklist import BlocklistManager
 from ..decorators import should_apply_middleware
@@ -60,6 +61,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         trust_legitimate_bots: bool = False,
         path_rules: Optional[List[Dict[str, Any]]] = None,
         verify_crawlers: bool = True,
+        allowed_bots: Optional[List[str]] = None,
+        bot_list_file: Optional[str] = None,
     ):
         """
         Initialize the header validation middleware.
@@ -73,6 +76,10 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
             custom_suspicious_patterns: Additional suspicious UA patterns
             custom_legitimate_patterns: Additional legitimate bot patterns
             trust_legitimate_bots: Allow listed bot user agents to bypass suspicion checks
+            verify_crawlers: Confirm known bots by their IP ranges or DNS before trusting them
+            allowed_bots: Bots and bot categories let in once confirmed, besides search engines
+                (default: ["ai_search", "ai_assistant"])
+            bot_list_file: Where to keep the AI bots' IP lists, downloaded daily; None downloads nothing
         """
         super().__init__(app)
         self.enabled = enabled
@@ -80,15 +87,18 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
         self.quality_threshold = quality_threshold
         self.exempt_paths = exempt_paths or set()
         self.trust_legitimate_bots = trust_legitimate_bots
-        # Search crawlers are confirmed by DNS unless their User-Agent is trusted outright.
+        # Known bots are confirmed unless their User-Agent is trusted outright.
         self.verify_crawlers = verify_crawlers and not trust_legitimate_bots
+        self.allowed_bots = crawler_verification.allowed_bots(allowed_bots)
+        self.bot_list_file = bot_list_file
         self.path_rules = path_rules or []
         
+        self.custom_suspicious_patterns = list(custom_suspicious_patterns or [])
         # Extend patterns with custom ones
         if custom_suspicious_patterns:
             self.suspicious_patterns = self.SUSPICIOUS_USER_AGENTS + custom_suspicious_patterns
         else:
-            self.suspicious_patterns = self.SUSPICIOUS_USER_AGENTS
+            self.suspicious_patterns = list(self.SUSPICIOUS_USER_AGENTS)
             
         if custom_legitimate_patterns:
             self.legitimate_patterns = self.LEGITIMATE_BOTS + custom_legitimate_patterns
@@ -137,13 +147,21 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
                 continue
         headers.update({k.lower(): v for k, v in request.headers.items()})
 
-        # A search crawler confirmed by DNS skips the header checks; one that only claims to be
-        # a crawler is refused (without being blocklisted).
-        user_agent = headers.get("user-agent", "")
-        if self.verify_crawlers and crawler_verification.claimed_crawler_domains(user_agent) is not None:
-            if crawler_verification.is_verified_crawler(user_agent, ip):
+        # A known bot confirmed by its IP ranges or DNS skips the header checks; one that only
+        # claims to be a search crawler is refused (without being blocklisted).
+        if self.verify_crawlers:
+            user_agent = headers.get("user-agent", "")
+            # A DNS lookup can take seconds, which would hold up every request on the event loop.
+            if not await look_up(user_agent, ip, self.allowed_bots):
+                if not self.block_suspicious:
+                    return await call_next(request)
+                return JSONResponse(content={"error": "temporarily_unavailable"}, status_code=503)
+            verdict = crawler_verification.bot_verdict(user_agent, ip, self.allowed_bots,
+                                                       blocked=self.custom_suspicious_patterns, lists=self.bot_list_file)
+            if verdict == "verified":
                 return await call_next(request)
-            return self._block_request(ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.url.path, request=request)
+            if verdict == "unverified":
+                return self._block_request(ip, crawler_verification.UNVERIFIED_CRAWLER_REASON, request.url.path, request=request)
         
         try:
             quality_score = self._calculate_header_quality(headers)
@@ -378,6 +396,9 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
     
     def add_suspicious_pattern(self, pattern: str):
         """Add a custom suspicious user agent pattern"""
+        # Also refuses an allowed AI bot, as the constructor's patterns do.
+        if pattern not in self.custom_suspicious_patterns:
+            self.custom_suspicious_patterns.append(pattern)
         if pattern not in self.suspicious_patterns:
             self.suspicious_patterns.append(pattern)
             logger.info(f"Added suspicious pattern: {pattern}")
@@ -390,6 +411,8 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
     
     def remove_suspicious_pattern(self, pattern: str):
         """Remove a suspicious user agent pattern"""
+        if pattern in self.custom_suspicious_patterns:
+            self.custom_suspicious_patterns.remove(pattern)
         if pattern in self.suspicious_patterns:
             self.suspicious_patterns.remove(pattern)
             logger.info(f"Removed suspicious pattern: {pattern}")

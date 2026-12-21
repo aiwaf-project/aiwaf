@@ -1,0 +1,4353 @@
+{
+ "version": "2026-12-21",
+ "cases": [
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.22.85.31",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.22.84.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.22.85.32",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.155.98.32",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.155.98.47",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.155.98.31",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "34.155.98.48",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.178.6.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.178.7.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.178.5.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.178.8.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:2::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:2:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:1:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:3::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:60::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:7f:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:5f:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:80::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:b6::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:b6:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:b5:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:4860:4801:b7::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "GOOGLE-INSPECTIONTOOL/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "GOOGLEOTHER/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "STOREBOT-GOOGLE/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "googlebot"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "66.249.87.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "66.249.87.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "66.249.86.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "66.249.88.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "74.125.150.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "74.125.150.191",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "74.125.150.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "74.125.150.192",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "209.85.238.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "209.85.238.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "209.85.237.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "209.85.239.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2008::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2008:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2007:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2009::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2056::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2056:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2055:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:2057::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:20b6::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:20b6:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:20b5:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:4860:4801:20b7::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "MEDIAPARTNERS-GOOGLE/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Adsbot-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "adsbot-google"
+   ],
+   "bot": "adsbot-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "64.233.172.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "64.233.173.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "64.233.171.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "64.233.174.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "142.250.33.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "142.250.33.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "142.250.32.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "142.250.33.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.178.15.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.178.15.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.178.14.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.178.16.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4004::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4004:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4003:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4005::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:40a4::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:40a4:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:40a3:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:40a5::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4168::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:416b:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:4167:ffff:ffff:ffff:ffff",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:4860:4801:416c::",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Feedfetcher-Google/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "feedfetcher-google"
+   ],
+   "bot": "feedfetcher-google",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "13.66.139.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "13.66.139.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "13.66.138.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "13.66.140.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "40.77.178.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "40.77.179.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "40.77.177.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "40.77.180.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "207.46.13.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "207.46.13.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "207.46.12.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "207.46.14.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "ADIDXBOT/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "BINGPREVIEW/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "MSNBOT/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Bingbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "bingbot"
+   ],
+   "bot": "bingbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.20.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.23.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.19.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.24.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.236.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.237.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.235.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.166.238.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.241.208.160",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.241.208.191",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.241.208.159",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "17.241.208.192",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Applebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "applebot"
+   ],
+   "bot": "applebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "YANDEXIMAGES/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "YANDEXMOBILEBOT/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Yandexbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "yandexbot"
+   ],
+   "bot": "yandexbot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Baiduspider/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "baiduspider"
+   ],
+   "bot": "baiduspider",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "4.227.36.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "4.227.36.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "4.227.35.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "4.227.36.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "74.7.241.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "74.7.241.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "74.7.241.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "74.7.242.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "172.203.190.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "172.203.190.143",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "172.203.190.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "172.203.190.144",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Oai-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "oai-searchbot"
+   ],
+   "bot": "oai-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "3.41.218.160",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "3.41.218.167",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "3.41.218.159",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "3.41.218.168",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "18.97.1.228",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "18.97.1.228",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "18.97.1.227",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "18.97.1.229",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "107.20.236.150",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "107.20.236.150",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "107.20.236.149",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "107.20.236.151",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexitybot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "perplexitybot"
+   ],
+   "bot": "perplexitybot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.152.124.139",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.152.124.141",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.162.191.80",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "34.162.191.82",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "216.73.216.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "216.73.219.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "216.73.215.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "216.73.220.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-Searchbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "claude-searchbot"
+   ],
+   "bot": "claude-searchbot",
+   "category": "ai_search",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "4.151.71.176",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "4.151.71.191",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "4.151.71.175",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "4.151.71.192",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "40.124.249.160",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "40.124.249.191",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "40.124.249.159",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "40.124.249.192",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "191.237.249.64",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "191.237.249.79",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "191.237.249.63",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "191.237.249.80",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Chatgpt-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "chatgpt-user"
+   ],
+   "bot": "chatgpt-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "18.97.43.80",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "18.97.43.87",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "18.97.43.79",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "18.97.43.88",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "34.193.163.52",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "34.193.163.52",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "34.193.163.51",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "34.193.163.53",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "44.208.221.197",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "44.208.221.197",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "44.208.221.196",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "44.208.221.198",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Perplexity-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "perplexity-user"
+   ],
+   "bot": "perplexity-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.152.124.139",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.152.124.141",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.162.191.80",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "34.162.191.82",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "216.73.216.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "216.73.219.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "216.73.215.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "216.73.220.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claude-User/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "claude-user"
+   ],
+   "bot": "claude-user",
+   "category": "ai_assistant",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "4.227.36.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "4.227.36.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "4.227.35.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "4.227.36.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "74.7.230.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "74.7.230.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "74.7.229.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "74.7.230.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "172.182.207.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "172.182.207.127",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "172.182.206.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "172.182.207.128",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Gptbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "gptbot"
+   ],
+   "bot": "gptbot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.152.124.140",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.152.124.139",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.152.124.141",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.162.191.81",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.162.191.80",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "34.162.191.82",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "216.73.216.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "216.73.219.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "216.73.215.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "216.73.220.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Claudebot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "claudebot"
+   ],
+   "bot": "claudebot",
+   "category": "ai_training",
+   "status": "unknown"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "5.39.1.224",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "5.39.1.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "5.39.1.223",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "5.39.2.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "51.161.65.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "51.161.65.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "51.161.64.255",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "51.161.66.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "202.94.84.112",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "202.94.84.113",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "202.94.84.111",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "202.94.84.114",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "AHREFSSITEAUDIT/2.1",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "2001:db8::1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "10.0.0.1",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "not-an-ip",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ai_search"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Ahrefsbot/1.0)",
+   "ip": "192.0.2.1",
+   "allowed": [
+    "ahrefsbot"
+   ],
+   "bot": "ahrefsbot",
+   "category": "seo",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+   "ip": "::ffff:34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "verified"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+   "ip": "034.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": "googlebot",
+   "category": "search_engine",
+   "status": "dns"
+  },
+  {
+   "user_agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0",
+   "ip": "34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "facebookexternalhit/1.1",
+   "ip": "34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "curl/8.5.0",
+   "ip": "34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  },
+  {
+   "user_agent": "",
+   "ip": "34.22.85.0",
+   "allowed": [
+    "ai_search",
+    "ai_assistant",
+    "ai_training",
+    "seo"
+   ],
+   "bot": null,
+   "category": null,
+   "status": null
+  }
+ ]
+}

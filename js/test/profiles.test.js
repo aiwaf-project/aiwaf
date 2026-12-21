@@ -32,6 +32,19 @@ describe('AIWAF_PROFILE', () => {
     expect(() => normalizeSettings({ AIWAF_PROFILE: 'loose' })).toThrow('AIWAF_PROFILE must be one of strict, balanced, monitor');
   });
 
+  test('AI bots\' lists are refreshed in balanced and strict, not in monitor, unless set explicitly', () => {
+    const before = process.env.AIWAF_BOT_LIST_REFRESH;
+    delete process.env.AIWAF_BOT_LIST_REFRESH;
+    try {
+      const refresh = options => normalizeSettings(options).AIWAF_BOT_LIST_REFRESH;
+      expect(['balanced', 'strict', 'monitor'].map(profile => refresh({ AIWAF_PROFILE: profile }))).toEqual([true, true, false]);
+      expect(refresh({ AIWAF_BOT_LIST_REFRESH: false })).toBe(false);
+      expect(refresh({ AIWAF_PROFILE: 'monitor', botListRefresh: true })).toBe(true);
+    } finally {
+      process.env.AIWAF_BOT_LIST_REFRESH = before;
+    }
+  });
+
   test('monitor lets a request it would block through, and says so', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'info').mockImplementation(() => {});

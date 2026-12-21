@@ -10,6 +10,52 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
+## Python 1.4.1 / Node.js 1.4.2 / Java 1.4.3 / aiwaf-rust 0.2.23 / WASM 0.2.18 — prepared
+
+- **Release note:** tag `rust-v0.2.23` and `wasm-v0.2.18` first, then `python-v1.4.1`, `js-v1.4.2`
+  and `java-v1.4.3`. Python and Node.js also run with the older native packages, matching bots in
+  their own language until these are installed. Java 1.4.3 also carries the Java changes in the
+  sections below.
+- **Security: a Google Cloud server no longer passes as Googlebot.** The crawler check accepted
+  reverse DNS names under `googleusercontent.com`, which Google Cloud gives to its customers'
+  servers, so anyone renting one could skip the header checks with a Googlebot User-Agent. Only
+  `googlebot.com` and `google.com` names count now. Python 1.4.0 and Node.js 1.4.1 are affected;
+  Java 1.4.3 is not published yet and gets the fix.
+- **A failed DNS lookup is tried again after five minutes.** It was cached for a day like a real
+  answer, so a short DNS outage refused genuine crawlers for that long.
+- **Known bots are matched by their published IP ranges, before any DNS.** The first request from
+  a crawler used to wait for a DNS lookup. Every package now carries the ranges Google,
+  Bing, Apple, OpenAI, Anthropic, Perplexity and Ahrefs publish, and DNS is asked only for a search
+  crawler or AhrefsBot at an address outside them.
+- **Behavior change: confirmed AI search bots and AI assistants are let in by default** (OAI-SearchBot,
+  PerplexityBot, Claude-SearchBot, ChatGPT-User, Perplexity-User, Claude-User). The search bots and
+  ChatGPT-User were refused for having "bot" in their User-Agent. AI training bots
+  and AhrefsBot stay refused unless `AIWAF_ALLOWED_BOTS` names them or their category (`ai_training`,
+  `seo`); an empty list refuses AI search bots and ChatGPT-User again. Perplexity-User and Claude-User
+  still pass the ordinary header checks from any address, as their User-Agents have no word those refuse. A User-Agent your own block list
+  refuses stays refused.
+- **Range matching runs in Rust for Python and Node.js** (`identify_bot` in aiwaf-rust and
+  aiwaf-wasm). An older native package, or one with older ranges, isn't used for it and the same
+  match runs in Python or JavaScript. `scripts/sync_bot_registry.py` refreshes the ranges and
+  keeps every runtime's copy the same; a test fails when one differs.
+- **New outbound requests: the AI bots' IP lists are downloaded every day (`AIWAF_BOT_LIST_REFRESH`).**
+  This is on in the `balanced` (default) and `strict` profiles and off in `monitor`; set it to `false`
+  to turn it off. These
+  bots publish no DNS names, so one at an address its provider added after your AIWAF release was
+  refused until you updated. AIWAF fetches the lists of the bots you allow from
+  openai.com, perplexity.ai and claude.com, in the background and only when such a bot visits. A list
+  with any private, malformed or unusually wide range is refused whole. If a download fails, the last
+  good list is used for up to seven days, then the one AIWAF came with.
+- **Fixed: a crawler's DNS check held up a FastAPI worker.** The lookup ran on the event loop, so a slow
+  one delayed every other request. It now runs in one of a few threads kept
+  for these lookups, so slow ones don't use up the threads your endpoints need, and requests from one
+  address share a lookup. When too many addresses are waiting for one, further requests that need a
+  lookup get a 503 at once. So that false crawlers can't crowd out genuine ones, each search engine has
+  its own threads and queue, one network can use only a few of them, and networks where DNS has
+  confirmed a crawler in the last week have their own. Python 1.4.0 is affected.
+- **Fixed: Flask's native mode ignored `AIWAF_VERIFY_CRAWLERS=False`.** It kept checking search
+  crawlers. Python 1.4.0 is affected.
+
 ## Python 1.4.0 / Node.js 1.4.1 / aiwaf-rust 0.2.22 / WASM 0.2.17 / Java 1.4.3 — prepared
 
 - **Release note:** tag `python-v1.4.0`, `js-v1.4.1`, `rust-v0.2.22`, `wasm-v0.2.17` and, if it

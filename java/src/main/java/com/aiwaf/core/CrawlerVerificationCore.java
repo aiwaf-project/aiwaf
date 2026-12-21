@@ -3,84 +3,97 @@ package com.aiwaf.core;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
-import java.util.regex.Pattern;
+import java.util.function.LongSupplier;
 
 /**
- * Search engine crawlers confirmed by DNS.
+ * Known bots confirmed by their published IP ranges, or by DNS.
  *
- * <p>A User-Agent can claim anything, so a request naming Googlebot, Bingbot, Applebot, YandexBot or
- * Baiduspider is trusted only when its address is confirmed as the search engine's: the address's
- * reverse DNS name ends in one of the engine's domains, and that name resolves back to the address.
- * Other listed bots (link previews, uptime monitors) publish no such check and are still trusted on
- * their User-Agent.
+ * <p>A User-Agent can claim anything, so a request naming a bot in {@link BotRegistryCore} (Googlebot,
+ * Bingbot, OAI-SearchBot...) is trusted only when its address is the bot's: it is in the ranges the
+ * provider publishes, or its reverse DNS name ends in one of the provider's domains and that name
+ * resolves back to the address. The ranges are checked first, so most requests need no DNS. Other
+ * listed bots (link previews, uptime monitors) publish no such check and are still trusted on their
+ * User-Agent.
  */
 public final class CrawlerVerificationCore {
     public static final String UNVERIFIED_CRAWLER_REASON = "Suspicious user agent: unverified crawler";
 
-    private record Crawler(Pattern pattern, List<String> domains) {}
-
-    private static final List<Crawler> VERIFIABLE_CRAWLERS = List.of(
-            new Crawler(Pattern.compile("googlebot|google-inspectiontool|googleother|storebot-google|adsbot-google"
-                    + "|mediapartners-google|feedfetcher-google", Pattern.CASE_INSENSITIVE),
-                    List.of(".googlebot.com", ".google.com", ".googleusercontent.com")),
-            new Crawler(Pattern.compile("bingbot|adidxbot|bingpreview|msnbot", Pattern.CASE_INSENSITIVE),
-                    List.of(".search.msn.com")),
-            new Crawler(Pattern.compile("applebot", Pattern.CASE_INSENSITIVE), List.of(".applebot.apple.com")),
-            new Crawler(Pattern.compile("yandex(bot|images|mobilebot)", Pattern.CASE_INSENSITIVE),
-                    List.of(".yandex.ru", ".yandex.net", ".yandex.com")),
-            new Crawler(Pattern.compile("baiduspider", Pattern.CASE_INSENSITIVE),
-                    List.of(".crawl.baidu.com", ".crawl.baidu.jp"))
-    );
+    /** What to do with a request naming a known bot. */
+    public enum Verdict {
+        /** The address is the bot's: the header checks are skipped. */
+        VERIFIED,
+        /** DNS says it isn't: the request is refused. */
+        UNVERIFIED,
+        /**
+         * No such bot is named, or nothing can settle it (an address missing from the ranges of a bot
+         * without DNS names isn't proof of a fake): the ordinary header checks decide.
+         */
+        NONE
+    }
 
     private static final long CACHE_MILLIS = 24L * 60 * 60 * 1000;
+    /** A lookup that got no answer proves nothing, so it is tried again soon. */
+    private static final long UNRESOLVED_MILLIS = 5L * 60 * 1000;
     private static final int CACHE_MAX = 10_000;
+    /** The current time in milliseconds; tests replace it. */
+    static volatile LongSupplier clock = System::currentTimeMillis;
     private record Answer(boolean verified, long expires) {}
     private static final Map<String, Answer> CACHE = new ConcurrentHashMap<>();
     private static volatile BiPredicate<String, List<String>> resolver = CrawlerVerificationCore::confirmByDns;
 
     private CrawlerVerificationCore() {}
 
+    /** The verdict on {@code userAgent} from {@code ip}; {@code allowed} holds the bot ids and categories let in. */
+    public static Verdict botVerdict(String userAgent, String ip, Collection<String> allowed) {
+        BotRegistryCore.Match bot = BotRegistryCore.identify(userAgent, ip, allowed);
+        if (bot == null || bot.status() == BotRegistryCore.Status.UNKNOWN) return Verdict.NONE;
+        boolean verified = bot.status() == BotRegistryCore.Status.VERIFIED || dnsConfirms(ip, bot.dnsSuffixes());
+        return verified ? Verdict.VERIFIED : Verdict.UNVERIFIED;
+    }
+
     /** The DNS domains of the search crawler {@code userAgent} names, or null when it names none. */
     public static List<String> claimedCrawlerDomains(String userAgent) {
-        if (userAgent == null || userAgent.isEmpty()) return null;
-        for (Crawler crawler : VERIFIABLE_CRAWLERS) {
-            if (crawler.pattern().matcher(userAgent).find()) return crawler.domains();
-        }
-        return null;
+        BotRegistryCore.Match bot = BotRegistryCore.identify(userAgent, null, List.of());
+        return bot == null ? null : bot.dnsSuffixes();
     }
 
     /**
-     * The refusal for {@code userAgent} from {@code ip}: null when it names no search crawler or DNS
-     * confirms it, else {@link #UNVERIFIED_CRAWLER_REASON}.
+     * The refusal for {@code userAgent} from {@code ip}: null when it names no search crawler or it is
+     * confirmed as one, else {@link #UNVERIFIED_CRAWLER_REASON}.
      */
     public static String crawlerIssue(String userAgent, String ip) {
-        List<String> domains = claimedCrawlerDomains(userAgent);
-        if (domains == null) return null;
-        return isVerifiedCrawler(userAgent, ip) ? null : UNVERIFIED_CRAWLER_REASON;
+        return botVerdict(userAgent, ip, List.of()) == Verdict.UNVERIFIED ? UNVERIFIED_CRAWLER_REASON : null;
     }
 
-    /** Whether {@code userAgent} names a search crawler and DNS confirms {@code ip} is one of its addresses. */
+    /** Whether {@code userAgent} names a search crawler and {@code ip} is confirmed as one of its addresses. */
     public static boolean isVerifiedCrawler(String userAgent, String ip) {
-        List<String> domains = claimedCrawlerDomains(userAgent);
+        return botVerdict(userAgent, ip, List.of()) == Verdict.VERIFIED;
+    }
+
+    private static boolean dnsConfirms(String ip, List<String> domains) {
         InetAddress address = publicAddress(ip);
-        if (domains == null || address == null) return false;
+        if (address == null) return false;
         String key = address.getHostAddress() + "|" + String.join(",", domains);
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         Answer cached = CACHE.get(key);
         if (cached != null && cached.expires() > now) return cached.verified();
         boolean verified;
+        long lifetime = CACHE_MILLIS;
         try {
             verified = resolver.test(address.getHostAddress(), domains);
         } catch (RuntimeException e) {
             verified = false;
+            lifetime = UNRESOLVED_MILLIS;
         }
         if (CACHE.size() >= CACHE_MAX) CACHE.clear();
-        CACHE.put(key, new Answer(verified, now + CACHE_MILLIS));
+        CACHE.put(key, new Answer(verified, now + lifetime));
         return verified;
     }
 
@@ -118,12 +131,14 @@ public final class CrawlerVerificationCore {
         }
     }
 
+    /** Whether DNS confirms {@code ip}; throws when a lookup fails. */
     private static boolean confirmByDns(String ip, List<String> domains) {
         try {
             InetAddress address = InetAddress.getByName(ip);
             String host = address.getCanonicalHostName().toLowerCase(Locale.ROOT);
             if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-            if (host.equals(address.getHostAddress())) return false;
+            // The address itself comes back when the lookup fails.
+            if (host.equalsIgnoreCase(address.getHostAddress())) throw new UnknownHostException(ip);
             boolean inDomain = false;
             for (String domain : domains) {
                 if (host.endsWith(domain)) {
@@ -136,8 +151,8 @@ public final class CrawlerVerificationCore {
                 if (forward.equals(address)) return true;
             }
             return false;
-        } catch (Exception e) {
-            return false;
+        } catch (UnknownHostException e) {
+            throw new IllegalStateException("DNS lookup failed", e);
         }
     }
 
@@ -146,7 +161,7 @@ public final class CrawlerVerificationCore {
         CACHE.clear();
     }
 
-    /** For tests: replaces the DNS lookups with {@code fn(ip, domains)}; null restores them. */
+    /** For tests: replaces the DNS lookups with {@code fn(ip, domains)}, which throws when a lookup fails; null restores them. */
     public static void setResolver(BiPredicate<String, List<String>> fn) {
         resolver = fn == null ? CrawlerVerificationCore::confirmByDns : fn;
         CACHE.clear();
