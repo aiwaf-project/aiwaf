@@ -129,7 +129,10 @@ class BotListsCoreTest {
                 "{\"attempted\":" + now + ",\"lists\":{\"" + url + "\":{\"fetched\":" + now + ",\"ranges\":[\"0.0.0.0/0\"]}}}",
                 "", "[]", "{}")) {
             Files.writeString(file, contents);
-            open(file, u -> { throw new IOException("down"); }).check(SEARCH);
+            Thread refresh = open(file, u -> { throw new IOException("down"); }).check(SEARCH);
+            assertFalse(verified("8.8.8.8"), contents);
+            // It writes the file, so it must end before the folder is deleted or the next file is written.
+            if (refresh != null) refresh.join(10_000);
             assertFalse(verified("8.8.8.8"), contents);
         }
     }
