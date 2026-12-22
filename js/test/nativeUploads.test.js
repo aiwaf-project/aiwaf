@@ -292,3 +292,56 @@ test('forms that parsers read differently are refused', async () => {
     }
   }
 });
+
+test.each([['native', true], ['regular', false]])('an app that answers a form cut short by a late refusal keeps running (%s)', async (_name, native) => {
+  const app = express();
+  app.set('trust proxy', true);
+  if (native) {
+    const middleware = await createNative({ dataDir: temp(), manifestPath: path.join(temp(), 'none.json'),
+      profile: { enabled: ['ip_keyword_block'], max_bytes: 1024 } });
+    handles.push(middleware);
+    app.use(middleware);
+  } else {
+    const { createInspector } = require('../lib/sqlInjection');
+    await require('../lib/wasmChecks').load();
+    const inspect = createInspector({ AIWAF_PAYLOAD_MAX_BYTES: 1024 });
+    app.use(async (req, res, next) => { await inspect.prepare(req); return inspect(req) ? res.sendStatus(403) : next(); });
+  }
+  // Each handler answers a failed form as the parsers' own examples do.
+  const answered = [];
+  app.post('/f', (req, res) => {
+    const parser = require('busboy')({ headers: req.headers });
+    parser.on('file', (_field, file) => { file.on('error', () => {}); file.resume(); });
+    parser.on('error', () => {
+      try {
+        res.setHeader('X-App', '1');
+        res.removeHeader('X-App');
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.write('bad ');
+        res.end('form', () => answered.push('sent'));
+      } catch (error) {
+        answered.push(error.code);
+      }
+    });
+    req.pipe(parser);
+  });
+  const form = Buffer.from('--b\r\nContent-Disposition: form-data; name="f"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    + 'A'.repeat(200000) + "\r\n--b\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--b--\r\n");
+  const result = await post(app, '/f').set('Content-Type', 'multipart/form-data; boundary=b').send(form);
+  expect(result.status).toBe(403);
+  expect(result.body.error).toMatch(/^sql_/);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(answered).toEqual(['sent']);
+});
+
+test('a refusal that middleware sends later keeps its status and headers', () => {
+  const { refuseLate } = require('../lib/bodyPeek');
+  const res = new (require('http').ServerResponse)({ method: 'POST', httpVersionMajor: 1, httpVersionMinor: 1 });
+  const end = res.end;
+  let send;
+  res.end = (...args) => { send = () => end.apply(res, args); return res; };
+  refuseLate({ res }, { rule: 'sql_test', status: 403 });
+  send();
+  expect([res.statusCode, res.headersSent, res.getHeader('connection')]).toEqual([403, true, 'close']);
+  expect(res.setHeader('X-Late', '1')).toBe(res);
+});

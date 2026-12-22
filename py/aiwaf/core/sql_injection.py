@@ -397,6 +397,18 @@ class _PrefixStream(io.RawIOBase):
         return len(data)
 
 
+def _read_start(stream, size):
+    """Up to size bytes. One read may return less than the server still has, so it reads until the end."""
+    chunks = []
+    while size > 0:
+        chunk = stream.read(size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
 def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, observer=None):
     """Read at most budget+1 bytes and prepend them for the application's parser.
 
@@ -432,9 +444,9 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
         if cached is not None:
             body = read = cached
         elif django:
-            body = read = request.read(policy.max_bytes + 1)
+            body = read = _read_start(request, policy.max_bytes + 1)
         else:
-            body = read = request.stream.read(policy.max_bytes + 1)
+            body = read = _read_start(request.stream, policy.max_bytes + 1)
         if sniffed:
             body = _sniffed_body(body, policy)
     body = _checked_body(body, query, policy, content_type)

@@ -272,6 +272,24 @@ function refuseLate(req, finding) {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Connection', 'close');
   res.end(JSON.stringify({ error: finding.rule }));
+  sealResponse(res);
+}
+
+// The application's handler is still running and answers too, as for any form cut short. Node throws
+// when headers are set after they are sent, and in a parser's callback nothing catches that, so the
+// process would exit. What the handler sends now is dropped instead.
+function sealResponse(res) {
+  for (const name of ['setHeader', 'setHeaders', 'appendHeader', 'removeHeader', 'writeHead']) {
+    const original = res[name];
+    // Middleware such as express-session sends the answer later, and still needs these to.
+    if (typeof original === 'function') res[name] = (...args) => (res.headersSent ? res : original.apply(res, args));
+  }
+  const done = args => {
+    const callback = args.find(arg => typeof arg === 'function');
+    if (callback) process.nextTick(callback);
+  };
+  res.write = (...args) => { done(args); return true; };
+  res.end = (...args) => { done(args); return res; };
 }
 
 module.exports = { peekBody, isMultipart, watchFields, wholeForm, fromBoundary, asText, refuseLate, unreadableCharset, looksStructured };

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('../utils/db');
+const { ensureTable } = require('./dbTables');
 
 const cache = new Map();
 
@@ -13,16 +14,13 @@ function getModelPath(opts) {
 }
 
 async function ensureDb() {
-  const hasTable = await db.schema.hasTable('model_artifacts');
-  if (!hasTable) {
-    await db.schema.createTable('model_artifacts', table => {
-      table.increments('id').primary();
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.string('storage').defaultTo('db');
-      table.text('payload');
-      table.text('metadata');
-    });
-  }
+  await ensureTable(db, 'model_artifacts', table => {
+    table.increments('id').primary();
+    table.timestamp('created_at').defaultTo(db.fn.now());
+    table.string('storage').defaultTo('db');
+    table.text('payload');
+    table.text('metadata');
+  });
 }
 
 function cacheGet(key) {

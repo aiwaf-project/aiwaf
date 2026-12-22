@@ -158,4 +158,15 @@ class MultipartAndEncodingTest {
         for (int i = 0; i < 300; i++) cookies.append("c").append(i).append("=v; ");
         assertEquals("payload_inspection_limit", SqlInjectionCore.inspectHeaders(Map.of("cookie", cookies.toString()), 65536));
     }
+
+    @Test
+    void repeatedDoctypesAreCheckedInLinearTime() {
+        String many = "<!doctype \"".repeat(24000);
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            org.junit.jupiter.api.Assertions.assertFalse(MarkupCore.unreadableXml(many));
+            org.junit.jupiter.api.Assertions.assertTrue(MarkupCore.unreadableXml(many + "<!ENTITY x 'y'>"));
+        });
+        org.junit.jupiter.api.Assertions.assertTrue(MarkupCore.unreadableXml("<!DocType a [\n<!entity x 'y'>]><a>&x;</a>"));
+        org.junit.jupiter.api.Assertions.assertFalse(MarkupCore.unreadableXml("<a><!ENTITY x 'y'><!DOCTYPE a></a>"));
+    }
 }

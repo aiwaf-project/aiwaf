@@ -112,6 +112,12 @@ function readTailRows(filePath, headers, limit) {
   }
 }
 
+// Changes whenever the file is written or replaced; null when there is no file.
+function fileStamp(filePath) {
+  const stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
+}
+
 function writeRows(filePath, headers, rows) {
   ensureDir(filePath);
   const lines = [headers.join(',')];
@@ -172,6 +178,7 @@ function nextId(rows) {
 }
 
 module.exports = {
+  fileStamp,
   readRows,
   readTailRows,
   writeRows,

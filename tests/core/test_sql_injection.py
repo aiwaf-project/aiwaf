@@ -643,3 +643,49 @@ def test_a_character_set_is_refused_only_with_a_body():
     assert asyncio.run(finding([{"type": "http.request", "body": b"", "more_body": False}])) is None
     assert asyncio.run(finding([{"type": "http.request", "body": b"", "more_body": True},
                                 {"type": "http.request", "body": b"q=1", "more_body": False}])).status == 413
+
+
+class _ShortReads(io.RawIOBase):
+    """A server's body stream that returns less than asked, as a socket does."""
+
+    def __init__(self, body):
+        self.body = io.BytesIO(body)
+
+    def readable(self):
+        return True
+
+    def read(self, size=-1):
+        return self.body.read(size if 0 <= size < 40 else 40)
+
+    def readinto(self, target):
+        data = self.read(len(target))
+        target[:len(data)] = data
+        return len(data)
+
+
+@_pytest.mark.parametrize("value, expected", [("1' UNION SELECT password FROM users--", True), ("hello", False)])
+@_pytest.mark.parametrize("framework", ["django", "flask"])
+def test_a_body_delivered_in_short_reads_is_checked_whole(framework, value, expected):
+    if framework == "django":
+        _pytest.importorskip("django")
+        from django.conf import settings
+        if not settings.configured:
+            settings.configure()
+    form = f'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n{"x " * 50}\r\n--b\r\nContent-Disposition: form-data; name="q"\r\n\r\n{value}\r\n--b--\r\n'
+    for content_type, body in (("multipart/form-data; boundary=b", form),
+                               ("application/x-www-form-urlencoded", "a=" + "x+" * 50 + "&q=" + value.replace(" ", "+")),
+                               ("application/json", _json.dumps({"a": "x " * 50, "q": value}))):
+        body = body.encode()
+        environ = {"REQUEST_METHOD": "POST", "PATH_INFO": "/", "QUERY_STRING": "", "CONTENT_TYPE": content_type,
+                   "CONTENT_LENGTH": str(len(body)), "wsgi.input": _ShortReads(body), "SERVER_NAME": "x",
+                   "SERVER_PORT": "80", "wsgi.url_scheme": "http"}
+        if framework == "django":
+            from django.core.handlers.wsgi import WSGIRequest
+            request = WSGIRequest(environ)
+        else:
+            from werkzeug.wrappers import Request
+            request = Request(environ)
+        finding = inspect_wsgi_request(request, SQLInjectionPolicy("block"), django=framework == "django")
+        assert bool(finding) is expected, content_type
+        if not expected:  # The app still gets every byte.
+            assert (request.read() if framework == "django" else request.stream.read()) == body

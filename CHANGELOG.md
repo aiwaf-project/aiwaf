@@ -15,6 +15,18 @@
 - **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.2` and `java-v1.4.3`.
   Node.js 1.4.2 and Java 1.4.3 also carry the changes of the next section, which Python 1.4.1,
   aiwaf-rust 0.2.23 and WASM 0.2.18 already published.
+- **Reliability (Node.js): a refused upload can't stop the app.** AIWAF answers an attack found late in
+  a form while the app is still reading it. An app that then sent its own answer from a formidable
+  or busboy callback hit an uncaught `ERR_HTTP_HEADERS_SENT`, and the process exited. What the app
+  sends after the refusal is now dropped.
+- **Security (Java): repeated `<!DOCTYPE` can't tie up a thread.** A 64 KB XML body took about two
+  seconds to check, and four times as long at twice the size. The check now takes linear time.
+- **Security (Python): bodies delivered in short reads are checked whole.** With a WSGI server whose
+  `read(n)` returns less than the body still holds, Django and Flask requests were checked only up
+  to the first read.
+- **Node.js: simultaneous first requests no longer switch AIWAF to CSV files.** They raced to create
+  the SQLite tables, and the losers moved the process to its CSV files until it restarted. The CSV
+  blocklist is also read again only when it changes, so lookups don't slow down as it grows.
 - **Security (Java): exempt paths could be reached with a disguised path.** Exemptions and path
   rules were matched against the URI as sent, but the servlet container drops `;` parameters and
   resolves `.` and `..` (also written `%2e`) before choosing a servlet. With the default exemptions,

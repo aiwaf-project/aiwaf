@@ -1,6 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
+const { ensureTable, once } = require('./dbTables');
 
 const headers = ['id', 'country_code', 'reason', 'created_at'];
 const csvPath = process.env.AIWAF_GEO_BLOCKED_COUNTRIES_CSV_PATH || path.join('logs', 'storage', 'geo_blocked_countries.csv');
@@ -12,19 +13,14 @@ function normalizeCountry(value) {
   return String(value || '').trim().toUpperCase();
 }
 
-async function initialize() {
-  if (initialized) return dbAvailable;
-
+const start = once(async () => {
   try {
-    const hasGeo = await db.schema.hasTable('geo_blocked_countries');
-    if (!hasGeo) {
-      await db.schema.createTable('geo_blocked_countries', table => {
-        table.increments('id').primary();
-        table.string('country_code', 2).notNullable().unique();
-        table.string('reason').defaultTo('manual');
-        table.timestamp('created_at').defaultTo(db.fn.now());
-      });
-    }
+    await ensureTable(db, 'geo_blocked_countries', table => {
+      table.increments('id').primary();
+      table.string('country_code', 2).notNullable().unique();
+      table.string('reason').defaultTo('manual');
+      table.timestamp('created_at').defaultTo(db.fn.now());
+    });
     dbAvailable = true;
   } catch (err) {
     dbAvailable = false;
@@ -35,6 +31,10 @@ async function initialize() {
   }
 
   initialized = true;
+});
+
+async function initialize() {
+  if (!initialized) await start();
   return dbAvailable;
 }
 

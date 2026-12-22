@@ -13,7 +13,8 @@ final class MarkupCore {
     private static final Pattern READABLE = Pattern.compile(
             "(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\\d{1,2}|latin[-_]?1|(?:windows-|cp)125\\d|koi8-[ru])?", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHARSET = Pattern.compile("[;\\s]charset(\\*[^=;]*)?\\s*=\\s*(?:\"([^\"]*)\"?|([^;]*))", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ENTITY = Pattern.compile("<!DOCTYPE.*<!ENTITY", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern DOCTYPE = Pattern.compile("<!DOCTYPE", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ENTITY = Pattern.compile("<!ENTITY", Pattern.CASE_INSENSITIVE);
     private static final Pattern ENCODING = Pattern.compile("^<\\?xml\\s[^>]*?encoding\\s*=\\s*[\"']([^\"'>]*)", Pattern.CASE_INSENSITIVE);
     private static final Pattern REFERENCE = Pattern.compile("&(?:#(\\d{1,16})|#[xX]([0-9a-fA-F]{1,16})|(lt|gt|amp|quot|apos));?");
     private static final Pattern EXPRESSION = Pattern.compile(
@@ -39,7 +40,9 @@ final class MarkupCore {
     static boolean unreadableXml(String text) {
         String start = start(text);
         if (!start.startsWith("<")) return false;
-        if (ENTITY.matcher(start).find()) return true;
+        // Two searches, not one pattern with .* between them, which takes quadratic time on repeated DOCTYPEs.
+        Matcher doctype = DOCTYPE.matcher(start);
+        if (doctype.find() && ENTITY.matcher(start).find(doctype.end())) return true;
         Matcher matcher = ENCODING.matcher(start);
         return matcher.find() && !READABLE.matcher(matcher.group(1).trim()).matches()
                 && !UNICODE.contains(matcher.group(1).trim().toLowerCase(java.util.Locale.ROOT));

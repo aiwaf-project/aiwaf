@@ -1,6 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
+const { ensureTable, once } = require('./dbTables');
 
 const headers = ['id', 'keyword', 'count', 'updated_at'];
 const csvPath = process.env.AIWAF_DYNAMIC_KEYWORDS_CSV_PATH || path.join('logs', 'storage', 'dynamic_keywords.csv');
@@ -8,19 +9,14 @@ const csvPath = process.env.AIWAF_DYNAMIC_KEYWORDS_CSV_PATH || path.join('logs',
 let initialized = false;
 let dbAvailable = true;
 
-async function initialize() {
-  if (initialized) return dbAvailable;
-
+const start = once(async () => {
   try {
-    const hasTable = await db.schema.hasTable('dynamic_keywords');
-    if (!hasTable) {
-      await db.schema.createTable('dynamic_keywords', table => {
-        table.increments('id').primary();
-        table.string('keyword').notNullable().unique();
-        table.integer('count').notNullable().defaultTo(0);
-        table.timestamp('updated_at').defaultTo(db.fn.now());
-      });
-    }
+    await ensureTable(db, 'dynamic_keywords', table => {
+      table.increments('id').primary();
+      table.string('keyword').notNullable().unique();
+      table.integer('count').notNullable().defaultTo(0);
+      table.timestamp('updated_at').defaultTo(db.fn.now());
+    });
     dbAvailable = true;
   } catch (err) {
     dbAvailable = false;
@@ -31,6 +27,10 @@ async function initialize() {
   }
 
   initialized = true;
+});
+
+async function initialize() {
+  if (!initialized) await start();
   return dbAvailable;
 }
 

@@ -1,6 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
+const { ensureTable, once } = require('./dbTables');
 
 // A path is under an exempt prefix when it is that path or below it: /health covers /health and
 // /health/live, not /healthcare. A prefix ending in / is matched the same way.
@@ -18,29 +19,21 @@ const pathCsvPath = process.env.AIWAF_PATH_EXEMPTIONS_CSV_PATH || path.join('log
 let initialized = false;
 let dbAvailable = true;
 
-async function initialize() {
-  if (initialized) return dbAvailable;
-
+const start = once(async () => {
   try {
-    const hasIp = await db.schema.hasTable('ip_exemptions');
-    if (!hasIp) {
-      await db.schema.createTable('ip_exemptions', table => {
-        table.increments('id').primary();
-        table.string('ip_address').notNullable().unique();
-        table.string('reason').defaultTo('manual');
-        table.timestamp('created_at').defaultTo(db.fn.now());
-      });
-    }
+    await ensureTable(db, 'ip_exemptions', table => {
+      table.increments('id').primary();
+      table.string('ip_address').notNullable().unique();
+      table.string('reason').defaultTo('manual');
+      table.timestamp('created_at').defaultTo(db.fn.now());
+    });
 
-    const hasPath = await db.schema.hasTable('path_exemptions');
-    if (!hasPath) {
-      await db.schema.createTable('path_exemptions', table => {
-        table.increments('id').primary();
-        table.string('path_prefix').notNullable().unique();
-        table.string('reason').defaultTo('manual');
-        table.timestamp('created_at').defaultTo(db.fn.now());
-      });
-    }
+    await ensureTable(db, 'path_exemptions', table => {
+      table.increments('id').primary();
+      table.string('path_prefix').notNullable().unique();
+      table.string('reason').defaultTo('manual');
+      table.timestamp('created_at').defaultTo(db.fn.now());
+    });
 
     dbAvailable = true;
   } catch (err) {
@@ -53,6 +46,10 @@ async function initialize() {
   }
 
   initialized = true;
+});
+
+async function initialize() {
+  if (!initialized) await start();
   return dbAvailable;
 }
 

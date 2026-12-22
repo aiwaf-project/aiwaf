@@ -1,6 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
+const { ensureTable, once } = require('./dbTables');
 const {
   FIRST_BLOCK_SECONDS,
   evaluateReputation,
@@ -85,33 +86,50 @@ async function ensureDbColumns() {
   }
 }
 
-async function initialize() {
-  if (initialized) return dbAvailable;
-
+const start = once(async () => {
   try {
-    const exists = await db.schema.hasTable('blocked_ips');
-    if (!exists) {
-      await db.schema.createTable('blocked_ips', table => {
-        table.increments('id').primary();
-        table.string('ip_address').unique().notNullable();
-        table.string('reason').defaultTo('WAF blocked');
-        table.timestamp('blocked_at').defaultTo(db.fn.now());
-        Object.values(schemaColumns).forEach(addColumn => addColumn(table));
-      });
-    } else {
-      await ensureDbColumns();
-    }
+    const created = await ensureTable(db, 'blocked_ips', table => {
+      table.increments('id').primary();
+      table.string('ip_address').unique().notNullable();
+      table.string('reason').defaultTo('WAF blocked');
+      table.timestamp('blocked_at').defaultTo(db.fn.now());
+      Object.values(schemaColumns).forEach(addColumn => addColumn(table));
+    });
+    if (!created) await ensureDbColumns();
     dbAvailable = true;
   } catch (err) {
     dbAvailable = false;
   }
 
   initialized = true;
+});
+
+async function initialize() {
+  if (!initialized) await start();
   return dbAvailable;
 }
 
 function csvRows() {
   return csvStore.readRows(csvPath, headers).map(normalizeRow);
+}
+
+let table = { stamp: null, rows: new Map() };
+
+// The row of one address, unparsed. The file is read again only when it has changed, so a lookup
+// doesn't slow down as the blocklist grows.
+function csvRow(ip) {
+  const stamp = csvStore.fileStamp(csvPath);
+  if (stamp === null) return null;
+  if (stamp !== table.stamp) {
+    const rows = new Map();
+    for (const row of csvStore.readRows(csvPath, headers)) {
+      const key = String(row.ip_address || '').trim();
+      if (!rows.has(key)) rows.set(key, row);
+    }
+    table = { stamp, rows };
+  }
+  const row = table.rows.get(ip);
+  return row ? normalizeRow(row) : null;
 }
 
 async function rawRow(ip) {
@@ -124,7 +142,7 @@ async function rawRow(ip) {
       dbAvailable = false;
     }
   }
-  return csvRows().find(row => row.ip_address === normalizedIp) || null;
+  return csvRow(normalizedIp);
 }
 
 async function saveRow(row) {
