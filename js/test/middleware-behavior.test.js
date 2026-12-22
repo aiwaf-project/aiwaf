@@ -42,13 +42,15 @@ describe('AIWAF middleware behavior', () => {
     await request(app)
       .get('/safe')
       .set('x-country-code', 'CA')
-      .set('X-Forwarded-For', '198.51.120.2')
+      // Documentation addresses: the bundled country database knows 198.51.120.x (US), and a
+      // known address's own country wins over the proxy's header.
+      .set('X-Forwarded-For', '198.51.100.2')
       .expect(403);
 
     await request(app)
       .get('/safe')
       .set('x-country-code', 'US')
-      .set('X-Forwarded-For', '198.51.120.3')
+      .set('X-Forwarded-For', '198.51.100.3')
       .expect(200, 'ok');
   });
 

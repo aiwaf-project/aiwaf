@@ -175,7 +175,8 @@ describe('AIWAF-JS Middleware', () => {
   );
 
   it('learns and blocks dynamic keywords', async () => {
-    const segment = `/wp-admin/secret-${Date.now().toString(36)}`;
+    // Only scan words are learned; the app's own route words never are.
+    const segment = `/backup/secret-${Date.now().toString(36)}`;
     const keywordApp = express();
     keywordApp.use(express.json());
     keywordApp.use(aiwaf({
@@ -300,7 +301,9 @@ describe('AIWAF-JS Middleware', () => {
 
     await request(geoApp)
       .get('/geo-test')
-      .set('X-Forwarded-For', ip)
+      // A documentation address: the bundled country database knows the rest of 198.51.x.x,
+      // and a known address's own country wins over the proxy's header.
+      .set('X-Forwarded-For', '192.0.2.10')
       .set('x-country-code', 'CN')
       .expect(403, { error: 'blocked' });
 
@@ -330,7 +333,8 @@ describe('AIWAF-JS Middleware', () => {
     await request(timingApp)
       .post('/form')
       .set('X-Forwarded-For', ip)
-      .send({})
+      .type('form')
+      .send({ name: 'x' })
       .expect(403, { error: 'bot_detected' });
   });
 

@@ -29,6 +29,6 @@ from tests.core.test_honeypot_cache import make_client
 c = make_client(os.environ['AIWAF_TEST_FRAMEWORK'], os.environ['AIWAF_TEST_CACHE_DIR'], None,
     honeypot_backend='redis', honeypot_redis_url=os.environ['AIWAF_TEST_REDIS_URL'],
     honeypot_cache_namespace=os.environ['AIWAF_TEST_CACHE_NAMESPACE'], min_form_time=120)
-assert c.post('/form').status_code == 403
+assert c.post('/form', data={'x': '1'}).status_code == 403
 '''
     subprocess.run([sys.executable, '-c', code], env=env, check=True, timeout=60)

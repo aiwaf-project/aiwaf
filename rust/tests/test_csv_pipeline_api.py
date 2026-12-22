@@ -26,7 +26,9 @@ def test_wheel_memory_honeypot_is_local_and_keeps_timing_policy(tmp_path):
     engine = aiwaf_rust.NativeCSVPipeline(config)
     other = aiwaf_rust.NativeCSVPipeline(config)
     def call(owner, method, now):
-        ctx, status, _ = owner.begin('8.8.8.8', '/form', method, {}, b'', b'', True,
+        # Only an HTML form post is timed.
+        headers = {'CONTENT_TYPE': 'application/x-www-form-urlencoded'} if method == 'POST' else {}
+        ctx, status, _ = owner.begin('8.8.8.8', '/form', method, headers, b'', b'', True,
             True, True, True, False, set(), False, now, 'wheel-test')
         owner.finish(ctx, status or 200, now+.01, '0')
         return status
