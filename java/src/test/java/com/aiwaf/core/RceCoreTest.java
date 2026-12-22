@@ -46,6 +46,24 @@ class RceCoreTest {
     }
 
     @Test
+    void sharedUploadNamesAreChecked() throws Exception {
+        // The upload rule reads a part's headers, as the request check passes them.
+        JsonNode cases = fixture("rce_cases.json");
+        for (JsonNode attack : cases.get("multipart_attacks")) {
+            if (!attack.get(1).asText().equals("rce_script_upload")) continue;
+            String body = attack.get(0).asText();
+            assertEquals("rce_script_upload", RceCore.classify(body.substring(0, body.indexOf("\r\n\r\n"))), body);
+        }
+        for (JsonNode ordinary : cases.get("ordinary_multipart")) {
+            String body = ordinary.asText();
+            for (String part : body.split("------aiwafBoundary7MA4YWxk")) {
+                int end = part.indexOf("\r\n\r\n");
+                if (end > 0) assertNull(RceCore.classify(part.substring(0, end)), part);
+            }
+        }
+    }
+
+    @Test
     void formFieldsAndJsonKeysAreChecked() throws Exception {
         JsonNode cases = fixture("rce_cases.json");
         AiwafConfig config = new AiwafConfig();

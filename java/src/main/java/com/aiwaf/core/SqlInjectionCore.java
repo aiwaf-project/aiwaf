@@ -23,7 +23,6 @@ import java.util.regex.Pattern;
 public final class SqlInjectionCore {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern PERCENT_U = Pattern.compile("%[uU]([0-9a-fA-F]{4})");
-    private static final Pattern XML_VALUES = Pattern.compile("=\\s*\"([^\"]*)\"|=\\s*'([^']*)'|>([^<]+)<");
     // Headers that hold credentials, framing or browser-set values. Any other header is checked.
     private static final Set<String> UNCHECKED_HEADERS = Set.of(
             "accept", "accept-encoding", "authorization", "proxy-authorization", "cache-control", "connection",
@@ -83,6 +82,7 @@ public final class SqlInjectionCore {
                 rule = RceCore.classify(part.headers());
                 if (rule == null && part.file()) rule = RceCore.classifyUpload(part.content());
                 if (rule != null) return rule;
+                if (!part.file() && unreadableText(part.headers())) return "payload_inspection_limit";
                 if (!part.file()) items.add(new Item(new String(part.content(), StandardCharsets.UTF_8), 1));
             }
             body = null;
@@ -92,6 +92,11 @@ public final class SqlInjectionCore {
         }
         if (bytes > budget) return "payload_inspection_limit";
         return scan(items, body);
+    }
+
+    /** True when a text part names a character set some readers of it decode, which hides an attack here. */
+    private static boolean unreadableText(String headers) {
+        return headers.lines().anyMatch(line -> line.regionMatches(true, 0, "content-type", 0, 12) && MarkupCore.unreadableCharset(line, false));
     }
 
     /**
@@ -221,16 +226,6 @@ public final class SqlInjectionCore {
         }
     }
 
-    private static List<String> xmlValues(String text) {
-        List<String> values = new ArrayList<>();
-        Matcher matcher = XML_VALUES.matcher(text);
-        while (matcher.find() && values.size() < 512) {
-            String value = matcher.group(1) != null ? matcher.group(1) : matcher.group(2) != null ? matcher.group(2) : matcher.group(3);
-            if (!value.trim().isEmpty()) values.add(value.trim());
-        }
-        return values;
-    }
-
     // `raw` is the one value split into form fields: a raw body or header. Everything else is one value.
     private static String scan(List<Item> items, String raw) {
         ArrayDeque<Item> pending = new ArrayDeque<>(items);
@@ -277,30 +272,50 @@ public final class SqlInjectionCore {
                     parsed = true;
                 } catch (Exception ignored) { /* Not JSON: checked as text below. */ }
             }
-            if (!parsed && value.stripLeading().startsWith("<")) {
-                // An XML body is checked by its attribute values and text, as in
-                // <a probe="1234 OR 1=1">, so its own quotes aren't read as a breakout.
-                List<String> values = xmlValues(value);
-                for (String xml : values) pending.add(new Item(xml, item.depth() + 1));
-                parsed = !values.isEmpty();
+            if (item.value() == raw && (MarkupCore.unreadableXml(original) || MarkupCore.unreadableXml(value))) return "payload_inspection_limit";
+            if (!parsed) {
+                // XML and HTML are checked by their attribute values and text, as in
+                // <a probe="1234 OR 1=1">, so their own quotes aren't read as a breakout. As sent
+                // too: decoding could make a comment or tag of what the application gets as text.
+                java.util.Set<String> values = new java.util.LinkedHashSet<>();
+                for (String candidate : value.equals(original) ? new String[]{value} : new String[]{value, original}) {
+                    List<String> found = MarkupCore.start(candidate).startsWith("<") ? MarkupCore.values(candidate) : null;
+                    if (found == null) continue;
+                    parsed = true;
+                    values.addAll(found);
+                }
+                for (String part : values) {
+                    if (part.startsWith("<") || part.startsWith("{") || part.startsWith("[")) {
+                        pending.add(new Item(part, item.depth() + 2));
+                        if (pending.size() > 4096) return "payload_inspection_limit";
+                        continue;
+                    }
+                    String rule = textRule(part, decodeOnce(decodeOnce(part, true), true), false);
+                    if (rule != null) return rule;
+                }
             }
             if (parsed) continue;
-            // Form decoding turns a literal + into a space, as in '+(SELECT 1)+', so also check the
-            // value with only its %XX escapes decoded.
-            String kept = decodeOnce(decodeOnce(original, false), false);
-            // Only the raw body is split into form fields. A query value or JSON value, as in
-            // "--warp=e=mc^2", is one value.
-            java.util.function.UnaryOperator<String> check =
-                    item.value() == raw ? SqlTokenizerCore::classifyFields : SqlTokenizerCore::classify;
-            // Remote code execution first: those rules match only attack text.
-            // The raw body's form fields are also checked one by one, as in data=rO0AB....
-            String rule = item.value() == raw ? RceCore.classifyFields(original) : null;
-            if (rule == null) rule = RceCore.classify(value);
-            if (rule == null && !kept.equals(value)) rule = RceCore.classify(kept);
-            if (rule == null) rule = check.apply(value);
-            if (rule == null && !kept.equals(value)) rule = check.apply(kept);
+            String rule = textRule(original, value, item.value() == raw);
             if (rule != null) return rule;
         }
         return null;
+    }
+
+    /** The rule one value matches, with its URL encoding undone, or null. */
+    private static String textRule(String original, String value, boolean fields) {
+        // Form decoding turns a literal + into a space, as in '+(SELECT 1)+', so also check the
+        // value with only its %XX escapes decoded.
+        String kept = decodeOnce(decodeOnce(original, false), false);
+        // Only the raw body is split into form fields. A query value or JSON value, as in
+        // "--warp=e=mc^2", is one value.
+        java.util.function.UnaryOperator<String> check = fields ? SqlTokenizerCore::classifyFields : SqlTokenizerCore::classify;
+        // Remote code execution first: those rules match only attack text.
+        // The raw body's form fields are also checked one by one, as in data=rO0AB....
+        String rule = fields ? RceCore.classifyFields(original) : null;
+        if (rule == null) rule = RceCore.classify(value);
+        if (rule == null && !kept.equals(value)) rule = RceCore.classify(kept);
+        if (rule == null) rule = check.apply(value);
+        if (rule == null && !kept.equals(value)) rule = check.apply(kept);
+        return rule;
     }
 }

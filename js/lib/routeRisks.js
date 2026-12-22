@@ -5,6 +5,7 @@
 // include request values.
 const { computePolicyHash, loadManifest, writeManifest } = require('./pathManifest');
 const { bodyBytes } = require('./sqlInjection');
+const { isMultipart, asText } = require('./bodyPeek');
 const wasmChecks = require('./wasmChecks');
 const inputSchema = require('./inputSchema');
 const { mergeInto } = inputSchema;
@@ -36,6 +37,9 @@ function queryString(query, prefix = '', out = []) {
   for (const [key, value] of Object.entries(query)) queryString(value, prefix ? `${prefix}[${key}]` : key, out);
   return out;
 }
+
+// The body as bytes, read as a multipart form only when it is one.
+const requestBody = (req, body) => (isMultipart(req) ? body : asText(bodyBytes(body) || Buffer.alloc(0)));
 
 /** Checks one request against a compiled checker and returns its matches. */
 function inspectRisks(checker, path, query, body) {
@@ -129,7 +133,7 @@ function createObserver(options = {}) {
     let events;
     try {
       const [path, query] = target(req);
-      events = inspectRisks(checker, path, query, req.body);
+      events = inspectRisks(checker, path, query, requestBody(req, req.body));
     } catch (_) {
       // A failing check must not break the request. Other protections still apply.
       return null;
@@ -172,7 +176,7 @@ function createObserver(options = {}) {
     observe.review = (req, finding, maxBytes, body = req.body) => decide(req, finding, () => {
       const [path, query] = target(req);
       const found = finding && finding.status === 403 ? finding.rule : null;
-      return reviewRequest(checker, path, query, body, maxBytes, found, String(req.method || ''));
+      return reviewRequest(checker, path, query, requestBody(req, body), maxBytes, found, String(req.method || ''));
     });
     /** A finding from the URL path, reviewed against the route's parameters. */
     observe.reviewPath = (req, finding, maxBytes) => (finding.status !== 403 ? finding : decide(req, finding, () => {

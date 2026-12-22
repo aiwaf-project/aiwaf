@@ -77,6 +77,16 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
         self.legitimate_path_keywords = default_legitimate | route_keywords
         self.safe_prefixes = safe_prefixes
 
+    @staticmethod
+    def _answered(request, response):
+        """The app's response, or the finding in a multipart text field past the checked start."""
+        finding = request.scope.get("aiwaf.late_finding")
+        if not finding:
+            return response
+        request.state.aiwaf_blocked = True
+        request.state.aiwaf_block_reason = finding.rule
+        return JSONResponse({"error": finding.rule}, status_code=finding.status)
+
     async def dispatch(self, request, call_next):
         if not should_apply_middleware(request, "ip_keyword_block", self.path_rules):
             return await call_next(request)
@@ -133,6 +143,8 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
             cfg.get('AIWAF_STRICT_INPUTS') if has_config else None,
             cfg.get('AIWAF_STRICT_INPUTS_ALLOW') if has_config else None,
             cfg.get('AIWAF_STRICT_INPUTS_EXEMPT') if has_config else None)
+        # A field found as the app reads its form is answered after call_next (see _answered).
+        request.scope.setdefault("aiwaf.late_finding", None)
         finding = (await inspect_asgi_request(request, self.sql_policy, evaluator=evaluate_combined, observer=observer)
                    if prepared else await inspect_asgi_request(request, self.sql_policy, observer=observer))
         if finding:
@@ -150,7 +162,7 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
                 from aiwaf.core.telemetry_hook import count_runtime_rule
                 count_runtime_rule("ip_keyword_block", framework="fastapi")
                 return JSONResponse({"error": "blocked"}, status_code=403)
-            return await call_next(request)
+            return self._answered(request, await call_next(request))
         dynamic_top = keyword_store.get_top_keywords(self.dynamic_top_n) if self.keyword_learning_enabled else []
 
         def _is_malicious_context(seg: str) -> bool:
@@ -192,7 +204,7 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
             count_runtime_rule("ip_keyword_block", framework="fastapi")
             return JSONResponse({"error": "blocked"}, status_code=403)
 
-        return await call_next(request)
+        return self._answered(request, await call_next(request))
 
 
 # Compatibility aliases for callers using the previous terminology.

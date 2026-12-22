@@ -12,6 +12,7 @@
 const profiles = require('./profiles');
 const wasmChecks = require('./wasmChecks');
 const { bodyBytes } = require('./sqlInjection');
+const { asText } = require('./bodyPeek');
 const { getRequestIp } = require('./runtimeUtils');
 
 const EMPTY = new Uint8Array(0);
@@ -138,7 +139,7 @@ function inspectMessage(data, options = {}) {
   const { maxBytes } = settings(options);
   const bytes = messageBytes(data);
   if (bytes === null) return { rule: 'payload_inspection_limit', status: 413 };
-  return JSON.parse(wasmChecks.get().sql_inspect(EMPTY, bytes, maxBytes));
+  return JSON.parse(wasmChecks.get().sql_inspect(EMPTY, asText(bytes), maxBytes));
 }
 
 function report(logger, mode, path, finding) {

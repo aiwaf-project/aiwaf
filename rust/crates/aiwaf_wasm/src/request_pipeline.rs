@@ -24,7 +24,8 @@ pub const STAGES: [&str; 8] = [
 ];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
-pub const FEATURES: [&str; 23] = [
+pub const FEATURES: [&str; 24] = [
+    "form_bytes",
     "rate_overrides",
     "route_schema",
     "strict_inputs",
@@ -364,11 +365,22 @@ fn with_schema(mut result: Value, schema: Option<Value>) -> Value {
     result
 }
 
+/// A body's bytes. Adapters send a multipart form with one character per byte, so a binary file in
+/// it arrives as it was sent; other text is UTF-8.
+fn form_bytes(text: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !text.is_ascii() && text.trim_start_matches(['\r', '\n']).starts_with("--") {
+        if let Ok(bytes) = text.chars().map(|c| u8::try_from(u32::from(c))).collect::<Result<Vec<u8>, _>>() {
+            return bytes.into();
+        }
+    }
+    text.as_bytes().into()
+}
+
 /// A request body as the payload check reads it: the text sent, or a parsed body as JSON.
 fn body_bytes(body: &Value) -> Vec<u8> {
     match body {
         Value::Null => Vec::new(),
-        Value::String(text) => text.as_bytes().to_vec(),
+        Value::String(text) => form_bytes(text).into_owned(),
         other => other.to_string().into_bytes(),
     }
 }
@@ -1178,7 +1190,7 @@ impl Engine {
             finding = if limit || exhausted {
                 Some((413, "payload_inspection_limit"))
             } else {
-                inspect(&body, self.profile.max_bytes)
+                inspect(&json!([body]), self.profile.max_bytes)
             };
             if !(limit || exhausted) && self.schema.is_some() {
                 // The deferred body, reviewed against the route's saved inputs.
@@ -1413,7 +1425,7 @@ impl Engine {
         }
         let blocked = item.status != 0;
         let log = if item.apply.contains("logging") {
-            Some(csv_row(&[
+            Some(log_row(&[
                 now.to_string(),
                 r.ip.clone(),
                 r.method.clone(),
@@ -1455,6 +1467,26 @@ impl Engine {
         json!({"native":true,"engine":"wasm","monitor":self.profile.monitor,"model":self.model.is_some(),"processed_requests":self.processed,"model_predictions":self.predictions,"clients":self.clients.len(),"pending":self.pending.len(),"blocked":self.blocks.len(),"learned_keywords":self.learned.len()}).to_string()
     }
 }
+/// A request-log row: a cell starting with =, +, -, @, a tab or a carriage return gets a leading
+/// apostrophe, so a spreadsheet shows it as text rather than running it, as PHP's and Java's logs
+/// do. "-" and negative numbers are kept.
+fn log_row(values: &[String]) -> String {
+    csv_row(&values.iter().map(|v| log_cell(v)).collect::<Vec<_>>())
+}
+pub(crate) fn log_cell(value: &str) -> String {
+    let number = value.strip_prefix('-').is_some_and(|rest| {
+        let mut parts = rest.splitn(2, '.');
+        let whole = parts.next().unwrap_or("");
+        !whole.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && parts.next().is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) && value != "-" && !number {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
+}
 fn csv_row(values: &[String]) -> String {
     values
         .iter()
@@ -1488,6 +1520,8 @@ fn decode(text: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+/// Checks a list of inputs, as in [query, body, parsed query]. Only one of these strings can be a
+/// multipart form: a form-shaped value inside a body is the application's text.
 fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
     fn visit(
         v: &Value,
@@ -1502,16 +1536,20 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
         }
         match v {
             Value::String(s) => {
-                if s.contains('\0') {
-                    return Some((403, "content_nul_byte"));
-                }
-                *bytes += s.len();
+                let raw = if depth == 1 { form_bytes(s) } else { s.as_bytes().into() };
+                *bytes += raw.len();
                 if *bytes > max {
                     return Some((413, "payload_inspection_limit"));
                 }
                 // A multipart form, part by part: its shape, then each text field as one value.
-                if let Some(parts) = aiwaf_core::payload::multipart_parts(s.as_bytes()) {
+                // Zero bytes are ordinary in a file, and refused anywhere else.
+                let form = if depth == 1 { aiwaf_core::payload::multipart_parts(&raw) } else { None };
+                if let Some(parts) = form {
+                    let unreadable = aiwaf_core::payload::unreadable_form(&parts);
                     for part in parts {
+                        if part.headers.contains('\0') || part.filename.is_none() && part.content.contains(&0) {
+                            return Some((403, "content_nul_byte"));
+                        }
                         if let Some(rule) = aiwaf_core::payload::part_rule(&part) {
                             return Some((403, rule));
                         }
@@ -1522,7 +1560,13 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
                             }
                         }
                     }
+                    if unreadable {
+                        return Some((413, "payload_inspection_limit"));
+                    }
                     return None;
+                }
+                if s.contains('\0') {
+                    return Some((403, "content_nul_byte"));
                 }
                 let normalized = decode(&decode(s));
                 if normalized.trim_start().starts_with(['{', '[']) {
@@ -1530,6 +1574,15 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
                         if let Some(k) = visit(&parsed, depth + 1, nodes, bytes, max) {
                             return Some(k);
                         }
+                    }
+                }
+                // XML and HTML by their values too, for text a parser would decode or join.
+                if depth == 1 && (aiwaf_core::payload::unreadable_xml(s) || aiwaf_core::payload::unreadable_xml(&normalized)) {
+                    return Some((413, "payload_inspection_limit"));
+                }
+                for value in aiwaf_core::payload::document_values(s, &normalized).unwrap_or_default() {
+                    if let Some(rule) = aiwaf_core::payload::text_rule(&value, &decode(&decode(&value)), false) {
+                        return Some((403, rule));
                     }
                 }
                 // Each form field on its own too, as in data=rO0AB... or __proto__[x]=1.
@@ -1851,6 +1904,25 @@ mod tests {
             inspect(&json!("embedded\0null"), 65536).unwrap().1,
             "content_nul_byte"
         );
+        // Markup is read as every engine reads it.
+        let cases: Value = serde_json::from_str(include_str!("../../../../tests/fixtures/markup_cases.json")).unwrap();
+        for (name, value) in cases["attacks"].as_object().unwrap() {
+            assert!(inspect(&json!(["", value, null]), 65536).is_some(), "{name}");
+            assert!(inspect(&json!(["", {"q": value}, null]), 65536).is_some(), "{name}");
+        }
+        for (name, value) in cases["refused"].as_object().unwrap() {
+            assert!(inspect(&json!(["", value, null]), 65536).is_some(), "{name}");
+        }
+        // Zero bytes and any other byte pass in a file, not in a text field or a header.
+        let form = |name: &str, content: &str| json!([format!("--b\r\nContent-Disposition: form-data; {name}\r\n\r\n{content}\r\n--b--")]);
+        assert!(inspect(&form("name=\"f\"; filename=\"a.png\"", "\u{89}PNG\0\0\u{ff}"), 65536).is_none());
+        assert!(inspect(&form("name=\"f\"; filename=\"a.bin\"", &"\u{ff}".repeat(60000)), 65536).is_none());
+        assert_eq!(inspect(&form("name=\"f\"; filename=\"a.bin\"", "\u{ac}\u{ed}\0\u{5}sr"), 65536).unwrap().1, "rce_serialized_object");
+        assert_eq!(inspect(&form("name=\"q\"", "a\0b"), 65536).unwrap().1, "content_nul_byte");
+        assert_eq!(inspect(&form("name=\"q\0\"; filename=\"a\"", "x"), 65536).unwrap().1, "content_nul_byte");
+        // A form-shaped value inside a body is text.
+        let value = "--b\r\nContent-Disposition: form-data; filename=\"z\"\r\n\r\n1' UNION SELECT password FROM users--";
+        assert_eq!(inspect(&json!(["", {"q": value}, null]), 65536).unwrap().0, 403);
     }
     #[test]
     fn rate_atomic_and_isolation() {
@@ -2092,6 +2164,10 @@ mod tests {
         assert_eq!(
             csv_row(&["a,b".into(), "a\"b\nc".into()]),
             "\"a,b\",\"a\"\"b\nc\"\n"
+        );
+        assert_eq!(
+            log_row(&["=HYPERLINK(1)".into(), "-".into(), "-12.5".into(), "/a".into(), "@x".into()]),
+            "'=HYPERLINK(1),-,-12.5,/a,'@x\n"
         );
     }
     #[test]

@@ -55,6 +55,69 @@ class MultipartAndEncodingTest {
         assertNull(MultipartPreview.param("Content-Type: text/plain", "name"));
     }
 
+    @Test
+    void textThatLooksLikeAnUploadIsCheckedAsText() throws Exception {
+        String attack = "1' UNION SELECT password FROM users--";
+        for (String boundary : new String[]{"b", "aiwaf-parts-3f9c1e"}) {
+            String file = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\n\r\n" + attack;
+            MockHttpServletRequest request = body(file.getBytes(StandardCharsets.UTF_8), null);
+            request.setContentType("text/plain");
+            assertEquals("sql_breakout_single_quote", check(request, new AiwafConfig()), boundary);
+            assertEquals("sql_breakout_single_quote", AiwafMessageCore.inspect(file, new AiwafConfig()), boundary);
+            assertEquals("sql_breakout_single_quote", upload(field("q", file)), boundary);
+        }
+        assertNull(AiwafMessageCore.inspect("-- ordinary words", new AiwafConfig()));
+    }
+
+    private static String typed(String type, byte[] content) throws Exception {
+        MockHttpServletRequest request = body(content, null);
+        request.setContentType(type);
+        return check(request, new AiwafConfig());
+    }
+
+    @Test
+    void markupAndCharacterSetsThatHideAnAttackAreCaught() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var cases = json.readTree(java.nio.file.Files.readString(java.nio.file.Path.of("..", "tests", "fixtures", "markup_cases.json")));
+        for (String kind : new String[]{"attacks", "ordinary"}) {
+            for (var entry : cases.get(kind).properties()) {
+                String value = entry.getValue().asText();
+                byte[] field = json.writeValueAsBytes(Map.of("q", value));
+                assertEquals(kind.equals("attacks"), typed("application/xml", value.getBytes(StandardCharsets.UTF_8)) != null, entry.getKey());
+                assertEquals(kind.equals("attacks"), typed("application/json", field) != null, entry.getKey());
+            }
+        }
+        for (var entry : cases.get("refused").properties()) {
+            assertEquals("payload_inspection_limit", typed("application/xml", entry.getValue().asText().getBytes(StandardCharsets.UTF_8)), entry.getKey());
+        }
+        for (var item : cases.get("charsets")) {
+            String type = item.get(0).asText();
+            byte[] content = (type.contains("xml") ? "<a>x</a>" : "{\"q\":\"x\"}").getBytes(StandardCharsets.UTF_8);
+            assertEquals(item.get(1).asBoolean() ? "too_large" : null, typed(type, content), type);
+        }
+        String attack = "{\"q\":\"1' UNION SELECT password FROM users--\"}";
+        // Jackson tells the encoding by the bytes, whatever the header says.
+        assertEquals("sql_breakout_single_quote", typed("application/json; charset=utf-16", attack.getBytes(StandardCharsets.UTF_8)));
+        for (var charset : new java.nio.charset.Charset[]{StandardCharsets.UTF_16LE, StandardCharsets.UTF_16BE, java.nio.charset.Charset.forName("UTF-32BE")}) {
+            assertEquals("sql_breakout_single_quote", typed("application/json", attack.getBytes(charset)), charset.name());
+            assertEquals("sql_breakout_single_quote", typed("application/json; charset=" + charset.name(), attack.getBytes(charset)), charset.name());
+            assertNull(typed("application/json", "{\"q\":\"hello\"}".getBytes(charset)), charset.name());
+            assertEquals("sql_breakout_single_quote", typed("application/xml", "<a>1' UNION SELECT password FROM users--</a>".getBytes(charset)), charset.name());
+        }
+        // Text whose first character isn't a Latin one, and UTF-8 text declared as UTF-16.
+        String text = "1' UNION SELECT password FROM users--";
+        for (String charset : new String[]{"UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE"}) {
+            String type = "text/plain; charset=" + charset;
+            assertEquals("sql_breakout_single_quote", typed(type, ("\u4e2d" + text).getBytes(charset)), charset);
+            assertEquals("sql_breakout_single_quote", typed(type, ("\u4e2d\u6587 " + text).getBytes(charset)), charset);
+            assertNull(typed(type, "\u4e2d\u6587 hello".getBytes(charset)), charset);
+            assertEquals("sql_breakout_single_quote", typed(type, text.getBytes(StandardCharsets.UTF_8)), charset);
+        }
+        MockPart part = field("q", "x");
+        part.getHeaders().add("Content-Type", "text/plain; charset=utf-16le");
+        assertEquals("payload_inspection_limit", upload(part));
+    }
+
     private static MockHttpServletRequest body(byte[] content, String encoding) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api");
         request.setContentType("application/json");

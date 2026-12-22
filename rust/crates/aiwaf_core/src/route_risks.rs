@@ -488,7 +488,7 @@ fn fields(query: &str, body: &[u8]) -> Fields {
 }
 
 fn high_confidence(value: &str, budget: usize) -> Option<String> {
-    crate::payload::inspect_sql(b"", value.as_bytes(), budget, false)
+    crate::payload::inspect_sql_text(value, budget)
         .map(|(rule, _)| rule)
         .filter(|rule| !RELAXED_RULES.contains(&rule.as_str()))
 }

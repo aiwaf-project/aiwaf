@@ -1,0 +1,117 @@
+{
+  "_comment": "Multipart bodies parsers read differently. {pad} is a file's content: try it short and past the budget. Each of refused hides a field q from a lenient check.",
+  "refused": [
+    [
+      "filename in another header",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nX-A: filename\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "filename inside a quoted parameter",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"; x=\"a; filename=b\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "two dispositions",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "bare LF lines",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\nContent-Disposition: form-data; name=\"q\"\n\n1' UNION SELECT password FROM users--\n--XyZ123--\n"
+    ],
+    [
+      "bare LF before the boundary",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "no line break before the boundary",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "bare LF inside headers",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\n\n1' UNION SELECT password FROM users--\r\nX: y\r\n\r\nz\r\n--XyZ123--\r\n"
+    ],
+    [
+      "part after the closing boundary",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123--\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "boundary with a suffix",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123zz\r\nContent-Disposition: form-data; name=\"f\"; filename=\"b\"\r\n\r\n\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "boundary in a quoted parameter",
+      "multipart/form-data; x=\"; boundary=fake\"; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "two boundaries",
+      "multipart/form-data; boundary=fake; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "extended boundary",
+      "multipart/form-data; boundary*=utf-8''XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "base64 field",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nContent-Transfer-Encoding: base64\r\n\r\nMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLQ==\r\n--XyZ123--\r\n"
+    ],
+    [
+      "another boundary first",
+      "multipart/form-data; boundary=XyZ123",
+      "--fake\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "space after the boundary",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nx\r\n--XyZ123 \r\nContent-Disposition: form-data; name=\"g\"; filename=\"b\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "field in UTF-16",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nContent-Type: text/plain; charset=utf-16le\r\n\r\n1\u0000'\u0000 \u0000U\u0000N\u0000I\u0000O\u0000N\u0000 \u0000S\u0000E\u0000L\u0000E\u0000C\u0000T\u0000 \u0000p\u0000a\u0000s\u0000s\u0000w\u0000o\u0000r\u0000d\u0000 \u0000F\u0000R\u0000O\u0000M\u0000 \u0000u\u0000s\u0000e\u0000r\u0000s\u0000-\u0000-\u0000\r\n--XyZ123--\r\n"
+    ],
+    [
+      "field in UTF-7",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nContent-Type: text/plain; charset=\"UTF-7\"\r\n\r\n1+ACc- UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ]
+  ],
+  "passed": [
+    [
+      "quoted boundary",
+      "multipart/form-data; boundary=\"XyZ123\"",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
+      "charset first",
+      "multipart/form-data; charset=utf-8; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
+      "escaped quote in a file name",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\\\"b.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
+      "8bit field",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nContent-Transfer-Encoding: 8bit\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
+      "field with an ordinary character set",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ]
+  ]
+}

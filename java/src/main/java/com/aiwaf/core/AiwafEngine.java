@@ -416,7 +416,7 @@ public final class AiwafEngine {
     }
 
     public boolean isPathExempted(AiwafRequest req) {
-        return config.isAutoExemptPath(req.path())
+        return (req.autoExemptAllowed() && config.isAutoExemptPath(req.path()))
                 || ExemptionsCore.isPathExempt(req.path(), config.exemptPaths, config.exemptAllowWildcards, config.exemptAllowPrefix)
                 || readStore("path exemptions", false, () -> runtimeStorage.pathExemptionStore()
                         .isExempted(req.path(), config.exemptAllowWildcards, config.exemptAllowPrefix));

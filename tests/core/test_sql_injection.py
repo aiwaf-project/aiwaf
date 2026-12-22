@@ -1,3 +1,5 @@
+from pathlib import Path
+import json
 import asyncio
 import io
 import unittest
@@ -264,8 +266,8 @@ def test_json_looking_bodies_of_any_type_are_inspected():
              ("application/octet-stream", b"  [" + _SNIFF_INJECTION + b"]", "POST", True),
              ("text/plain", b"plain words, it's fine", "POST", False),
              ("application/octet-stream", b"\x89PNG" + b"x" * 200000, "POST", False),
-             ("text/plain", _SNIFF_INJECTION, "GET", False),
-             ("text/plain", _SNIFF_INJECTION + b" " * 70000, "POST", False)]
+             ("text/plain", _SNIFF_INJECTION, "GET", True),
+             ("text/plain", _SNIFF_INJECTION + b" " * 70000, "POST", True)]
     for content_type, body, method, refused in cases:
         with app.test_request_context("/echo", method=method, data=body, content_type=content_type or None):
             finding = _sql.inspect_wsgi_request(request, policy)
@@ -295,3 +297,349 @@ async def _async_pop(messages):
 def asyncio_run(coroutine):
     import asyncio
     return asyncio.run(coroutine)
+
+
+_LATE_ATTACK = "1' UNION SELECT password FROM users--"
+
+
+def _late_form(value, pad=70000):
+    return (b'--b0\r\nContent-Disposition: form-data; name="f"; filename="a.bin"\r\n\r\n' + b"A" * pad
+            + b'\r\n--b0\r\nContent-Disposition: form-data; name="q"\r\n\r\n' + value.encode() + b"\r\n--b0--\r\n")
+
+
+def test_a_multipart_field_after_the_checked_start_is_checked_as_it_is_read():
+    from werkzeug.exceptions import Forbidden, RequestEntityTooLarge
+    policy = SQLInjectionPolicy(max_bytes=1024)
+    # After a large file, and in the bytes read past the checked start.
+    for value, pad, refused in ((_LATE_ATTACK, 70000, Forbidden), (_LATE_ATTACK, 950, Forbidden), ("x" * 5000, 70000, RequestEntityTooLarge)):
+        request = SimpleNamespace(query_string=b"", content_type="multipart/form-data; boundary=b0", stream=io.BytesIO(_late_form(value, pad)))
+        assert inspect_wsgi_request(request, policy) is None
+        with _pytest.raises(refused):
+            request.stream.read()
+    raw = _late_form("hello")
+    request = SimpleNamespace(query_string=b"", content_type='multipart/form-data; boundary="b0"', stream=io.BytesIO(raw))
+    assert inspect_wsgi_request(request, policy) is None
+    assert request.stream.read() == raw
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_flask_refuses_a_multipart_field_after_a_large_file(tmp_path, native):
+    flask = _pytest.importorskip("flask")
+    from aiwaf.flask import AIWAF
+    app = flask.Flask(__name__)
+    app.config.update(AIWAF_DATA_DIR=str(tmp_path), AIWAF_LOG_DIR=str(tmp_path), TESTING=True, AIWAF_NATIVE_PIPELINE=native)
+    seen = []
+
+    @app.post("/upload")
+    def upload():
+        seen.append(flask.request.form.get("q"))
+        return {"q": seen[-1]}
+
+    AIWAF(app)
+    client = app.test_client()
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", "Accept": "text/html",
+               "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    post = lambda value, n: client.post("/upload", data=_late_form(value), content_type="multipart/form-data; boundary=b0",
+                                        headers={**headers, "X-Forwarded-For": "203.0.113.%d" % n})
+    refused = post(_LATE_ATTACK, 1)
+    assert (refused.status_code, refused.get_json()) == (403, {"error": "sql_breakout_single_quote"})
+    assert post("hello", 2).get_json() == {"q": "hello"}
+    assert seen == ["hello"]
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_fastapi_refuses_a_multipart_field_after_a_large_file(tmp_path, monkeypatch, native):
+    fastapi = _pytest.importorskip("fastapi")
+    _pytest.importorskip("multipart")
+    from starlette.testclient import TestClient
+    from aiwaf.fast import AIWAF
+    monkeypatch.setenv("AIWAF_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIWAF_LOG_DIR", str(tmp_path))
+    app = fastapi.FastAPI()
+    seen = []
+
+    @app.post("/upload")
+    async def upload(request: fastapi.Request):
+        form = await request.form()
+        seen.append(form.get("q"))
+        return {"q": seen[-1]}
+
+    AIWAF(app, native_pipeline=None if native else False)
+    client = TestClient(app)
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", "Accept": "text/html",
+               "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive",
+               "Content-Type": "multipart/form-data; boundary=b0"}
+    refused = client.post("/upload", content=_late_form(_LATE_ATTACK), headers={**headers, "X-Forwarded-For": "203.0.113.11"})
+    assert refused.status_code == 403
+    assert "sql_breakout_single_quote" in refused.text
+    assert client.post("/upload", content=_late_form("hello"), headers={**headers, "X-Forwarded-For": "203.0.113.12"}).json() == {"q": "hello"}
+    assert _LATE_ATTACK not in seen
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_a_byte_order_mark_doesnt_hide_a_json_body_of_another_type(tmp_path, native):
+    flask = _pytest.importorskip("flask")
+    from aiwaf.flask import AIWAF
+    app = flask.Flask(__name__)
+    app.config.update(AIWAF_DATA_DIR=str(tmp_path), AIWAF_LOG_DIR=str(tmp_path), TESTING=True, AIWAF_NATIVE_PIPELINE=native)
+
+    @app.post("/f")
+    def echo():
+        return {"q": (flask.request.get_json(force=True, silent=True) or {}).get("q")}
+
+    AIWAF(app)
+    client = app.test_client()
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", "Accept": "text/html",
+               "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    text = _json.dumps({"q": _LATE_ATTACK})
+    bodies = (b"\xef\xbb\xbf" + text.encode(), text.encode("utf-16"), text.encode("utf-32"),
+              text.encode("utf-16-be"), text.encode("utf-32-le"))
+    for n, body in enumerate(bodies):
+        response = client.post("/f", data=body, content_type="text/plain", headers={**headers, "X-Forwarded-For": "203.0.113.%d" % (40 + n)})
+        assert response.status_code == 403, body[:8]
+    ordinary = _json.dumps({"q": "hello"}).encode("utf-16")
+    assert client.post("/f", data=ordinary, content_type="text/plain", headers={**headers, "X-Forwarded-For": "203.0.113.60"}).get_json() == {"q": "hello"}
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_client_values_a_spreadsheet_would_run_are_logged_as_text(tmp_path, native):
+    flask = _pytest.importorskip("flask")
+    from aiwaf.flask import AIWAF
+    app = flask.Flask(__name__)
+    app.config.update(AIWAF_DATA_DIR=str(tmp_path), AIWAF_LOG_DIR=str(tmp_path), TESTING=True, AIWAF_NATIVE_PIPELINE=native)
+
+    @app.get("/<path:p>")
+    def page(p):
+        return "ok"
+
+    AIWAF(app)
+    app.test_client().get("/=1+2", headers={"User-Agent": '=HYPERLINK("http://example.invalid";"x")', "Accept": "text/html",
+                                            "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive"})
+    logs = "".join(path.read_text() for path in tmp_path.rglob("*.csv"))
+    assert '"\'=HYPERLINK(""http://example.invalid"";""x"")"' in logs
+    assert '"=HYPERLINK' not in logs
+
+
+def test_log_cells_keep_dashes_and_numbers():
+    from aiwaf.core.native_runtime import csv_log_values
+    assert csv_log_values(["-", "-1.5", "+1", "@x", "\tx", "/a", None, 3]) == ["-", "-1.5", "'+1", "'@x", "'\tx", "/a", "", "3"]
+
+
+def test_shared_multipart_upload_cases():
+    cases = _json.loads((_Path(__file__).resolve().parents[1] / "fixtures" / "rce_cases.json").read_text())
+    policy = SQLInjectionPolicy()
+    boundary = "multipart/form-data; boundary=----aiwafBoundary7MA4YWxk"
+
+    def found(body):
+        request = SimpleNamespace(query_string=b"", content_type=boundary, stream=io.BytesIO(body.encode()))
+        return inspect_wsgi_request(request, policy)
+
+    for body, rule in cases["multipart_attacks"]:
+        assert getattr(found(body), "rule", None) == rule, body[:120]
+    for body in cases["ordinary_multipart"]:
+        assert found(body) is None, body[:120]
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_json_bodies_of_another_type_are_checked_on_any_method(tmp_path, native):
+    flask = _pytest.importorskip("flask")
+    from aiwaf.flask import AIWAF
+    app = flask.Flask(__name__)
+    app.config.update(AIWAF_DATA_DIR=str(tmp_path), AIWAF_LOG_DIR=str(tmp_path), TESTING=True, AIWAF_NATIVE_PIPELINE=native)
+
+    @app.route("/f", methods=["GET", "OPTIONS"])
+    def echo():
+        return {"q": (flask.request.get_json(force=True, silent=True) or {}).get("q")}
+
+    AIWAF(app)
+    client = app.test_client()
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", "Accept": "text/html",
+               "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    body = _json.dumps({"q": _LATE_ATTACK})
+    for n, method in enumerate(("GET", "OPTIONS")):
+        response = client.open("/f", method=method, data=body, content_type="text/plain",
+                               headers={**headers, "X-Forwarded-For": "203.0.113.%d" % (70 + n)})
+        assert response.status_code == 403, method
+    assert client.get("/f", headers={**headers, "X-Forwarded-For": "203.0.113.80"}).status_code == 200
+
+
+_SHAPES = _json.loads((_FIXTURES / "multipart_shape_cases.json").read_text())
+
+
+def _parsed_by(framework, content_type, body, mode="block"):
+    """What the app gets in q after AIWAF: its value, or "refused"."""
+    policy = _sql.SQLInjectionPolicy(mode)
+    if framework == "flask":
+        from flask import Flask, request
+        from werkzeug.exceptions import HTTPException
+        with Flask(__name__).test_request_context("/", method="POST", data=body, content_type=content_type):
+            try:
+                return "refused" if _sql.inspect_wsgi_request(request, policy) else request.form.get("q")
+            except HTTPException:
+                return "refused"
+    from python_multipart.exceptions import MultipartParseError
+    from starlette.exceptions import HTTPException
+    from starlette.formparsers import MultiPartException
+    from starlette.requests import Request
+    chunks = [body[i:i + 16384] for i in range(0, len(body), 16384)]
+
+    async def receive():
+        return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+
+    async def run():
+        request = Request({"type": "http", "method": "POST", "path": "/", "query_string": b"",
+                           "headers": [(b"content-type", content_type.encode())]}, receive)
+        try:
+            return "refused" if await _sql.inspect_asgi_request(request, policy) else (await request.form()).get("q")
+        except (HTTPException, MultiPartException, MultipartParseError):  # The last two: Starlette's own refusal.
+            return "refused"
+    return asyncio.run(run())
+
+
+@_pytest.mark.parametrize("framework", ["flask", "starlette"])
+@_pytest.mark.parametrize("pad", [10, 100000])
+def test_forms_parsers_read_differently_are_refused(framework, pad):
+    for name, content_type, body in _SHAPES["refused"]:
+        assert _parsed_by(framework, content_type, body.replace("{pad}", "A" * pad).encode()) == "refused", name
+    for name, content_type, body in _SHAPES["passed"]:
+        assert _parsed_by(framework, content_type, body.replace("{pad}", "A" * pad).encode()) == "hello", name
+
+
+@_pytest.mark.parametrize("framework", ["flask", "starlette"])
+def test_monitor_mode_passes_a_large_text_field(framework):
+    body = _late_form("a " * 50000, 100000)
+    assert len(_parsed_by(framework, "multipart/form-data; boundary=b0", body, "monitor")) == 100000
+    assert _parsed_by(framework, "multipart/form-data; boundary=b0", body) == "refused"
+
+
+_LOOKALIKE = "--b\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\n\r\n"
+_LOOKALIKE_ATTACK = "1' UNION SELECT password FROM users--"
+
+
+def _lookalike_cases():
+    import gzip
+    from urllib.parse import quote
+    form = (_LOOKALIKE + "&q=" + quote(_LOOKALIKE_ATTACK)).encode()
+    nested = ("--o\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n" + _LOOKALIKE + _LOOKALIKE_ATTACK + "\r\n--o--\r\n").encode()
+    urlencoded = "application/x-www-form-urlencoded"
+    return [(form, urlencoded, {}), (b"\r\n" + form, urlencoded, {}), (gzip.compress(form), urlencoded, {"Content-Encoding": "gzip"}),
+            (nested, "multipart/form-data; boundary=o", {})]
+
+
+def test_text_that_looks_like_an_upload_is_checked_as_text():
+    from flask import Flask, request
+    from aiwaf.core.sql_injection import SQLInjectionPolicy, inspect_wsgi_request
+    from aiwaf.core.websocket import inspect_message
+    policy = SQLInjectionPolicy("block")
+    for body, kind, headers in _lookalike_cases():
+        with Flask("x").test_request_context("/", method="POST", data=body, content_type=kind, headers=headers):
+            assert inspect_wsgi_request(request, policy).status == 403, body
+    with Flask("x").test_request_context("/", method="POST", data=b"--note=hello&q=ordinary words", content_type="application/x-www-form-urlencoded"):
+        assert inspect_wsgi_request(request, policy) is None
+        assert request.form.to_dict() == {"--note": "hello", "q": "ordinary words"}
+    assert inspect_message(_LOOKALIKE + _LOOKALIKE_ATTACK).status == 403
+    assert inspect_message("-- ordinary words") is None
+
+
+def test_asgi_text_that_looks_like_an_upload_is_checked_as_text():
+    import asyncio
+    from starlette.requests import Request
+    from aiwaf.core.sql_injection import SQLInjectionPolicy, inspect_asgi_request
+
+    async def finding(body, kind, headers):
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+        pairs = [(b"content-type", kind.encode()), (b"content-length", str(len(body)).encode())]
+        pairs += [(name.lower().encode(), value.encode()) for name, value in headers.items()]
+        scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": pairs}
+        return await inspect_asgi_request(Request(scope, receive), SQLInjectionPolicy("block"))
+
+    for case in _lookalike_cases():
+        assert asyncio.run(finding(*case)).status == 403, case
+
+
+_MARKUP = json.loads((Path(__file__).parents[1] / "fixtures" / "markup_cases.json").read_text(encoding="utf-8"))
+
+
+def _wsgi_finding(body, content_type):
+    from flask import Flask, request
+    from aiwaf.core.sql_injection import SQLInjectionPolicy, inspect_wsgi_request
+    with Flask("x").test_request_context("/", method="POST", data=body, content_type=content_type):
+        return inspect_wsgi_request(request, SQLInjectionPolicy("block"))
+
+
+def test_shared_markup_cases():
+    for kind, attack in (("attacks", True), ("ordinary", False)):
+        for name, value in _MARKUP[kind].items():
+            assert bool(_wsgi_finding(value.encode(), "application/xml")) is attack, name
+            assert bool(_wsgi_finding(json.dumps({"q": value}).encode(), "application/json")) is attack, name
+    for name, value in _MARKUP["refused"].items():
+        assert _wsgi_finding(value.encode(), "application/xml").status == 413, name
+
+
+def test_character_sets_that_hide_an_attack_are_refused():
+    import asyncio
+    from starlette.requests import Request
+    from aiwaf.core.sql_injection import SQLInjectionPolicy, inspect_asgi_request
+    attack = "1' UNION SELECT password FROM users--"
+
+    async def asgi(body, content_type):
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+        request = Request({"type": "http", "method": "POST", "path": "/", "query_string": b"",
+                           "headers": [(b"content-type", content_type.encode())]}, receive)
+        return await inspect_asgi_request(request, SQLInjectionPolicy("block")), (await request.form()).get("q")
+
+    for content_type, refused in _MARKUP["charsets"]:
+        body = b"<a>x</a>" if "xml" in content_type else b'{"q": "x"}'
+        assert bool(_wsgi_finding(body, content_type)) is refused, content_type
+    for charset in ("utf-16", "utf-16le", "utf-32", "cp037"):
+        # Starlette decodes the whole form with its character set.
+        body = (b'--b\r\nContent-Disposition: form-data; name="' + ("q".encode(charset) if charset == "cp037" else b"q")
+                + b'"\r\n\r\n' + attack.encode(charset) + b"\r\n--b--\r\n")
+        finding, seen = asyncio.run(asgi(body, f"multipart/form-data; boundary=b; charset={charset}"))
+        assert seen == attack and finding.status == 413, charset
+    # JSON may be UTF-16, which aiwaf-rust reads.
+    assert _wsgi_finding(json.dumps({"q": attack}).encode("utf-16le"), "application/json; charset=utf-16le").status == 403
+    assert _wsgi_finding(json.dumps({"q": "hello"}).encode("utf-16le"), "application/json; charset=utf-16le") is None
+    assert _wsgi_finding(b"+AHsAIg-q+ACI-:1}", "text/plain; charset=utf-7").status == 413
+
+
+@_pytest.mark.parametrize("native", [True, False])
+def test_leading_whitespace_doesnt_hide_a_json_body_of_another_type(tmp_path, native):
+    flask = _pytest.importorskip("flask")
+    from aiwaf.flask import AIWAF
+    app = flask.Flask(__name__)
+    app.config.update(AIWAF_USE_CSV=native, AIWAF_DATA_DIR=str(tmp_path), AIWAF_TRUSTED_PROXIES=["127.0.0.1"], AIWAF_LOG_DIR=str(tmp_path))
+    AIWAF(app, middlewares=["ip_keyword_block"])
+
+    @app.post("/f")
+    def echo():
+        return {"n": len(flask.request.get_data())}
+
+    attack = b'{"q": "1\' UNION SELECT password FROM users--"}'
+    client = app.test_client()
+    cases = [(b" " * 70 + attack, 403), (b"\r\n\t " * 500 + attack, 403), (b"\xef\xbb\xbf" + b" " * 70 + attack, 403),
+             (b" " * 70000 + attack, 413), (b" " * 70 + b'{"q": "hello"}', 200), (b" " * 70 + b"plain words", 200), (b"\0" * 70000, 200)]
+    for n, (body, status) in enumerate(cases):
+        response = client.post("/f", data=body, content_type="text/plain", headers={"X-Forwarded-For": "203.0.113.%d" % (100 + n)})
+        assert response.status_code == status, (n, response.status_code)
+
+
+def test_a_character_set_is_refused_only_with_a_body():
+    import asyncio
+    form = "application/x-www-form-urlencoded; charset=GBK"
+    assert _wsgi_finding(b"", form) is None
+    assert _wsgi_finding(b"q=1", form).status == 413
+
+    async def finding(messages):
+        from starlette.requests import Request
+        queue = list(messages)
+
+        async def receive():
+            return queue.pop(0)
+        scope = {"type": "http", "method": "GET", "path": "/", "query_string": b"", "headers": [(b"content-type", form.encode())]}
+        return await _sql.inspect_asgi_request(Request(scope, receive), _sql.SQLInjectionPolicy("block"))
+    assert asyncio.run(finding([{"type": "http.request", "body": b"", "more_body": False}])) is None
+    assert asyncio.run(finding([{"type": "http.request", "body": b"", "more_body": True},
+                                {"type": "http.request", "body": b"q=1", "more_body": False}])).status == 413

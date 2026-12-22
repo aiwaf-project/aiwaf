@@ -454,7 +454,9 @@ public final class SqlTokenizerCore {
             return breaksOut(rest, numeric, commentOk);
         }
         boolean connector = isKeyword(first, CONNECTORS)
-                || (!numeric && first.kind() == 'o' && OPERATOR_CONNECTORS.contains(first.text()));
+                || (!numeric && first.kind() == 'o' && OPERATOR_CONNECTORS.contains(first.text()))
+                // MySQL's || and && after a number, as in 1 || 1.
+                || (numeric && first.kind() == 'o' && (first.text().equals("||") || first.text().equals("&&")));
         if (!connector) {
             // A binary operator and a value count when a comment then hides the rest, as in
             // x'|email--. Not ~ or !, which take no left side, and not ASCII art such as '-----.
@@ -479,7 +481,20 @@ public final class SqlTokenizerCore {
         // ORDER BY and a column number counts columns for a UNION, as in -8970) ORDER BY 3631.
         if (first.text().equals("order") && rest.size() > 1 && rest.get(1).kind() == 'n' && valid(rest)) return true;
         // After a bare number, the connector alone isn't enough: "1 like this" is valid SQL too.
-        return valid(rest) && strong(numeric ? rest : tokens.subList(index, tokens.size()));
+        return valid(rest) && (strong(numeric ? rest : tokens.subList(index, tokens.size()))
+                || (numeric && numericTautology(first, rest)));
+    }
+
+    /**
+     * After a number, a condition that holds without a comparison, as in 1 OR TRUE, 1 || 1 or
+     * 1 XOR 0. "1 or 2 people" stays text: OR and AND need a TRUE or FALSE after them.
+     */
+    private static boolean numericTautology(Token first, List<Token> rest) {
+        if (Set.of("xor", "||", "&&").contains(first.text())) return true;
+        for (Token token : rest) {
+            if (isKeyword(token, Set.of("true", "false"))) return true;
+        }
+        return false;
     }
 
     private static int closingQuote(int[] chars, int quote, boolean backslash) {

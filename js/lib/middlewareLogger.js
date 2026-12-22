@@ -17,6 +17,13 @@ function escapeCsv(value) {
   return str;
 }
 
+// A cell as text a spreadsheet won't run: one starting with =, +, -, @, a tab or a carriage
+// return gets a leading apostrophe, as PHP's and Java's logs do. "-" and negative numbers are kept.
+function logCell(value) {
+  const text = String(value);
+  return /^[=+\-@\t\r]/.test(text) && text !== '-' && !/^-?\d+(\.\d+)?$/.test(text) ? `'${text}` : text;
+}
+
 function csvLineFromEvent(event) {
   const cells = [
     event.timestamp || '',
@@ -30,7 +37,7 @@ function csvLineFromEvent(event) {
     event.country || '',
     event.userAgent || ''
   ];
-  return `${cells.map(escapeCsv).join(',')}\n`;
+  return `${cells.map(logCell).map(escapeCsv).join(',')}\n`;
 }
 
 function writeCsvEvent(event) {

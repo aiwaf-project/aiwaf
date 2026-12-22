@@ -338,26 +338,68 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     memchr::memmem::find(&haystack[from..], needle).map(|at| at + from)
 }
 
-fn disposition_param(headers: &str, key: &str) -> Option<String> {
-    let lower = headers.to_ascii_lowercase();
-    let line = lower.lines().position(|line| line.trim_start().starts_with("content-disposition"))?;
-    let original = headers.lines().nth(line)?;
-    let lowered = original.to_ascii_lowercase();
-    let mut at = 0;
-    while let Some(found) = lowered[at..].find(key) {
-        let start = at + found;
-        at = start + key.len();
-        // A whole parameter, so name= isn't read from filename=.
-        if start > 0 && !matches!(lowered.as_bytes()[start - 1], b';' | b' ' | b'\t') {
-            continue;
+/// The Content-Disposition lines of a part's headers. Some parsers end a line at a bare CR.
+fn disposition_lines(headers: &str) -> Vec<&str> {
+    headers
+        .split(['\r', '\n'])
+        .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("content-disposition"))
+        .collect()
+}
+
+/// A parameter outside any quoted value. `escapes` reads \" inside quotes as a quote character,
+/// which only some parsers do.
+fn param(line: &str, key: &str, escapes: bool) -> Option<String> {
+    let (mut quoted, mut escaped) = (false, false);
+    let parameters = line.split(|c: char| {
+        if escaped {
+            escaped = false;
+            return false;
         }
-        let rest = original[at..].trim_start().strip_prefix('=')?.trim_start();
-        return Some(match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split('"').next().unwrap_or_default().to_owned(),
-            None => rest.split(';').next().unwrap_or_default().trim().to_owned(),
-        });
+        match c {
+            '\\' if escapes && quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        c == ';' && !quoted
+    });
+    for parameter in parameters.skip(1) {
+        let Some((name, value)) = parameter.split_once('=') else { continue };
+        if name.trim().eq_ignore_ascii_case(key) {
+            let value = value.trim();
+            return Some(match value.strip_prefix('"') {
+                Some(rest) => rest.split('"').next().unwrap_or_default().to_owned(),
+                None => value.to_owned(),
+            });
+        }
     }
     None
+}
+
+/// A part's file name, when every parser sees one: a value taken for a file isn't checked as text.
+fn file_name(line: &str) -> Option<String> {
+    ["filename*", "filename"]
+        .into_iter()
+        .find_map(|key| param(line, key, true).and_then(|_| param(line, key, false)))
+}
+
+/// Parts read from one form. A form with more can't be checked whole.
+const MAX_PARTS: usize = 1024;
+
+/// True when a form can't be checked as the application may read it: too many parts, a part with
+/// two Content-Disposition headers, or a text field sent encoded or in a character set that hides an
+/// attack, which some parsers decode.
+pub fn unreadable_form(parts: &[Part]) -> bool {
+    parts.len() > MAX_PARTS
+        || parts.iter().any(|part| {
+            disposition_lines(&part.headers).len() > 1
+                || part.filename.is_none()
+                    && part.headers.split(['\r', '\n']).any(|line| {
+                        let line = line.to_ascii_lowercase();
+                        let line = line.trim_start();
+                        line.starts_with("content-transfer-encoding") && (line.contains("base64") || line.contains("quoted-printable"))
+                            || line.starts_with("content-type") && unreadable_charset(line)
+                    })
+        })
 }
 
 /// The parts of a multipart/form-data body, found by its opening boundary line, or None when
@@ -377,7 +419,7 @@ pub fn multipart_parts(raw: &[u8]) -> Option<Vec<Part>> {
     delimiter.extend_from_slice(boundary);
     let mut parts = Vec::new();
     let mut at = line_end + 1;
-    while parts.len() < 1024 && at < body.len() {
+    while parts.len() <= MAX_PARTS && at < body.len() {
         let end = find(body, &delimiter, at).unwrap_or(body.len());
         let chunk = &body[at..end];
         let (head, content) = match find(chunk, b"\r\n\r\n", 0) {
@@ -392,9 +434,10 @@ pub fn multipart_parts(raw: &[u8]) -> Option<Vec<Part>> {
             return None;
         }
         let content = content.strip_suffix(b"\r").unwrap_or(content).to_vec();
+        let disposition = disposition_lines(&headers).first().copied();
         parts.push(Part {
-            name: disposition_param(&headers, "name").unwrap_or_default(),
-            filename: disposition_param(&headers, "filename*").or_else(|| disposition_param(&headers, "filename")),
+            name: disposition.and_then(|line| param(line, "name", false)).unwrap_or_default(),
+            filename: disposition.and_then(file_name),
             headers,
             content,
         });
@@ -447,7 +490,7 @@ pub fn inspect_sql_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a s
                 let (key, item) = pair.trim().split_once('=').unwrap_or(("", pair.trim()));
                 crate::sql::classify(key.trim())
                     .map(|rule| (rule.to_owned(), 403))
-                    .or_else(|| inspect_sql(b"", item.trim().as_bytes(), budget, false))
+                    .or_else(|| inspect_sql_text(item.trim(), budget))
             }),
             "referer" | "x-original-url" | "x-rewrite-url" => {
                 let (address, query) = value.split_once('?').unwrap_or((value, ""));
@@ -468,19 +511,269 @@ pub fn inspect_sql_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a s
     None
 }
 
-/// Returns the attribute values and text of an XML document, bounded to 512 values.
-fn xml_values(text: &str) -> Vec<String> {
-    static VALUES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern = VALUES.get_or_init(|| {
-        regex::Regex::new(r#"=\s*"([^"]*)"|=\s*'([^']*)'|>([^<]+)<"#).unwrap()
-    });
-    pattern
-        .captures_iter(text)
-        .filter_map(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
-        .map(|m| m.as_str().trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .take(512)
-        .collect()
+/// True for a character set in which every ASCII byte is that ASCII character, so a value reads the
+/// same here as in an application that decodes it. In UTF-7 or EBCDIC an attack looks like
+/// ordinary text here.
+pub fn readable_charset(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            regex::Regex::new(r"(?i)^(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\d{1,2}|latin[-_]?1|(?:windows-|cp)125\d|koi8-[ru])?$").unwrap()
+        })
+        .is_match(name.trim())
+}
+
+/// True when a header line names a character set that can't be checked, as in charset=utf-7.
+fn unreadable_charset(line: &str) -> bool {
+    static CHARSET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    CHARSET
+        .get_or_init(|| regex::Regex::new(r#"(?i)[;\s]charset(\*[^=;]*)?\s*=\s*(?:"([^"]*)"?|([^;]*))"#).unwrap())
+        .captures_iter(line)
+        .any(|c| c.get(1).is_some() || !readable_charset(c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str())))
+}
+
+/// True when an XML document can't be checked as a parser reads it: it defines its own entities,
+/// which can spell anything, or names a character set in which ASCII isn't itself.
+pub fn unreadable_xml(text: &str) -> bool {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if !text.starts_with('<') {
+        return false;
+    }
+    static ENTITY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static ENCODING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    ENTITY.get_or_init(|| regex::Regex::new(r"(?is)<!DOCTYPE.*<!ENTITY").unwrap()).is_match(text)
+        || ENCODING
+            .get_or_init(|| regex::Regex::new(r#"(?i)^<\?xml\s[^>]*?encoding\s*=\s*["']([^"'>]*)"#).unwrap())
+            .captures(text)
+            .is_some_and(|c| {
+                let name = c[1].to_ascii_lowercase();
+                !readable_charset(&name) && !["utf-16", "utf-16le", "utf-16be", "utf-32", "utf-32le", "utf-32be"].contains(&name.as_str())
+            })
+}
+
+/// The end of the tag that starts at `at`, and its quoted or bare attribute values, or None when it
+/// isn't well formed. Names can't hold a quote or parenthesis, so nothing in them can be an attack.
+fn tag(b: &[u8], at: usize, steps: &mut usize) -> Option<(usize, Vec<(usize, usize)>)> {
+    let space = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_whitespace());
+    let mut i = at + 1;
+    let instruction = b.get(i) == Some(&b'?');
+    let doctype = b.get(i..i + 8).is_some_and(|s| s.eq_ignore_ascii_case(b"!doctype"));
+    if instruction || doctype || b.get(i) == Some(&b'/') {
+        i += 1;
+    }
+    if !b.get(i).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b':') || *c >= 0x80) {
+        return None;
+    }
+    while b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-') || *c >= 0x80) {
+        i += 1;
+    }
+    let mut values = Vec::new();
+    loop {
+        while space(i) {
+            i += 1;
+        }
+        *steps += 1;
+        match b.get(i)? {
+            b'>' if !instruction => return Some((i + 1, values)),
+            b'/' | b'?' if b.get(i + 1) == Some(&b'>') => return Some((i + 2, values)),
+            quote @ (b'"' | b'\'') if doctype => {
+                let close = find(b, &[*quote], i + 1)?;
+                values.push((i, close));
+                i = close + 1;
+                continue;
+            }
+            _ => (),
+        }
+        let name = i;
+        while b.get(i).is_some_and(|c| !c.is_ascii_whitespace() && !b"\"'<>/=();`?".contains(c)) {
+            i += 1;
+        }
+        if i == name {
+            return None;
+        }
+        *steps += i - name;
+        let mut next = i;
+        while space(next) {
+            next += 1;
+        }
+        if b.get(next) != Some(&b'=') {
+            continue;
+        }
+        i = next + 1;
+        while space(i) {
+            i += 1;
+        }
+        let start = i;
+        if let Some(quote @ (b'"' | b'\'')) = b.get(i) {
+            i = find(b, &[*quote], i + 1)?;
+            values.push((start, i));
+            i += 1;
+        } else {
+            while b.get(i).is_some_and(|c| !c.is_ascii_whitespace() && !b"\"'<>()`".contains(c)) {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            values.push((start, i));
+        }
+        *steps += i - start;
+    }
+}
+
+/// Text with XML's character references and five named entities replaced, as in &#39;.
+fn resolved(text: &str) -> String {
+    static REFERENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    REFERENCE
+        .get_or_init(|| regex::Regex::new(r"&(?:#(\d{1,16})|#[xX]([0-9a-fA-F]{1,16})|(lt|gt|amp|quot|apos));?").unwrap())
+        .replace_all(text, |c: &regex::Captures| {
+            let code = match (c.get(1), c.get(2)) {
+                (Some(m), _) => m.as_str().parse::<u64>().ok(),
+                (_, Some(m)) => u64::from_str_radix(m.as_str(), 16).ok(),
+                _ => return match &c[3] { "lt" => "<", "gt" => ">", "amp" => "&", "quot" => "\"", _ => "'" }.to_owned(),
+            };
+            code.and_then(|n| u32::try_from(n).ok()).and_then(char::from_u32).unwrap_or('\u{fffd}').to_string()
+        })
+        .into_owned()
+}
+
+/// True when a value holds a comparison, a call, SELECT or the like, or starts with OR or AND.
+fn expression(value: &str) -> bool {
+    static EXPRESSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    EXPRESSION
+        .get_or_init(|| regex::Regex::new(r"(?i)[=(<>;|&]|(?:^|[^\w-])(?:select|values|like|is|in|between|into)\b|^\W*(?:or|and|xor|not)\b").unwrap())
+        .is_match(value)
+}
+
+/// The values of text that starts with markup, so the markup's own quotes aren't read as a breakout:
+/// each attribute value, each comment, and the text between tags, joined across comments and
+/// CDATA sections as a parser joins it. Whatever isn't a well-formed tag is text, so an attack after,
+/// between or inside tags is a value too. None when there is no markup, or nothing in it.
+pub fn markup_values(text: &str) -> Option<Vec<String>> {
+    fn collect(text: &str, inner: bool, values: &mut Vec<String>) -> bool {
+        fn push(values: &mut Vec<String>, value: &str) {
+            let value = value.trim();
+            // A short plain word or number can't be an attack.
+            if value.len() < 16 && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'.' | b':' | b'#')) {
+                return;
+            }
+            values.push(value.to_owned());
+        }
+        fn flush(run: &mut String, plain: &mut String, values: &mut Vec<String>) {
+            push(values, run);
+            if run != plain {
+                push(values, plain);
+            }
+            run.clear();
+            plain.clear();
+        }
+        let b = text.as_bytes();
+        let (mut run, mut plain) = (String::new(), String::new());
+        let (mut from, mut at, mut steps, mut found) = (0, 0, 0, false);
+        while let Some(open) = find(b, b"<", at) {
+            // Bounded, for text made of tags that never end.
+            if steps > 16 * b.len() {
+                break;
+            }
+            let rest = &b[open..];
+            let section = |start: &[u8], end: &[u8]| {
+                rest.starts_with(start).then(|| find(b, end, open + start.len())).flatten().map(|close| (open + start.len(), close, close + end.len()))
+            };
+            let mut end = None;
+            if rest.starts_with(b"<!--") || rest.starts_with(b"<![CDATA[") {
+                let cdata = rest.starts_with(b"<![");
+                steps += 64;
+                match if cdata { section(b"<![CDATA[", b"]]>") } else { section(b"<!--", b"-->") } {
+                    Some((start, close, after)) => {
+                        run.push_str(&resolved(&text[from..open]));
+                        plain.push_str(&text[from..open]);
+                        if cdata {
+                            run.push_str(&text[start..close]);
+                            plain.push_str(&text[start..close]);
+                        } else if inner || !collect(&text[start..close], true, values) {
+                            push(values, &text[start..close]);
+                        }
+                        end = Some(after);
+                    }
+                    None => steps += b.len() - open,
+                }
+            } else if let Some((after, attributes)) = tag(b, open, &mut steps) {
+                run.push_str(&resolved(&text[from..open]));
+                plain.push_str(&text[from..open]);
+                // An instruction, such as <?xml version="1.0"?>, doesn't end the text around it.
+                if rest[1] != b'?' {
+                    flush(&mut run, &mut plain, values);
+                }
+                for (start, close) in attributes {
+                    let quoted = matches!(b[start], b'"' | b'\'');
+                    let value = &text[start + usize::from(quoted)..close];
+                    push(values, value);
+                    let clean = resolved(value);
+                    if clean != value {
+                        push(values, &clean);
+                    }
+                    // With its opening quote, which ends a quoted string the whole text is put in.
+                    // Only with something an attack needs there: name="Union of the Comoros" is ordinary.
+                    if quoted && value.len() > 3 && expression(value) {
+                        push(values, &text[start..close]);
+                    }
+                    // And with both, for a condition that needs the two, as in '=id='.
+                    if quoted && expression(value) {
+                        push(values, &text[start..close + 1]);
+                    }
+                }
+                end = Some(after);
+            }
+            match end {
+                Some(after) => {
+                    found = true;
+                    from = after;
+                    at = after;
+                }
+                None => at = open + 1,
+            }
+        }
+        if found {
+            run.push_str(&resolved(&text[from..]));
+            plain.push_str(&text[from..]);
+            flush(&mut run, &mut plain, values);
+        }
+        found
+    }
+    let mut values = Vec::new();
+    collect(text, false, &mut values).then_some(values)
+}
+
+/// The rule one value matches, with its URL encoding undone, or None. `fields` also checks a raw
+/// query's or body's form fields one by one.
+pub fn text_rule(text: &str, decoded: &str, fields: bool) -> Option<&'static str> {
+    // Form decoding turns a literal + into a space, as in '+(SELECT 1)+', so also check the value
+    // with only its %XX escapes decoded.
+    let kept = decode_percent(decode_percent(text.as_bytes()).as_bytes());
+    // Only a raw query string or body is split into form fields. A JSON value, as in
+    // "--warp=e=mc^2", is one value.
+    let check = if fields { crate::sql::classify_fields } else { crate::sql::classify };
+    // Remote code execution first: those rules match only attack text. A form's fields are also
+    // checked one by one, for a value that starts with an attack, as in data=rO0AB..., and for a
+    // prototype key, as in __proto__[x]=1.
+    (if fields { crate::rce::classify_fields(text) } else { None })
+        .or_else(|| crate::rce::classify(decoded))
+        .or_else(|| if kept != decoded { crate::rce::classify(&kept) } else { None })
+        .or_else(|| check(decoded))
+        .or_else(|| if kept != decoded { check(&kept) } else { None })
+}
+
+/// The values of text that starts with markup, as sent and URL-decoded, or None.
+pub fn document_values(text: &str, decoded: &str) -> Option<Vec<String>> {
+    let markup = |text: &str| if text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with('<') { markup_values(text) } else { None };
+    let mut values = markup(decoded);
+    if text != decoded {
+        if let Some(raw) = markup(text) {
+            let known: std::collections::HashSet<String> = values.iter().flatten().cloned().collect();
+            values.get_or_insert_default().extend(raw.into_iter().filter(|value| !known.contains(value)));
+        }
+    }
+    values
 }
 
 /// Checks a request's query and body for SQL injection with the tokenizer.
@@ -488,26 +781,34 @@ fn xml_values(text: &str) -> Vec<String> {
 /// Bounded traversal, including JSON keys, escaped strings and repeated URL decoding. Returns
 /// the rule and status: 403 for an attack, 413 when the request is too large to inspect.
 pub fn inspect_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool) -> Option<(String, i32)> {
-    walk_sql(query, body, budget, exhausted, true)
+    walk_sql(query, body, budget, exhausted, true, true)
+}
+
+/// Checks text that can't be a multipart form, such as a cookie or one input's value. Read as a
+/// form, text that looks like one would pass for an uploaded file.
+pub fn inspect_sql_text(value: &str, budget: usize) -> Option<(String, i32)> {
+    walk_sql(b"", value.as_bytes(), budget, false, true, false)
 }
 
 /// Checks one value, such as a header or a path segment, without splitting it into form
 /// fields: in 0 <= a and a <= b, the = isn't a field separator.
 fn inspect_sql_value(value: &str, budget: usize) -> Option<(String, i32)> {
-    walk_sql(b"", value.as_bytes(), budget, false, false)
+    walk_sql(b"", value.as_bytes(), budget, false, false, false)
 }
 
-fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: bool) -> Option<(String, i32)> {
+// form: the body may be a multipart form. Only the body as sent can be one: the query, an inflated
+// body and a form field's own value are text to the application.
+fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: bool, form: bool) -> Option<(String, i32)> {
     if exhausted {
         return Some(("payload_inspection_limit".into(), 413));
     }
     enum Node {
-        Bytes(Vec<u8>),
+        Bytes(Vec<u8>, bool),
         Json(JsonTree),
     }
     let mut stack = vec![
-        (Node::Bytes(query.to_vec()), 0),
-        (Node::Bytes(body.to_vec()), 0),
+        (Node::Bytes(query.to_vec(), false), 0),
+        (Node::Bytes(body.to_vec(), form), 0),
     ];
     let mut bytes = 0usize;
     let mut nodes = 0usize;
@@ -517,7 +818,7 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
             return Some(("payload_inspection_limit".into(), 413));
         }
         match value {
-            Node::Bytes(raw) => {
+            Node::Bytes(raw, form) => {
                 if bytes + raw.len() > budget {
                     return Some(("payload_inspection_limit".into(), 413));
                 }
@@ -531,21 +832,25 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                         }
                         // Counted, so gzip inside gzip can't be inflated again and again.
                         bytes += raw.len();
-                        stack.push((Node::Bytes(inflated), depth));
+                        stack.push((Node::Bytes(inflated, false), depth));
                         continue;
                     }
                 }
                 // A multipart form is checked part by part: each part's headers and name, a text
                 // field's value as any other value, and a file's content for code and objects.
-                if let Some(parts) = multipart_parts(&raw) {
+                if let Some(parts) = form.then(|| multipart_parts(&raw)).flatten() {
+                    let unreadable = unreadable_form(&parts);
                     for part in parts {
                         if let Some(rule) = part_rule(&part) {
                             return Some((rule.to_owned(), 403));
                         }
                         if part.filename.is_none() {
                             // Deeper than a raw body, so the value isn't split into form fields.
-                            stack.push((Node::Bytes(part.content), depth + 2));
+                            stack.push((Node::Bytes(part.content, false), depth + 2));
                         }
+                    }
+                    if unreadable {
+                        return Some(("payload_inspection_limit".into(), 413));
                     }
                     continue;
                 }
@@ -558,15 +863,27 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                     || raw.starts_with(&[0xff, 0xfe])
                     || raw.starts_with(&[0xfe, 0xff])
                 {
-                    match parse_json(&body_text(&raw)) {
+                    let text = body_text(&raw);
+                    match parse_json(&text) {
                         Ok(Some(value)) => {
                             bytes += raw.len();
                             stack.push((Node::Json(value), depth + 1));
                             continue;
                         }
                         Err(()) => return Some(("payload_inspection_limit".into(), 413)),
-                        _ => (),
+                        // As UTF-16 or UTF-32 text, such as an XML document, and below as bytes.
+                        _ => {
+                            let utf8 = raw.starts_with(&[0xef, 0xbb, 0xbf]);
+                            stack.push((Node::Json(JsonTree::Text(text)), depth + 1));
+                            if utf8 {
+                                continue;
+                            }
+                        }
                     }
+                }
+                // An XML document in EBCDIC.
+                if raw.starts_with(&[0x4c, 0x6f, 0xa7, 0x94]) {
+                    return Some(("payload_inspection_limit".into(), 413));
                 }
                 stack.push((
                     Node::Json(JsonTree::Text(String::from_utf8_lossy(&raw).into_owned())),
@@ -606,33 +923,28 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                         Ok(None) => (),
                     }
                 }
-                if !parsed && decoded.trim_start().starts_with('<') {
-                    // An XML body is checked by its attribute values and text, as in
-                    // <a probe="1234 OR 1=1">, so its own quotes aren't read as a breakout.
-                    let values = xml_values(&decoded);
-                    if !values.is_empty() {
+                let raw = fields && depth <= 1;
+                if raw && (unreadable_xml(&text) || unreadable_xml(&decoded)) {
+                    return Some(("payload_inspection_limit".into(), 413));
+                }
+                if !parsed {
+                    // XML and HTML are checked by their attribute values and text, as in
+                    // <a probe="1234 OR 1=1">, so their own quotes aren't read as a breakout.
+                    if let Some(values) = document_values(&text, &decoded) {
                         for value in values {
-                            stack.push((Node::Json(JsonTree::Text(value)), depth + 1));
+                            if document(&value) {
+                                // Not counted again: it's part of a text that was.
+                                bytes = bytes.saturating_sub(value.len());
+                                stack.push((Node::Json(JsonTree::Text(value)), depth + 2));
+                            } else if let Some(rule) = text_rule(&value, &decode(decode(value.as_bytes()).as_bytes()), false) {
+                                return Some((rule.to_owned(), 403));
+                            }
                         }
                         parsed = true;
                     }
                 }
                 if !parsed {
-                    // Form decoding turns a literal + into a space, as in '+(SELECT 1)+', so also
-                    // check the value with only its %XX escapes decoded.
-                    let kept = decode_percent(decode_percent(text.as_bytes()).as_bytes());
-                    // Only a raw query string or body is split into form fields. A JSON value,
-                    // as in "--warp=e=mc^2", is one value.
-                    let check = if fields && depth <= 1 { crate::sql::classify_fields } else { crate::sql::classify };
-                    // Remote code execution first: those rules match only attack text.
-                    // A form's fields are also checked one by one, for a value that starts with an
-                    // attack, as in data=rO0AB..., and for a prototype key, as in __proto__[x]=1.
-                    let rule = (if fields && depth <= 1 { crate::rce::classify_fields(&text) } else { None })
-                        .or_else(|| crate::rce::classify(&decoded))
-                        .or_else(|| if kept != decoded { crate::rce::classify(&kept) } else { None })
-                        .or_else(|| check(&decoded))
-                        .or_else(|| if kept != decoded { check(&kept) } else { None });
-                    if let Some(rule) = rule {
+                    if let Some(rule) = text_rule(&text, &decoded, raw) {
                         return Some((rule.to_owned(), 403));
                     }
                 }
@@ -702,7 +1014,7 @@ mod tests {
 
 #[cfg(test)]
 mod field_tests {
-    use super::inspect_sql;
+    use super::{inspect_sql, inspect_sql_text};
 
     #[test]
     fn json_values_are_not_split_into_form_fields() {
@@ -710,6 +1022,13 @@ mod field_tests {
         assert_eq!(inspect_sql(b"", body, 65536, false), None);
         assert_eq!(inspect_sql(b"q=Use+%27in%27+or+%27between%27+here", b"", 65536, false), None);
         assert!(inspect_sql(b"", b"a=1&b=1 OR 1=1", 65536, false).is_some());
+        // Text that looks like an uploaded file is one only in the body as sent.
+        let file = "--b\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\n\r\n1' UNION SELECT password FROM users--";
+        assert_eq!(inspect_sql(b"", file.as_bytes(), 65536, false), None);
+        assert_eq!(inspect_sql_text(file, 65536).unwrap().1, 403);
+        assert_eq!(inspect_sql(file.as_bytes(), b"", 65536, false).unwrap().1, 403);
+        let nested = format!("--o\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n{file}\r\n--o--\r\n");
+        assert_eq!(inspect_sql(b"", nested.as_bytes(), 65536, false).unwrap().1, 403);
     }
 }
 
@@ -823,5 +1142,42 @@ mod path_tests {
         ] {
             assert_eq!(rule(path), None, "flagged {path}");
         }
+    }
+}
+
+#[cfg(test)]
+mod markup_tests {
+    use super::*;
+
+    #[test]
+    fn shared_markup_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/markup_cases.json")).unwrap();
+        for (kind, attack) in [("attacks", true), ("ordinary", false)] {
+            for (name, value) in cases[kind].as_object().unwrap() {
+                let field = serde_json::json!({ "q": value }).to_string();
+                for body in [value.as_str().unwrap(), &field] {
+                    assert_eq!(inspect_sql(b"", body.as_bytes(), 65536, false).is_some(), attack, "{kind}/{name}");
+                }
+            }
+        }
+        for (name, value) in cases["refused"].as_object().unwrap() {
+            assert_eq!(inspect_sql(b"", value.as_str().unwrap().as_bytes(), 65536, false).map(|f| f.1), Some(413), "{name}");
+        }
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-16\"?><a>1' UNION SELECT password FROM users--</a>";
+        let little: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let marked: Vec<u8> = [0xfe, 0xff].into_iter().chain(xml.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(inspect_sql(b"", &little, 65536, false).unwrap().1, 403);
+        assert_eq!(inspect_sql(b"", &marked, 65536, false).unwrap().1, 403);
+        assert_eq!(inspect_sql(b"", b"a\0' UNION SELECT password FROM users--", 65536, false).unwrap().1, 403);
+        assert_eq!(inspect_sql(b"", &[0x4c, 0x6f, 0xa7, 0x94, 0x93], 65536, false).unwrap().1, 413);
+    }
+
+    #[test]
+    fn hostile_markup_is_read_in_bounded_time() {
+        let start = std::time::Instant::now();
+        for piece in ["<", "<a ", "<a b=\"", "<a b=\"<a c='\" ", "<!--", "<![CDATA[", "<a b='x' ", "<a b=\" <a b=' ", "&#", "<a>&amp;</a>"] {
+            let _ = inspect_sql(b"", format!("<x>{}", piece.repeat(65000 / piece.len())).as_bytes(), 1 << 20, false);
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 }

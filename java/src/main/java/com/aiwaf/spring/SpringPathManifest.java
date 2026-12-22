@@ -182,7 +182,123 @@ public final class SpringPathManifest {
         return anywhere[0] || paths.isEmpty() ? List.of("/**") : paths;
     }
 
+    /** A file of the web application itself (src/main/webapp), outside WEB-INF and META-INF. */
+    private static boolean webappFile(jakarta.servlet.ServletContext servletContext, String path) {
+        try {
+            return servletContext != null && servletContext.getResource(path) != null;
+        } catch (java.net.MalformedURLException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * True if the request goes to the container's default servlet (mapped at "/") and that servlet
+     * isn't a DispatcherServlet: DispatcherServlet sits on a sub-path, and the container serves the
+     * WAR's files itself.
+     */
+    private static boolean containerDefaultServlet(jakarta.servlet.http.HttpServletRequest request) {
+        return Boolean.FALSE.equals(defaultServletIsSpring(request));
+    }
+
+    /**
+     * True if the container sends the request to a DispatcherServlet (a FrameworkServlet), whatever
+     * its mapping: the servlet whose handlers the static folders were checked against. A *.jsp page
+     * or a servlet of its own mapped under a folder runs that servlet instead.
+     */
+    public static boolean reachesFrameworkServlet(jakarta.servlet.http.HttpServletRequest request) {
+        try {
+            jakarta.servlet.http.HttpServletMapping mapping = request.getHttpServletMapping();
+            return mapping != null && Boolean.TRUE.equals(servletIsSpring(request, mapping.getServletName()));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** True if the request goes through a DispatcherServlet (a FrameworkServlet) mapped at "/". */
+    private static boolean dispatcherDefault(jakarta.servlet.http.HttpServletRequest request) {
+        return Boolean.TRUE.equals(defaultServletIsSpring(request));
+    }
+
+    /**
+     * For a request the container sends through the "/" mapping: whether that servlet is a
+     * FrameworkServlet. Null for any other mapping, or when the servlet can't be told.
+     */
+    private static Boolean defaultServletIsSpring(jakarta.servlet.http.HttpServletRequest request) {
+        try {
+            jakarta.servlet.http.HttpServletMapping mapping = request.getHttpServletMapping();
+            if (mapping == null || mapping.getMappingMatch() != jakarta.servlet.http.MappingMatch.DEFAULT) return null;
+            return servletIsSpring(request, mapping.getServletName());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Whether the named servlet is a FrameworkServlet; null when it can't be told. */
+    private static Boolean servletIsSpring(jakarta.servlet.http.HttpServletRequest request, String name) {
+        try {
+            jakarta.servlet.ServletRegistration registration =
+                    request.getServletContext().getServletRegistration(name);
+            if (registration == null || registration.getClassName() == null) return null;
+            Class<?> servlet = Class.forName(registration.getClassName(), false,
+                    Thread.currentThread().getContextClassLoader());
+            return org.springframework.web.servlet.FrameworkServlet.class.isAssignableFrom(servlet);
+        } catch (ClassNotFoundException | LinkageError | RuntimeException e) {
+            return null;
+        }
+    }
+
     private static final List<String> PROBE_METHODS = List.of("GET", "POST", "PUT", "PATCH", "DELETE");
+
+    /** Plain path segments: no encoding, matrix parameters, dot segments or hidden names. */
+    private static final java.util.regex.Pattern PLAIN_PATH =
+            java.util.regex.Pattern.compile("(/[A-Za-z0-9_\\-][A-Za-z0-9._\\-]*)+");
+
+    /**
+     * True if a GET or HEAD request is for a file a resource handler mapped at {@code /**} (Spring
+     * Boot's classpath:/static/ and the like) holds, and that handler is the one to answer the path
+     * for every method. That folder is the whole site, so it can't be exempt by prefix.
+     */
+    public static boolean rootResourceServes(ApplicationContext context, jakarta.servlet.http.HttpServletRequest request) {
+        if (context == null || !("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))) return false;
+        String uri = request.getRequestURI();
+        String base = request.getContextPath() == null ? "" : request.getContextPath();
+        if (uri == null || !uri.startsWith(base)) return false;
+        String path = uri.substring(base.length());
+        if (!PLAIN_PATH.matcher(path).matches()) return false;
+        String first = path.substring(1).split("/", 2)[0].toUpperCase(java.util.Locale.ROOT);
+        if (first.equals("WEB-INF") || first.equals("META-INF")) return false;
+        jakarta.servlet.ServletContext servletContext = request.getServletContext();
+        if (containerDefaultServlet(request) && webappFile(servletContext, path)) return true;
+        // The handlers below are DispatcherServlet's: only a request the container sends it through
+        // its "/" mapping. A *.jsp request goes to the JSP servlet, and a path or exact mapping to
+        // its own servlet, though the same file is there.
+        if (!dispatcherDefault(request)) return false;
+        boolean held = false;
+        for (org.springframework.web.servlet.handler.AbstractUrlHandlerMapping mapping
+                : context.getBeansOfType(org.springframework.web.servlet.handler.AbstractUrlHandlerMapping.class).values()) {
+            Object root = mapping.getHandlerMap().get("/**");
+            // configureDefaultServletHandling(): the container's default servlet serves the WAR's files.
+            if (root instanceof org.springframework.web.servlet.resource.DefaultServletHttpRequestHandler
+                    && webappFile(servletContext, path)) {
+                held = true;
+                break;
+            }
+            if (!(root instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler handler)) continue;
+            for (org.springframework.core.io.Resource location : handler.getLocations()) {
+                try {
+                    org.springframework.core.io.Resource file = location.createRelative(path.substring(1));
+                    if (file.exists() && file.isReadable()) {
+                        held = true;
+                        break;
+                    }
+                } catch (java.io.IOException | RuntimeException e) {
+                    // Not a file of this location.
+                }
+            }
+            if (held) break;
+        }
+        return held && resourceHandlerAnswers(context, request, uri);
+    }
 
     /**
      * True if, for each method, the first handler mapping to answer {@code uri} gives a static
@@ -200,7 +316,8 @@ public final class SpringPathManifest {
                 for (org.springframework.web.servlet.HandlerMapping mapping : mappings) {
                     org.springframework.web.servlet.HandlerExecutionChain chain = mapping.getHandler(probe);
                     if (chain != null) {
-                        if (!(chain.getHandler() instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler)) {
+                        if (!(chain.getHandler() instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler)
+                                && !(chain.getHandler() instanceof org.springframework.web.servlet.resource.DefaultServletHttpRequestHandler)) {
                             return false;
                         }
                         break;

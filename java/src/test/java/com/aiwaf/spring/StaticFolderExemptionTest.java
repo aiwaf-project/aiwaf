@@ -44,7 +44,7 @@ class StaticFolderExemptionTest {
 
     private static AnnotationConfigWebApplicationContext context() {
         AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext();
-        context.setServletContext(new MockServletContext());
+        context.setServletContext(servletContext(""));
         context.register(Web.class, Web.Pages.class);
         context.refresh();
         return context;
@@ -133,17 +133,148 @@ class StaticFolderExemptionTest {
     void requests_under_a_static_folder_skip_checks_and_extensions_elsewhere_do_not() throws Exception {
         try (AnnotationConfigWebApplicationContext context = context()) {
             AiwafConfig config = config();
-            MockMvc mvc = MockMvcBuilders.webAppContextSetup(context)
-                    .addFilters(new AiwafFilter(new AiwafEngine(config), context)).build();
+            MockMvc mvc = dispatched(context, config);
             String attack = "1' UNION SELECT password FROM users--";
             assertEquals(404, mvc.perform(get("/public/app.js").param("id", attack)).andReturn().getResponse().getStatus());
+            // Under the folder, but the container sends it to another servlet (*.jsp to the JSP servlet).
+            assertEquals(403, mvc.perform(get("/public/report.jsp").param("id", attack)
+                    .with(mapping("jsp", jakarta.servlet.http.MappingMatch.EXTENSION))).andReturn().getResponse().getStatus());
             assertEquals(403, mvc.perform(get("/users/a.js").param("id", attack)).andReturn().getResponse().getStatus());
 
             AiwafConfig off = config();
             off.exemptStaticFolders = false;
-            MockMvc checked = MockMvcBuilders.webAppContextSetup(context)
-                    .addFilters(new AiwafFilter(new AiwafEngine(off), context)).build();
+            MockMvc checked = dispatched(context, off);
             assertEquals(403, checked.perform(get("/public/app.js").param("id", attack)).andReturn().getResponse().getStatus());
         }
+    }
+
+    @Configuration
+    @EnableWebMvc
+    static class BootLayout implements WebMvcConfigurer {
+        @Override
+        public void addResourceHandlers(ResourceHandlerRegistry registry) {
+            // Spring Boot's default: classpath:/static/ served at /**.
+            registry.addResourceHandler("/**").addResourceLocations("classpath:/aiwaf-static-test/");
+        }
+
+        @RestController
+        static class Pages {
+            @org.springframework.web.bind.annotation.PostMapping("/css/owned.css")
+            public String owned() { return "app"; }
+        }
+    }
+
+    @Test
+    void files_of_a_root_resource_handler_skip_checks_and_nothing_else_does() throws Exception {
+        try (AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(servletContext(""));
+            context.register(BootLayout.class, BootLayout.Pages.class);
+            context.refresh();
+            MockMvc mvc = dispatched(context, config());
+            String attack = "1' UNION SELECT password FROM users--";
+            assertEquals(200, mvc.perform(get("/css/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+            // Not a file, another case, a dot segment, or a path a controller answers for some method.
+            assertEquals(403, mvc.perform(get("/css/missing.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/CSS/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/css/../css/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/css/owned.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .post("/css/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+            // The same file sent to another servlet (*.jsp to the JSP servlet) runs that servlet.
+            assertEquals(403, mvc.perform(get("/css/app.css").param("id", attack)
+                    .with(mapping("jsp", jakarta.servlet.http.MappingMatch.EXTENSION))).andReturn().getResponse().getStatus());
+
+            AiwafConfig off = config();
+            off.exemptStaticFolders = false;
+            MockMvc checked = dispatched(context, off);
+            assertEquals(403, checked.perform(get("/css/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+        }
+    }
+
+    @Configuration
+    @EnableWebMvc
+    static class WarLayout implements WebMvcConfigurer {
+        @Override
+        public void configureDefaultServletHandling(
+                org.springframework.web.servlet.config.annotation.DefaultServletHandlerConfigurer configurer) {
+            configurer.enable();
+        }
+
+        @RestController
+        static class Pages {
+            @org.springframework.web.bind.annotation.PostMapping("/css/owned.css")
+            public String owned() { return "app"; }
+        }
+    }
+
+    @Test
+    void files_the_default_servlet_serves_skip_checks_and_nothing_else_does() throws Exception {
+        try (AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            // The WAR's own files (src/main/webapp).
+            context.setServletContext(servletContext("classpath:aiwaf-static-test"));
+            context.register(WarLayout.class, WarLayout.Pages.class);
+            context.refresh();
+            MockMvc mvc = dispatched(context, config());
+            String attack = "1' UNION SELECT password FROM users--";
+            assertEquals(200, mvc.perform(get("/css/app.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/css/missing.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/WEB-INF/web.xml").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/css/owned.css").param("id", attack)).andReturn().getResponse().getStatus());
+            assertEquals(403, mvc.perform(get("/css/app.css").param("id", attack)
+                    .with(mapping("jsp", jakarta.servlet.http.MappingMatch.EXTENSION))).andReturn().getResponse().getStatus());
+        }
+    }
+
+    @Test
+    void files_the_container_serves_beside_a_dispatcher_on_a_sub_path_are_exempt() {
+        MockServletContext servletContext = servletContext("classpath:aiwaf-static-test");
+        try (AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(servletContext);
+            context.register(Web.class);
+            context.refresh();
+            assertEquals(true, SpringPathManifest.rootResourceServes(context, served(servletContext, "/css/app.css", "default")));
+            assertEquals(false, SpringPathManifest.rootResourceServes(context, served(servletContext, "/css/missing.css", "default")));
+            assertEquals(false, SpringPathManifest.rootResourceServes(context, served(servletContext, "/WEB-INF/web.xml", "default")));
+            // DispatcherServlet itself at "/": its own handlers decide.
+            assertEquals(false, SpringPathManifest.rootResourceServes(context, served(servletContext, "/css/app.css", "dispatcher")));
+        }
+    }
+
+    /** Servlets as a container registers them: "dispatcher" is Spring's, any other name the container's. */
+    private static MockServletContext servletContext(String base) {
+        return new MockServletContext(base) {
+            @Override
+            public jakarta.servlet.ServletRegistration getServletRegistration(String name) {
+                String className = "dispatcher".equals(name) ? "org.springframework.web.servlet.DispatcherServlet"
+                        : "jakarta.servlet.http.HttpServlet";
+                return (jakarta.servlet.ServletRegistration) java.lang.reflect.Proxy.newProxyInstance(
+                        getClass().getClassLoader(), new Class<?>[]{jakarta.servlet.ServletRegistration.class},
+                        (proxy, method, args) -> "getClassName".equals(method.getName()) ? className : null);
+            }
+        };
+    }
+
+    private static org.springframework.test.web.servlet.request.RequestPostProcessor mapping(
+            String servlet, jakarta.servlet.http.MappingMatch match) {
+        return request -> {
+            request.setHttpServletMapping(new org.springframework.mock.web.MockHttpServletMapping("", "/", servlet, match));
+            return request;
+        };
+    }
+
+    /** Requests the container sends to DispatcherServlet through its "/" mapping, unless a test says otherwise. */
+    private static MockMvc dispatched(AnnotationConfigWebApplicationContext context, AiwafConfig config) {
+        return MockMvcBuilders.webAppContextSetup(context)
+                .defaultRequest(get("/").with(mapping("dispatcher", jakarta.servlet.http.MappingMatch.DEFAULT)))
+                .addFilters(new AiwafFilter(new AiwafEngine(config), context)).build();
+    }
+
+    private static org.springframework.mock.web.MockHttpServletRequest served(
+            MockServletContext servletContext, String uri, String servlet) {
+        org.springframework.mock.web.MockHttpServletRequest request =
+                new org.springframework.mock.web.MockHttpServletRequest(servletContext, "GET", uri);
+        request.setHttpServletMapping(new org.springframework.mock.web.MockHttpServletMapping(
+                "", "/", servlet, jakarta.servlet.http.MappingMatch.DEFAULT));
+        return request;
     }
 }

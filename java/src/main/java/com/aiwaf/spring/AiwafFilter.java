@@ -83,6 +83,11 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
         long start = System.currentTimeMillis();
         Set<String> disabledMiddlewares = resolveDisabledMiddlewares(request);
         exemptStaticFolders(request);
+        if (engine.config().exemptStaticFolders && SpringPathManifest.rootResourceServes(applicationContext, request)) {
+            // A file of a resource handler mapped at /** (Spring Boot's static folder), served as is.
+            filterChain.doFilter(request, response);
+            return;
+        }
         BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(request, engine.config());
         if (buffered.tooLarge()) {
             response.sendError(413, "Request body too large");
@@ -92,9 +97,13 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
         AiwafRequest mappedRequest = ServletRequestMapper.from(
                 inspectedRequest, disabledMiddlewares, engine.config(), buffered.preview());
         PathVariableCandidate routeUuid = resolveUuidPathVariable(inspectedRequest);
-        final AiwafRequest aiwafReq = routeUuid == null
+        AiwafRequest routed = routeUuid == null
                 ? mappedRequest
                 : mappedRequest.withQueryParameter(routeUuid.name(), routeUuid.value());
+        // The static folders were checked against DispatcherServlet's handlers: a request the
+        // container sends to another servlet (a *.jsp page, say) isn't exempt by them.
+        final AiwafRequest aiwafReq = SpringPathManifest.reachesFrameworkServlet(request)
+                ? routed : routed.withoutAutoExemption();
         AiwafDecision decision = engine.evaluateBeforeResponse(aiwafReq);
         if (!decision.allowed()) {
             response.sendError(decision.statusCode(), decision.reason());

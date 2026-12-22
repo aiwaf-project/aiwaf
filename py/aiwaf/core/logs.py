@@ -11,17 +11,18 @@ import re
 import csv
 from datetime import datetime
 from aiwaf.core.storage_csv import file_lock
-from aiwaf.core.native_runtime import csv_function, csv_values
+from aiwaf.core.native_runtime import csv_function, csv_log_cell, csv_log_values
 
 
 def write_csv_log(csv_file: str, headers: list[str], row: dict, *, durable: bool = False) -> None:
     # Match DictWriter's rejection of extra fields before invoking a native writer.
     if row.keys() - headers:
         return
+    row = {key: csv_log_cell(value) for key, value in row.items()}
     native_log = csv_function('csv_log_append')
     if native_log is not None:
         try:
-            native_log(str(csv_file), headers, csv_values([row.get(key, '') for key in headers]), durable)
+            native_log(str(csv_file), headers, csv_log_values([row.get(key, '') for key in headers]), durable)
         except Exception:
             pass  # Do not retry a possibly completed append and duplicate a record.
         return

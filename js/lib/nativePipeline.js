@@ -89,11 +89,12 @@ function inspectable(req) {
 }
 // A body of another or missing type, read anyway as Python's and PHP's adapters read it: many apps
 // decode JSON whatever the header says, so a text/plain body would otherwise reach them unchecked.
-// Only one that fits the budget and starts with {, [ or < is checked (see safeBody); binary
-// uploads pass unread as before.
+// Only one that starts with {, [ or < is checked, and refused past the budget (see safeBody);
+// binary uploads pass unread as before.
 const SNIFFED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 function sniffed(req) {
-  return !inspectable(req) && SNIFFED_METHODS.has(String(req.method || '').toUpperCase());
+  // Other methods, such as GET or OPTIONS, are read when they declare a body.
+  return !inspectable(req) && (SNIFFED_METHODS.has(String(req.method || '').toUpperCase()) || declaredBody(req));
 }
 function declaredBody(req) {
   return Number(req.headers?.['content-length'] || 0) > 0 || !!req.headers?.['transfer-encoding'];
@@ -105,28 +106,43 @@ function readable(req) {
     && typeof req.read === 'function' && typeof req.unshift === 'function' && !req.readableEnded;
 }
 const PEEKED = Symbol('aiwaf.native.peeked-body');
+// A multipart body that can't be checked: a text field too large, or a shape parsers disagree on.
+const OVER_BUDGET = Buffer.alloc(0);
 const { underPrefix } = require('./exemptionStore');
-const { peekBody, isMultipart } = require('./bodyPeek');
-function safeBody(req, limit) {
+const { peekBody, isMultipart, watchFields, wholeForm, fromBoundary, refuseLate, unreadableCharset, looksStructured } = require('./bodyPeek');
+// The bytes of a multipart body that fit the check. The query is counted twice in it, as sent and parsed.
+function formBudget(req, limit) {
+  return Math.max(0, limit - 2 * Buffer.byteLength(String(req.originalUrl || req.url || '').split('?').slice(1).join('?')));
+}
+// A whole multipart body as the engine should check it: itself, the part that was refused, or
+// OVER_BUDGET when it can't be checked.
+function checkedForm(req, form, limit, check) {
+  let last = null;
+  const finding = wholeForm(req, form, limit, part => { last = part; return check(part); });
+  if (!finding) return form;
+  return finding.status === 413 ? OVER_BUDGET : last;
+}
+// Text that isn't a multipart form but starts like one, which the engine would read as files.
+const plainText = value => (typeof value === 'string' && /^[\r\n]*--/.test(value) ? `&${value}` : value);
+// A multipart form goes to the engine as formText: 'latin1', one character per byte, so files keep
+// their bytes, or 'utf8' for an engine that doesn't read that.
+function safeBody(req, limit, check, formText = 'utf8') {
   const peeked = req[PEEKED];
+  if (peeked === OVER_BUDGET) return { body: null, exhausted: true };
+  if ((peeked?.length || (req.body instanceof Uint8Array && req.body.length)) && unreadableCharset(req)) return { body: null, exhausted: true };
   if (peeked) {
-    // A large upload is checked by its start: its text fields and file headers come first.
+    // A large upload is checked by its start here; its later text fields as the app reads them.
     if (isMultipart(req)) {
-      // The query is counted twice in the check, as sent and parsed.
-      const query = Buffer.byteLength(String(req.originalUrl || req.url || '').split('?').slice(1).join('?'));
-      return { body: peeked.subarray(0, Math.max(0, limit - 2 * query)).toString('utf8'), exhausted: false };
+      return { body: fromBoundary(req, peeked.subarray(0, formBudget(req, limit))).toString(formText), exhausted: false };
     }
-    if (sniffed(req)) {
-      const start = peeked.subarray(0, 64).toString('latin1').trimStart().charAt(0);
-      if (peeked.length > limit || !'{[<'.includes(start) || start === '') return { body: null, exhausted: false };
-    }
+    if (sniffed(req) && !looksStructured(peeked, limit)) return { body: null, exhausted: false };
     if (peeked.length > limit) return { body: null, exhausted: true };
     const text = peeked.toString('utf8');
     // JSON is parsed here, as a body parser would, so it's checked exactly like a parsed body.
     if (/json/.test(String(req.headers?.['content-type'])) || (sniffed(req) && /^\s*[[{]/.test(text))) {
-      try { return { body: JSON.parse(text), exhausted: false }; } catch (_) { /* checked as text */ }
+      try { return { body: plainText(JSON.parse(text)), exhausted: false }; } catch (_) { /* checked as text */ }
     }
-    return { body: text, exhausted: false };
+    return { body: plainText(text), exhausted: false };
   }
   const body = req.body;
   if (body === undefined || (body && typeof body.pipe === 'function')) {
@@ -135,7 +151,12 @@ function safeBody(req, limit) {
     return { body: null, exhausted: declaredBody(req) && inspectable(req) };
   }
   try {
-    const value = Buffer.isBuffer(body) ? body.toString('utf8') : body;
+    // A form left raw, as by express.raw().
+    const form = isMultipart(req) && (Buffer.isBuffer(body) || typeof body === 'string') ? Buffer.from(body) : null;
+    const checked = form && checkedForm(req, form, limit, check);
+    if (checked === OVER_BUDGET) return { body: null, exhausted: true };
+    const value = form ? fromBoundary(req, checked).toString(formText)
+      : plainText(Buffer.isBuffer(body) ? body.toString('utf8') : body);
     const encoded = JSON.stringify(value);
     if (encoded === undefined || Buffer.byteLength(encoded) > limit * 8) return { body: null, exhausted: true };
     return { body: value, exhausted: false };
@@ -678,14 +699,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
       AIWAF_STRICT_INPUTS_EXEMPT: options.strictInputsExempt })
     : null;
   if (observeRisks || schemaObserver) await wasmChecks.load();
+  const formText = native.supports?.('form_bytes') ? 'latin1' : 'utf8';
+  const inspectPart = part => JSON.parse(native.inspect_payload(JSON.stringify(['', part.toString(formText), null])));
   function payload(req) {
-    const b = safeBody(req, maxBytes);
+    const b = safeBody(req, maxBytes, inspectPart, formText);
     const query = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
     if (b.exhausted && profile.sql_mode !== 'off') {
       return monitored({ status: 413, rule: 'payload_inspection_limit', mode: profile.sql_mode });
     }
     let finding = JSON.parse(native.inspect_payload(JSON.stringify([query, b.body, req.query ?? null])));
-    if (schemaObserver?.review) finding = schemaObserver.review(req, finding, maxBytes, b.body);
+    if (schemaObserver?.review) finding = schemaObserver.review(req, finding, maxBytes,
+      isMultipart(req) && typeof b.body === 'string' ? Buffer.from(b.body, formText) : b.body);
     return monitored(finding);
   }
   // A uuidResolver may be async, so only requests it applies to wait for it.
@@ -729,7 +753,28 @@ module.exports = async function createNativeMiddleware(options = {}) {
       ? crawlerVerification.botVerdict(userAgent, clientIp(req), allowedBots, userAgentBlocked, options.botListFile).catch(() => 'unverified')
       : null;
     const peek = !req[DEFER_BODY] && !req[PEEKED] && profile.sql_mode !== 'off' && stageOn(route, 'ip_keyword_block') && readable(req)
-      ? peekBody(req, maxBytes).then(prefix => { req[PEEKED] = prefix; }) : null;
+      ? peekBody(req, maxBytes).then(prefix => {
+        req[PEEKED] = prefix;
+        // A large upload's later text fields are checked as the app reads them.
+        if (isMultipart(req) && prefix.length <= formBudget(req, maxBytes)) {
+          if (prefix.length) req[PEEKED] = checkedForm(req, prefix, maxBytes, inspectPart);
+        } else if (isMultipart(req)) {
+          let checked = null;
+          const check = part => { checked = part; return inspectPart(part); };
+          const early = watchFields(req, prefix, maxBytes, check, late => {
+            if (profile.sql_mode === 'monitor') {
+              recordMonitor({ status: late.status, reason: late.rule, stage: 'ip_keyword_block' }, req);
+              return false;
+            }
+            markBlocked(res, late.rule);
+            refuseLate(req, late);
+            return true;
+          });
+          // Found in the peeked bytes past the checked start: that part is the body the engine
+          // checks, or one too large to check is refused as a body over the budget.
+          if (early) req[PEEKED] = early.status === 413 ? OVER_BUDGET : checked;
+        }
+      }) : null;
     if (!stores && !counted && !peek && !country && !crawler && !(found && typeof found.then === 'function')) return handle(req, res, next, route, start, found, null);
     return Promise.all([found, stores ? storeFacts(req, route) : null, peek, country, crawler])
       .then(async ([exists, facts, , , crawlerVerdict]) => {
@@ -778,7 +823,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
         }
       }
       const rawPath = String(req.path || req.url || '/').split('?')[0];
-      const body = req[DEFER_BODY] ? {body:null,exhausted:false} : safeBody(req, maxBytes);
+      const body = req[DEFER_BODY] ? {body:null,exhausted:false} : safeBody(req, maxBytes, inspectPart, formText);
       decision = JSON.parse(native.begin(JSON.stringify({
         ip: clientIp(req),
         path: rawPath, method: String(req.method || 'GET'), headers: requestHeaders(req),

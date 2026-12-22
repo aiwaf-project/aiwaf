@@ -132,7 +132,14 @@
     "1; BEGIN USER_LOCK.SLEEP(5); END--",
     "sleep(5)",
     "1 and sleep(5000)",
-    "1 OR SLEEP(5)#"
+    "1 OR SLEEP(5)#",
+    "1 OR TRUE",
+    "1 or true",
+    "1 OR NOT FALSE",
+    "1 || 1",
+    "1 && 0",
+    "1 XOR 0",
+    "-1 or true"
   ],
   "ordinary": [
     "o'reilly@example.com",
@@ -253,6 +260,10 @@
     "time.sleep(1)",
     "Thread.sleep(250);",
     "emit a `'limit'` event to notify you",
-    "Do not use sys.tables to find if a table exists"
+    "Do not use sys.tables to find if a table exists",
+    "1 or 2",
+    "1 or 2 people",
+    "5 or more",
+    "2 and 3"
   ]
 }

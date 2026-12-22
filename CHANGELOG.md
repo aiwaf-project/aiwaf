@@ -140,6 +140,89 @@
   a Spring `/{*path}` controller), or when it covers the whole site. Folders match by exact
   letter case, as the frameworks route. Django's native mode doesn't use them.
   `AIWAF_EXEMPT_STATIC = False` (Spring: `aiwaf.exemptions.static=false`) turns this off.
+- **Static files stay exempt where the folder defaults used to cover them.** Flask's and
+  FastAPI's native mode now let the app's static folders and `StaticFiles` mounts through, by
+  exact case, as the regular middleware does. In Spring, a GET or HEAD for a file that a resource
+  handler mapped at `/**` holds (Spring Boot's `classpath:/static/`) is exempt when no controller
+  answers that path for any method, and so is one for a file of the WAR itself (outside
+  `WEB-INF` and `META-INF`) that the container's default servlet serves, through
+  `configureDefaultServletHandling()` or beside a DispatcherServlet on a sub-path. Spring's
+  handlers decide only for requests the container sends to DispatcherServlet, so a `.jsp` page
+  that exists as a file still runs every check, and the detected static folders exempt only
+  requests that go to DispatcherServlet, not a `.jsp` page or another servlet under them. Without these, a
+  visitor loading a page's assets was rate-limited and then blocked.
+- **Uploads named to become scripts on Windows, or server config files, passed.** The
+  upload rule needed the script extension last, so `shell.php.`, `shell.php ` and
+  `shell.php::$DATA`, which Windows saves as `shell.php`, got through, and `web.config` and
+  `.user.ini`, which make IIS and PHP-FPM run other uploads as code, weren't listed. Both are now
+  refused as `rce_script_upload`, as are Perl CGI scripts (`.pl`).
+- **Multipart forms that parsers read differently are refused.** A crafted form could hide a text
+  field from the checks: a boundary in the body or `Content-Type` that the app doesn't use, a
+  field made to look like a file, bare LF or a missing line break around a boundary, parts after
+  the closing boundary or past the 1,024th, and base64 fields, which Django decodes. Python,
+  Node.js and PHP now read forms by the `Content-Type` boundary and answer 413 to these shapes,
+  which browsers and ordinary clients don't send. In Node.js, a file sent without a
+  `Content-Type` is also checked as text, since formidable passes it on as a text field; a binary
+  file sent that way can now be refused by mistake, which giving it a type avoids. In Python,
+  `monitor` mode no longer refuses a text field over the budget. Needs aiwaf-rust 0.2.24 and
+  aiwaf-wasm 0.2.19.
+- **Security: attacks after or inside markup are found.** A JSON value, form field or body starting
+  with `<` was checked only by its attribute values and the text between its first 512 tags, so an
+  attack after `<i>x</i>` passed. Whatever isn't a well-formed tag is now checked as text, with
+  character codes such as `&#39;` decoded and text joined across CDATA sections and comments.
+  UTF-16 XML is read too, and XML that defines its own entities, or declares UTF-7 or EBCDIC, gets
+  413.
+- **Security: character sets that hide an attack are refused.** Some frameworks decode a body by the
+  character set it declares, and in UTF-7 or EBCDIC, or UTF-16 inside a form, an attack looked like
+  ordinary text here. Bodies and form fields that declare one now get 413. UTF-8, ASCII,
+  ISO-8859, Windows-125x and KOI8 pass, as do UTF-16 and UTF-32 for JSON and XML. Java reads those
+  by their bytes, as JSON parsers do. Older encodings such as Shift_JIS, GBK and EUC-KR are refused.
+  Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+  In Java, plain text declared as UTF-16 is checked whatever its first character is. A request
+  without a body is never refused for its character set.
+- **Security: a quoted condition in a tag's attribute is found.** A value starting with a tag could
+  hold a short condition that needs both of the attribute's quotes, as in `<a b='=id='>`, which
+  wasn't recognized. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Text that looks like an upload is checked as text.** An ordinary form, a compressed body, a form
+  field or a WebSocket message could start with what looks like an uploaded file, and an attack in
+  the rest of it wasn't checked. Python and Node.js now read a body as an upload form only
+  when its `Content-Type` says so. Java, where only raw bodies and WebSocket messages were
+  affected, no longer uses a fixed marker for its forms. Needs aiwaf-rust 0.2.24 and aiwaf-wasm
+  0.2.19.
+- **Native mode in Node.js accepts binary uploads.** It answered 403 `content_nul_byte` to a form
+  with a zero byte near its start, as most images and archives have. Zero bytes are now allowed in
+  a file's content and still refused in text fields and headers. Text that only looks like a form
+  is checked as text there. Needs aiwaf-wasm 0.2.19.
+- **JSON sent as another type is refused past the budget.** Padding a `text/plain` JSON body past
+  `AIWAF_PAYLOAD_MAX_BYTES` skipped the check in Python and Node.js. A body starting with `{`, `[`
+  or `<` now gets 413 there, as `application/json` does. Other large uploads still pass. Leading
+  whitespace, of any length, no longer hides such a body.
+- **JSON bodies on GET, OPTIONS and other methods are checked.** A body that looks like JSON or
+  XML but is sent with another type or none was checked only on POST, PUT, PATCH and DELETE. Any
+  method that sends a body now gets the same check, in Python, Node.js and PHP.
+- **Numeric parameters could carry an always-true condition.** After a bare number, `OR`
+  or `AND` needed a comparison to count, so `1 OR TRUE`, `1 OR NOT FALSE`, `1 || 1` and `1 XOR 0`
+  passed the SQL check. `TRUE`/`FALSE` after `OR` or `AND`, and `||`, `&&` and `XOR` after a number,
+  now count. Text such as "1 or 2 people" still passes. Applies to aiwaf-rust 0.2.24,
+  aiwaf-wasm 0.2.19, Java and PHP.
+- **The Flask example apps no longer install with the package.** `example_app.py`,
+  `example_csv_app.py` and `example_full_app.py` moved from `aiwaf.flask` to `examples/flask/` in
+  the repository, with the two demo apps `test_all_middlewares.py` (now `all_middlewares_app.py`)
+  and `test_middleware_integration.py` (now `integration_app.py`), which ran with `debug=True`. Their admin routes let any visitor allowlist or block an address with a plain
+  GET, so they are examples to read, not modules to run or copy.
+- **Request logs no longer hold spreadsheet formulas from clients.** Python's and Node.js's
+  request logs, and the native engines' logs, now write a value starting with `=`, `+`, `-`, `@`,
+  a tab or a carriage return (a User-Agent such as `=HYPERLINK(...)`) with a leading apostrophe,
+  so a spreadsheet shows it as text, as PHP's and Java's logs already did. `-` and negative
+  numbers are kept as they are. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19 for native mode.
+- **Request bodies are checked whatever order the app reads them in.** Node.js's regular
+  middleware now reads and checks a JSON, form or XML body that no parser has read yet, as native
+  mode does, so mounting AIWAF before `express.json()` or using per-route parsers no longer skips
+  the body check; a body past `AIWAF_PAYLOAD_MAX_BYTES` gets 413. In Python (Flask, FastAPI,
+  Django) and Node.js, a multipart text field after a large file is checked as the app reads it,
+  each part on its own, and the request is refused with 403 before the field reaches the app. A
+  single text field larger than the budget gets 413. File contents still pass unread. The last field
+  of a form that never closes is checked too, since Django passes it on.
 - **Default exemptions no longer list folder names.** Flask, FastAPI, Java and PHP exempted
   `/static/`, `/assets/`, `/css/`, `/js/`, `/images/`, `/img/` and `/fonts/` from every check, in
   any letter case and whatever the app routed there. The detected static folders and

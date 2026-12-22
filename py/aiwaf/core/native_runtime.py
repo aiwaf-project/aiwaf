@@ -66,3 +66,20 @@ def csv_function(name):
 def csv_values(row):
     # Match csv.writer's None handling rather than writing the string 'None'.
     return ['' if value is None else str(value) for value in row]
+
+
+_NUMBER = __import__("re").compile(r"-?\d+(\.\d+)?")
+
+
+def csv_log_cell(value):
+    """A request-log cell as text a spreadsheet won't run: one starting with =, +, -, @, a tab or
+    a carriage return gets a leading apostrophe, as PHP's and Java's logs do. "-" and negative
+    numbers are kept."""
+    value = "" if value is None else str(value)
+    if value and value[0] in "=+-@\t\r" and value != "-" and not _NUMBER.fullmatch(value):
+        return "'" + value
+    return value
+
+
+def csv_log_values(row):
+    return [csv_log_cell(value) for value in row]

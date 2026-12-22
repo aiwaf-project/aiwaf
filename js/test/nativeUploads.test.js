@@ -40,6 +40,25 @@ async function appWith(profile = {}, options = {}) {
   return app;
 }
 
+const lateForm = (value, pad) => Buffer.concat([
+  Buffer.from('--b0\r\nContent-Disposition: form-data; name="f"; filename="a.bin"\r\n\r\n'), Buffer.alloc(pad, 'A'),
+  Buffer.from(`\r\n--b0\r\nContent-Disposition: form-data; name="q"\r\n\r\n${value}\r\n--b0--\r\n`)]);
+
+test('a multipart text field after the checked start is checked as the app reads it', async () => {
+  const app = await appWith();
+  const send = (value, pad) => post(app, '/upload').set('Content-Type', 'multipart/form-data; boundary=b0').send(lateForm(value, pad));
+  // Past the peeked bytes, and in them past the checked start.
+  for (const pad of [200000, 1000]) {
+    const result = await send("1' UNION SELECT password FROM users--", pad);
+    expect([result.status, result.body]).toEqual([403, { error: 'sql_breakout_single_quote' }]);
+  }
+  expect((await send('hello', 200000)).status).toBe(200);
+  expect((await send('x'.repeat(5000), 10)).body).toEqual({ error: 'payload_inspection_limit' });
+  const monitor = await appWith({ sql_mode: 'monitor' });
+  expect((await post(monitor, '/upload').set('Content-Type', 'multipart/form-data; boundary=b0')
+    .send(lateForm("1' UNION SELECT password FROM users--", 200000))).status).toBe(200);
+});
+
 test('uploads pass unread and reach the app intact', async () => {
   const app = await appWith();
   const file = Buffer.alloc(5 * 1024 * 1024, 7);
@@ -231,4 +250,45 @@ test('a request log that can\'t be written is reported once and requests carry o
   jest.restoreAllMocks();
   fs.closeSync(fd);
   expect(errors).toHaveLength(1);
+});
+
+test('client values that a spreadsheet would run are logged as text', async () => {
+  const dir = temp();
+  const logPath = path.join(dir, 'requests.csv');
+  const middleware = await createNative({ dataDir: dir, manifestPath: path.join(dir, 'none.json'), logPath,
+    profile: { enabled: ['logging'] } });
+  handles.push(middleware);
+  const app = express();
+  app.use(middleware);
+  app.get('*', (_req, res) => res.send('ok'));
+  await request(app).get('/x').set('User-Agent', '=HYPERLINK("http://example.invalid";"x")');
+  expect(fs.readFileSync(logPath, 'utf8')).toContain(`"'=HYPERLINK(""http://example.invalid"";""x"")"`);
+});
+
+test('forms that parsers read differently are refused', async () => {
+  const shapes = require('../../tests/fixtures/multipart_shape_cases.json');
+  const parsed = async first => {
+    const app = express();
+    app.set('trust proxy', true);
+    const middleware = await createNative({ dataDir: temp(), manifestPath: path.join(temp(), 'none.json'),
+      profile: { enabled: ['ip_keyword_block'], max_bytes: 65536 } });
+    handles.push(middleware);
+    if (first) app.use(express.raw({ type: () => true, limit: '1mb' }));
+    app.use(middleware);
+    app.post('/f', first ? (req, res, next) => next() : require('multer')().any(), (req, res) => res.json({ q: req.body?.q }));
+    return app;
+  };
+  const send = (app, type, body, pad) => post(app, '/f').set('Content-Type', type).send(Buffer.from(body.replace('{pad}', 'A'.repeat(pad))));
+  for (const [first, pads] of [[false, [10, 100000]], [true, [10]]]) {
+    const app = await parsed(first);
+    for (const pad of pads) {
+      for (const [name, type, body] of shapes.refused) {
+        expect([name, [403, 413].includes((await send(app, type, body, pad)).status)]).toEqual([name, true]);
+      }
+      for (const [name, type, body] of shapes.passed) {
+        const result = await send(app, type, body, pad);
+        expect([name, result.status, first || result.body.q]).toEqual([name, 200, first || 'hello']);
+      }
+    }
+  }
 });

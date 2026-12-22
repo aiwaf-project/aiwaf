@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public final class BufferedServletRequest extends HttpServletRequestWrapper {
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private final byte[] body;
 
     private BufferedServletRequest(HttpServletRequest request, byte[] body) {
@@ -59,6 +60,27 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
             if (inflated == null || inflated.length > config.requestBodyInspectionBytes) return new Result(request, "", true);
             inspected = inflated;
         }
+        // A body in a character set that hides an attack can't be checked. JSON and XML readers tell
+        // UTF-16 and UTF-32 by their bytes, whatever the header says, so the check does too.
+        boolean structured = contentType.contains("json") || contentType.contains("xml");
+        if (inspected.length > 0 && MarkupCore.unreadableCharset(contentType, true)
+                || inspected.length > 3 && (inspected[0] & 0xff) == 0x4c && (inspected[1] & 0xff) == 0x6f && (inspected[2] & 0xff) == 0xa7) {
+            return new Result(request, "", true);
+        }
+        Charset charset = charset(request);
+        Charset detected = MarkupCore.unicode(inspected);
+        boolean wide = charset.name().startsWith("UTF-16") || charset.name().startsWith("UTF-32");
+        if (detected != null && (structured || wide)) {
+            String text = new String(inspected, detected);
+            // Bytes that read differently by the header, or aren't the JSON they claim to be, are unclear.
+            if (wide && !MarkupCore.start(text).equals(MarkupCore.start(new String(inspected, charset)))
+                    || contentType.contains("json") && !json(text)) return new Result(request, "", true);
+            charset = detected;
+        } else if (detected == null && wide && (structured || !hasZeroByte(inspected))) {
+            // An attack in UTF-16 or UTF-32 has zero bytes, so without one these bytes are UTF-8.
+            // Text with zero bytes is read as declared: it may start with a Chinese character, say.
+            charset = StandardCharsets.UTF_8;
+        }
         int previewLength = Math.min(inspected.length, Math.max(0, config.requestBodyInspectionBytes));
         boolean javaObject = inspected.length >= 4 && (inspected[0] & 0xff) == 0xac && (inspected[1] & 0xff) == 0xed
                 && inspected[2] == 0 && inspected[3] == 5;
@@ -67,8 +89,22 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
         String preview = javaObject ? "aced0005"
                 : RceCore.classifyBinary(inspected) != null
                 ? java.util.Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(inspected, Math.min(previewLength, 12000)))
-                : new String(inspected, 0, previewLength, charset(request));
+                : new String(inspected, 0, previewLength, charset);
         return new Result(wrapped, preview, false);
+    }
+
+    private static boolean hasZeroByte(byte[] bytes) {
+        for (byte b : bytes) if (b == 0) return true;
+        return false;
+    }
+
+    private static boolean json(String text) {
+        try {
+            JSON.readTree(MarkupCore.start(text));
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     private static Charset charset(HttpServletRequest request) {

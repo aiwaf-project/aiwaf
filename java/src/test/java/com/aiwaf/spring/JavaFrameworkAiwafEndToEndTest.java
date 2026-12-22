@@ -183,10 +183,15 @@ class JavaFrameworkAiwafEndToEndTest {
         config.rateLimitMax = 1;
         config.privateIpsExempted = false;
         config.autoExemptPathPrefixes.add("/myapp/api/");
-        MockMvc mvc = build(config);
+        AiwafEngine engine = new AiwafEngine(config);
+        com.aiwaf.core.AiwafRequest req = new com.aiwaf.core.AiwafRequest("GET", "/myapp/api/data", "203.0.113.9", "",
+                java.util.Map.of("user-agent", "Mozilla/5.0"), java.util.Map.of(), System.currentTimeMillis(), java.util.Set.of());
 
-        mvc.perform(get("/myapp/api/data")).andExpect(status().isOk());
-        mvc.perform(get("/myapp/api/data")).andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertTrue(engine.evaluateBeforeResponse(req).allowed());
+        org.junit.jupiter.api.Assertions.assertTrue(engine.evaluateBeforeResponse(req).allowed());
+        // A request the container sends to another servlet isn't exempt by the folders.
+        engine.evaluateBeforeResponse(req.withoutAutoExemption());
+        org.junit.jupiter.api.Assertions.assertFalse(engine.evaluateBeforeResponse(req.withoutAutoExemption()).allowed());
     }
 
     @Test

@@ -36,7 +36,7 @@ from collections import deque
 from typing import Any, Callable, Iterable, Optional
 
 from . import profiles
-from .sql_injection import Finding, SQLInjectionPolicy
+from .sql_injection import Finding, SQLInjectionPolicy, as_text
 
 LOGGER = logging.getLogger("aiwaf.websocket")
 
@@ -217,7 +217,7 @@ def inspect_message(message: Any, policy: Optional[SQLInjectionPolicy] = None) -
     if message is None:
         return None
     data = message.encode("utf-8") if isinstance(message, str) else bytes(message)
-    return SQLInjectionPolicy("block", policy.max_bytes).inspect(body=data)
+    return SQLInjectionPolicy("block", policy.max_bytes).inspect(body=as_text(data))
 
 
 class WebSocketGuard:

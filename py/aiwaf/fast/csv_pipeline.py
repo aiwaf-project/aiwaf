@@ -136,6 +136,12 @@ class NativeAIWAFMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        # The app's own StaticFiles mounts, by exact case, as the regular middleware exempts them.
+        app = scope.get("app")
+        if app is not None and getattr(getattr(app, "state", None), "aiwaf_exempt_static", True) is not False:
+            from aiwaf.core.static_paths import starlette_static_prefixes, under_static
+            if under_static(scope.get("path", "/"), starlette_static_prefixes(app)):
+                return await self.app(scope, receive, send)
         request = Request(scope, receive=receive)
         router = getattr(scope.get("app"), "router", None)
         endpoint, exists, methods = route_facts(router, scope)

@@ -23,7 +23,7 @@ async function app() {
   handles.push(middleware);
   server.use(middleware);
   // Reads the raw body whatever its type, as apps that decode JSON themselves do.
-  server.post('/echo', express.raw({ type: () => true, limit: '1mb' }), (req, res) => res.send(`got ${req.body.length}`));
+  server.all('/echo', express.raw({ type: () => true, limit: '1mb' }), (req, res) => res.send(`got ${req.body.length}`));
   return server;
 }
 
@@ -35,6 +35,11 @@ test('a JSON body sent with another type is checked', async () => {
     const response = await request(server).post('/echo').set('Content-Type', type).send(injection);
     expect(response.status).toBe(403);
   }
+  // A UTF-8 byte-order mark first, which JSON parsers drop.
+  const marked = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(injection)]);
+  expect((await request(server).post('/echo').set('Content-Type', 'text/plain').send(marked)).status).toBe(403);
+  // Other methods, when they carry a body.
+  expect((await request(server).options('/echo').set('Content-Type', 'text/plain').send(injection)).status).toBe(403);
 });
 
 test('plain text and binary uploads of other types still pass', async () => {

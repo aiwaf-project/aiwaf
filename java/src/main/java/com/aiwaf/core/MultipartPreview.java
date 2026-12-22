@@ -17,7 +17,9 @@ import java.util.Locale;
  * from the container as usual.
  */
 public final class MultipartPreview {
-    static final String BOUNDARY = "aiwaf-parts-3f9c1e";
+    // Random, so a raw body or a WebSocket message can't pass for a preview, which would hide an
+    // attack in what looks like a file.
+    static final String BOUNDARY = "aiwaf-parts-" + java.util.UUID.randomUUID();
     static final String START = "--" + BOUNDARY + "\r\n";
 
     private MultipartPreview() {}

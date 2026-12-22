@@ -546,11 +546,48 @@
     [
       "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"state\"\r\n\r\nrO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA\r\n------aiwafBoundary7MA4YWxk--\r\n",
       "rce_serialized_object"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.php.\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.php \"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.aspx..\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.php::$DATA\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"web.config\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"WEB.CONFIG\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\".user.ini\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
+    ],
+    [
+      "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.pl\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+      "rce_script_upload"
     ]
   ],
   "ordinary_multipart": [
     "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHoliday photos\r\n------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"beach.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nJFIF ordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
     "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"notes\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nMeeting notes: we discussed ${HOME} paths and the select menu; then | pipes.\r\n------aiwafBoundary7MA4YWxk--\r\n",
-    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nO'Reilly wrote: a = b; c = d\r\n------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"prototype\"\r\n\r\nv2\r\n------aiwafBoundary7MA4YWxk--\r\n"
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nO'Reilly wrote: a = b; c = d\r\n------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"prototype\"\r\n\r\nv2\r\n------aiwafBoundary7MA4YWxk--\r\n",
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"web.config.example.txt\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"settings.ini\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"report.php.txt\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo. final.jpg\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n",
+    "------aiwafBoundary7MA4YWxk\r\nContent-Disposition: form-data; name=\"file\"; filename=\"plan.pdf\"\r\n\r\nordinary bytes\r\n------aiwafBoundary7MA4YWxk--\r\n"
   ]
 }

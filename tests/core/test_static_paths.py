@@ -173,3 +173,42 @@ def test_fastapi_requests_under_a_static_mount_are_exempt_and_others_are_not(tmp
     assert not is_exempt(request("/users/a.js"), set())
     app.state.aiwaf_exempt_static = False
     assert not is_exempt(request("/assets/app.js"), set())
+
+
+BROWSER = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36", "Accept": "text/css",
+           "Accept-Language": "en", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+LIMITS = {"rate_max": 5, "rate_flood": 10, "rate_window": 60}
+
+
+def test_native_fastapi_lets_its_static_mounts_through(tmp_path):
+    pytest.importorskip("aiwaf_rust")
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+    from starlette.testclient import TestClient
+    from aiwaf.fast.csv_pipeline import NativeAIWAFMiddleware
+
+    (tmp_path / "static").mkdir()
+    (tmp_path / "static" / "a.css").write_text("x")
+    app = FastAPI()
+    app.mount("/static", StaticFiles(directory=str(tmp_path / "static")))
+    app.add_middleware(NativeAIWAFMiddleware, config={"data_dir": str(tmp_path), **LIMITS})
+    client = TestClient(app)
+    # A page's assets don't count against the visitor: no 429, no block.
+    assert {client.get("/static/a.css", headers=BROWSER).status_code for _ in range(15)} == {200}
+    # Another case isn't the mount.
+    assert {client.get("/STATIC/a.css", headers=BROWSER).status_code for _ in range(15)} >= {429}
+
+
+def test_native_flask_lets_its_static_folder_through(tmp_path):
+    pytest.importorskip("aiwaf_rust")
+    flask = pytest.importorskip("flask")
+    from aiwaf.flask.csv_pipeline import NativeAIWAF
+
+    (tmp_path / "static").mkdir()
+    (tmp_path / "static" / "a.css").write_text("x")
+    app = flask.Flask(__name__, static_folder=str(tmp_path / "static"))
+    NativeAIWAF(app, config={"data_dir": str(tmp_path), **LIMITS})
+    client = app.test_client()
+    assert {client.get("/static/a.css", headers=BROWSER).status_code for _ in range(15)} == {200}
+    assert {client.get("/STATIC/a.css", headers=BROWSER).status_code for _ in range(15)} >= {429}

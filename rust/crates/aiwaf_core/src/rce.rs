@@ -113,10 +113,14 @@ fn rules() -> &'static [(&'static str, Regex)] {
                 |(?-u:\b)(?:assert|eval)\s*\(\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13)\s*\(
                 "#,
             ),
-            // An upload whose file name runs as code on the server, as in filename="shell.php".
+            // An upload whose file name runs as code on the server, as in filename="shell.php",
+            // a CGI script (.cgi, .pl), or a config file that makes it run others: .htaccess,
+            // IIS's web.config, PHP-FPM's .user.ini. Windows drops trailing dots and spaces, and
+            // NTFS writes ::$DATA to the file itself, so shell.php. and shell.php::$DATA are
+            // saved as shell.php.
             rule(
                 "rce_script_upload",
-                r#"(?i)(?-u:\b)filename\s*=\s*"?[^"\r\n;]*\.(?:php[3-8]?|phtml|phar|pht|phps|jspx?|jsw|jsv|jspf|aspx?|ashx|asmx|asa|cer|cshtml|cgi|shtml|htaccess)"?\s*(?:;|\r?\n|$)"#,
+                r#"(?i)(?-u:\b)filename\s*=\s*"?[^"\r\n;]*(?:\.(?:php[3-8]?|phtml|phar|pht|phps|jspx?|jsw|jsv|jspf|aspx?|ashx|asmx|asa|cer|cshtml|cgi|pl|shtml|htaccess)|web\.config|\.user\.ini)(?:[. ]*|::\$data)"?\s*(?:;|\r?\n|$)"#,
             ),
             // A command chained onto a value at its end, as scanners send it: x;id, |whoami,
             // && uname -a, ; sleep 5, test`id`, $(sleep 5). Only commands that probe or time the
@@ -613,6 +617,31 @@ mod tests {
         assert_eq!(crate::payload::inspect_sql(b"", &nested, 60_000, false).map(|f| f.1), Some(413));
         // Bytes that only start like gzip are read as they are.
         assert_eq!(inspect(b"", b"\x1f\x8bnot really gzip"), None);
+    }
+
+    #[test]
+    fn a_text_field_is_not_taken_for_a_file() {
+        let inspect = |headers: &str, value: &str| {
+            let body = format!("--b\r\n{headers}\r\n\r\n{value}\r\n--b--\r\n");
+            crate::payload::inspect_sql(b"", body.as_bytes(), 65536, false)
+        };
+        let attack = "1' UNION SELECT password FROM users--";
+        for headers in [
+            "Content-Disposition: form-data; name=\"q\"; x=\"a; filename=b\"",
+            "Content-Disposition: form-data; name=\"q\\\"; filename=\"x\"",
+            "Content-Disposition: form-data; name=\"q\"\rX-A: ; filename=b",
+        ] {
+            assert_eq!(inspect(headers, attack).map(|f| f.1), Some(403), "{headers}");
+        }
+        for headers in [
+            "Content-Disposition: form-data; name=\"z\"; filename=\"z\"\r\nContent-Disposition: form-data; name=\"q\"",
+            "Content-Disposition: form-data; name=\"q\"\r\nContent-Transfer-Encoding: base64",
+        ] {
+            assert_eq!(inspect(headers, "eA==").map(|f| f.1), Some(413), "{headers}");
+        }
+        assert_eq!(inspect("Content-Disposition: form-data; name=\"q\"\r\nContent-Transfer-Encoding: 8bit", "hello"), None);
+        let many = "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n\r\n".repeat(1025) + "--b--\r\n";
+        assert_eq!(crate::payload::inspect_sql(b"", many.as_bytes(), 65536, false).map(|f| f.1), Some(413));
     }
 
     #[test]

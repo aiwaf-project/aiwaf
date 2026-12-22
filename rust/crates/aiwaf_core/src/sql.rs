@@ -550,6 +550,8 @@ fn breaks_out(tokens: &[Token], numeric: bool, comment_ok: bool) -> bool {
             return breaks_out(rest, numeric, comment_ok);
         }
         Kind::Operator if !numeric && OPERATOR_CONNECTORS.contains(&first.text.as_str()) => {}
+        // MySQL's || and && after a number, as in 1 || 1.
+        Kind::Operator if numeric && matches!(first.text.as_str(), "||" | "&&") => {}
         // A binary operator and a value count when a comment then hides the rest, as in
         // x'|email--. Not ~ or !, which take no left side, and not ASCII art such as '-----.
         Kind::Operator
@@ -585,7 +587,13 @@ fn breaks_out(tokens: &[Token], numeric: bool, comment_ok: bool) -> bool {
         return true;
     }
     // After a bare number, the connector alone isn't enough: "1 like this" is valid SQL too.
-    valid(rest) && strong(if numeric { rest } else { &tokens[index..] })
+    valid(rest) && (strong(if numeric { rest } else { &tokens[index..] }) || numeric && numeric_tautology(first, rest))
+}
+
+/// After a number, a condition that holds without a comparison, as in 1 OR TRUE, 1 || 1 or
+/// 1 XOR 0. "1 or 2 people" stays text: OR and AND need a TRUE or FALSE after them.
+fn numeric_tautology(first: &Token, rest: &[Token]) -> bool {
+    matches!(first.text.as_str(), "xor" | "||" | "&&") || rest.iter().any(|t| is_keyword(t, &["true", "false"]))
 }
 
 fn closing_quote(chars: &[char], quote: char, backslash: bool) -> Option<usize> {
@@ -818,6 +826,12 @@ mod tests {
     #[test]
     fn each_position_has_its_own_rule() {
         assert_eq!(classify("1 OR 1=1"), Some("sql_breakout_numeric"));
+        for value in ["1 OR TRUE", "1 or true", "1 OR NOT FALSE", "1 || 1", "1 && 0", "1 XOR 0", "-1 or true"] {
+            assert_eq!(classify(value), Some("sql_breakout_numeric"), "{value}");
+        }
+        for value in ["1 or 2", "1 or 2 people", "2 and 3", "5 or more", "1 or so"] {
+            assert_eq!(classify(value), None, "{value}");
+        }
         assert_eq!(classify("x' OR 1=1--"), Some("sql_breakout_single_quote"));
         assert_eq!(classify("x\" OR 1=1--"), Some("sql_breakout_double_quote"));
         assert_eq!(classify(""), None);

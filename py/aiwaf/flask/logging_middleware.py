@@ -162,17 +162,17 @@ class AIWAFLoggingMiddleware:
         }
         row.pop("path_with_query", None)
 
-        from aiwaf.core.native_runtime import csv_function, csv_values
+        from aiwaf.core.native_runtime import csv_function, csv_log_values
         native_log = csv_function('csv_log_append')
         if native_log is not None:
             native_log(str(self.access_log_file), headers,
-                       csv_values([row.get(key, '') for key in headers]),
+                       csv_log_values([row.get(key, '') for key in headers]),
                        bool(self.app.config.get('AIWAF_CSV_LOG_FSYNC', False)))
             return
         native = csv_function('csv_write')
         if native is not None:
             native(str(self.access_log_file), headers,
-                   [csv_values([row.get(key, '') for key in headers])], True)
+                   [csv_log_values([row.get(key, '') for key in headers])], True)
             return
 
         # Python fallback
@@ -183,7 +183,7 @@ class AIWAFLoggingMiddleware:
 
         with open(self.access_log_file, 'a', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
-            writer.writerow([row.get(key, '') for key in headers])
+            writer.writerow(csv_log_values([row.get(key, '') for key in headers]))
     
     def _log_access_json(self, response):
         """Log access in JSON format."""

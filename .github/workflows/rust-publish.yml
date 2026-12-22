@@ -159,11 +159,26 @@ jobs:
         with:
           command: sdist
           working-directory: rust
-          maturin-version: v1.11.5
+          # 1.14 and later write pax headers, which PyPI will require; earlier ones write GNU headers.
+          maturin-version: v1.16.0
           args: --out dist
 
       - name: Check sdist archive
-        run: python -m tarfile -t rust/dist/*.tar.gz
+        run: |
+          python -m tarfile -t rust/dist/*.tar.gz
+          python - <<'PY'
+          import gzip
+          from pathlib import Path
+
+          for path in Path("rust/dist").glob("*.tar.gz"):
+              data, at, members = gzip.decompress(path.read_bytes()), 0, 0
+              while data[at:at + 512].strip(b"\0"):
+                  header = data[at:at + 512]
+                  assert header[257:265] == b"ustar\x0000", f"{path.name} has a header that isn't pax: {header[:100]!r}"
+                  at += 512 + (int(header[124:136].strip(b"\0 ") or b"0", 8) + 511) // 512 * 512
+                  members += 1
+              assert members, f"{path.name} is empty"
+          PY
 
       - name: Upload sdist
         uses: actions/upload-artifact@v6

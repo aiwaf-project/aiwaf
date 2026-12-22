@@ -69,6 +69,11 @@ class NativeAIWAF:
 
         @app.before_request
         def before_request():
+            from .utils import _under_static_folder
+
+            # The app's own static folders, by exact case, as the regular middleware exempts them.
+            if _under_static_folder(request.path):
+                return None
             endpoint = app.view_functions.get(request.endpoint)
             methods = {"GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT"}
             # Routing is framework work. MethodNotAllowed still describes a known path.
