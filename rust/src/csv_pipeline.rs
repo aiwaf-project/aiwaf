@@ -863,8 +863,14 @@ impl NativeCSVPipeline {
         if f.active.contains("rate_limit") {
             stage.set("rate_limit");
             let address = rate_limit_address(&f.ip);
+            // Per address, a route with its own window keeps its own count: one shared list
+            // would be cut to each request's window, so a long window never filled.
             let key = if p.rate_key_mode == "ip" {
-                format!("ratelimit:{}", address)
+                if f.rate.0 == p.rate_window {
+                    format!("ratelimit:{}", address)
+                } else {
+                    format!("ratelimit:{}:w{}", address, f.rate.0)
+                }
             } else {
                 format!("ratelimit:{}:{}", address, f.path)
             };

@@ -1,9 +1,62 @@
 package com.aiwaf.core;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 public final class ExemptionsCore {
+    /** One exempt path, normalized once. Its wildcard pattern is compiled on first use. */
+    private static final class ExemptEntry {
+        final String norm;
+        final String prefix;
+        final String regex;
+        private volatile Pattern pattern;
+        private volatile PatternSyntaxException invalid;
+
+        ExemptEntry(String norm) {
+            this.norm = norm;
+            String trimmed = norm.endsWith("/") && norm.length() > 1 ? norm.substring(0, norm.length() - 1) : norm;
+            this.prefix = trimmed.isBlank() ? null : trimmed;
+            this.regex = norm.contains("*") ? norm.replace(".", "\\.").replace("*", ".*") : null;
+        }
+
+        boolean wildcardMatches(String path) {
+            if (invalid != null) throw invalid;
+            Pattern compiled = pattern;
+            if (compiled == null) {
+                try {
+                    pattern = compiled = Pattern.compile(regex);
+                } catch (PatternSyntaxException e) {
+                    invalid = e;
+                    throw e;
+                }
+            }
+            return compiled.matcher(path).matches();
+        }
+    }
+
+    // Exempt lists change rarely, while they're checked several times per request: each list,
+    // by its contents, is normalized once.
+    private static final Map<List<String>, List<ExemptEntry>> COMPILED = new ConcurrentHashMap<>();
+
+    private static List<ExemptEntry> compiled(Collection<String> exemptPaths) {
+        List<String> key = new ArrayList<>(exemptPaths);
+        List<ExemptEntry> entries = COMPILED.get(key);
+        if (entries != null) return entries;
+        List<ExemptEntry> built = new ArrayList<>(key.size());
+        for (String exempt : key) {
+            if (exempt == null || exempt.isBlank()) continue;
+            built.add(new ExemptEntry(normalizePath(exempt, null)));
+        }
+        if (COMPILED.size() >= 64) COMPILED.clear();
+        COMPILED.put(key, built);
+        return built;
+    }
     private ExemptionsCore() {}
 
     /**
@@ -103,28 +156,19 @@ public final class ExemptionsCore {
             return false;
         }
         String pathLower = normalizePath(path, null);
-        for (String exempt : exemptPaths) {
-            if (exempt == null || exempt.isBlank()) {
-                continue;
-            }
-            String exemptNorm = normalizePath(exempt, null);
-            if (allowWildcards && exemptNorm.contains("*")) {
-                String regex = exemptNorm.replace(".", "\\.").replace("*", ".*");
-                if (pathLower.matches(regex)) {
+        for (ExemptEntry entry : compiled(exemptPaths)) {
+            if (allowWildcards && entry.regex != null) {
+                if (entry.wildcardMatches(pathLower)) {
                     return true;
                 }
                 continue;
             }
-            if (pathLower.equals(exemptNorm)) {
+            if (pathLower.equals(entry.norm)) {
                 return true;
             }
-            if (allowPrefix) {
-                String prefix = exemptNorm.endsWith("/") && exemptNorm.length() > 1
-                        ? exemptNorm.substring(0, exemptNorm.length() - 1)
-                        : exemptNorm;
-                if (!prefix.isBlank() && (pathLower.equals(prefix) || pathLower.startsWith(prefix + "/"))) {
-                    return true;
-                }
+            if (allowPrefix && entry.prefix != null
+                    && (pathLower.equals(entry.prefix) || pathLower.startsWith(entry.prefix + "/"))) {
+                return true;
             }
         }
         return false;

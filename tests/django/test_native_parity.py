@@ -37,7 +37,9 @@ HEADER_CASES = [
     ("get", "/items", {"HTTP_USER_AGENT": "Mozilla/4.0"}),
     ("get", "/items", {"HTTP_USER_AGENT": "Mozilla/5"}),
     ("get", "/items", {"HTTP_USER_AGENT": "curl/8.0"}),
-    ("get", "/static/app.css", {"HTTP_USER_AGENT": "curl/8.0"}),
+    # Not the static folder (/static/, by exact case): both check it. Under /static/ itself the
+    # regular check skips headers and native checks them.
+    ("get", "/STATIC/app.css", {"HTTP_USER_AGENT": "curl/8.0"}),
     ("get", "/items/app.js", {"HTTP_USER_AGENT": "curl/8.0"}),
     ("get", "/items", {"SERVER_PROTOCOL": "HTTP/1.0"}),
     ("get", "/items", {"HTTP_USER_AGENT": "Mozilla/5.0 Chrome/130 " + "a" * 600}),
@@ -176,15 +178,16 @@ class SequenceParityTests(ParityTestCase):
 
 
 class OlderEngineTests(ParityTestCase):
-    def test_an_aiwaf_rust_that_cant_skip_static_files_keeps_the_regular_header_check(self):
+    def test_an_aiwaf_rust_without_per_method_headers_keeps_the_regular_header_check(self):
         from aiwaf.core import native_settings
         from aiwaf.django.native_default import native_plan
 
         supports = native_settings._engine_supports
-        with patch.object(native_settings, "_engine_supports", lambda f: f not in ("header_skip", "method_headers") and supports(f)):
+        with patch.object(native_settings, "_engine_supports", lambda f: f != "method_headers" and supports(f)):
             with TemporaryDirectory() as directory:
+                # Static files need no skip in the engine: none by extension or fixed folder.
                 with settings_for(directory, MIDDLEWARE=REGULAR + [HEADER]):
-                    self.assertIsNone(native_plan())
+                    self.assertIsNotNone(native_plan())
                 with settings_for(directory, AIWAF_REQUIRED_HEADERS={"GET": ["HTTP_USER_AGENT"]}):
                     self.assertIsNone(native_plan())
                 # Without the header check there's nothing to skip.

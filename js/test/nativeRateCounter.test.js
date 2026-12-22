@@ -73,7 +73,19 @@ test('path-rule windows and the ip key mode reach the counter, and exempt reques
   await from(app, '/api/x');
   await from(app, '/HEALTH');
   await from(app, '/a', '198.51.100.99');
-  expect(counter.calls).toEqual([['ratelimit:198.51.100.20', 30]]);
+  // A route with its own window keeps its own count per address.
+  expect(counter.calls).toEqual([['ratelimit:198.51.100.20:w30', 30]]);
+});
+
+test('a path counts the same however its case and slashes are written', async () => {
+  if (!(await supported())) return;
+  const counter = sharedCounter();
+  const app = await worker(counter, { profile: { rate_max: 3, rate_flood: 50 } });
+  const statuses = [];
+  for (const url of ['/login', '/LOGIN', '/login/', '/lOgin']) statuses.push((await from(app, url)).status);
+  // Express sends every one of these to the /login handler.
+  expect(statuses).toEqual([200, 200, 200, 429]);
+  expect(new Set(counter.calls.map(([key]) => key))).toEqual(new Set(['ratelimit:198.51.100.20:/login']));
 });
 
 test('a failing counter answers 503 by default, or lets requests through when open', async () => {

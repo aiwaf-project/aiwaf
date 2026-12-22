@@ -849,10 +849,10 @@ To start from the settings the regular middleware already uses explicitly, pass
 `app.add_middleware(NativeAIWAFMiddleware, config="from_settings")` in FastAPI, which
 converts the `AIWAFConfig` the regular middleware uses (or one passed as `aiwaf_config`). `{"from_settings": True, ...}` converts
 and then applies the other keys on top. The same `AIWAF_*` names are read with the same
-defaults, including Django's built-in login and admin exemptions and keyword list, and
+defaults, including Django's built-in keyword list, and
 Django's stages follow the regular classes in `MIDDLEWARE`. At startup AIWAF logs, on the
 `aiwaf.native` logger, how many settings carried over unchanged and every one that didn't,
-with the reason: for example, Flask's `*.css`-style exemptions and IP ranges in
+with the reason: for example, `*.css`-style path exemptions and IP ranges in
 `AIWAF_EXEMPT_IPS`, which the native pipeline can't match. It also uses the regular
 stores (below), so blocks, exemptions and keywords already stored carry over, and Flask's
 pattern exemptions and FastAPI's private-range exemptions keep working. FastAPI's header-only `exempt_paths` become path rules
@@ -1197,8 +1197,19 @@ Python adapters use flat `AIWAF_*` settings or their equivalent constructor opti
 | Honeypot | `AIWAF_MIN_FORM_TIME`, `AIWAF_MAX_PAGE_TIME` |
 | UUID checks | `AIWAF_UUID_SCORE_ENABLED`, `AIWAF_UUID_SCORE_BLOCK_THRESHOLD` |
 | GeoIP | `AIWAF_GEO_BLOCK_ENABLED`, `AIWAF_GEO_BLOCK_COUNTRIES`, `AIWAF_GEO_ALLOW_COUNTRIES` |
-| Exemptions | `AIWAF_EXEMPT_PATHS`, `AIWAF_EXEMPT_KEYWORDS`, `AIWAF_ALLOWED_PATH_KEYWORDS` |
+| Exemptions | `AIWAF_EXEMPT_PATHS`, `AIWAF_EXEMPT_STATIC`, `AIWAF_EXEMPT_KEYWORDS`, `AIWAF_ALLOWED_PATH_KEYWORDS` |
 | Models | `AIWAF_MODEL_PATH`, `AIWAF_MODEL_STORAGE`, `AIWAF_MODEL_STORAGE_FALLBACK` |
+
+The folders the app serves static files from are exempt without being listed, read from the
+app itself: Django's `STATIC_URL` and `MEDIA_URL` (when they are paths on the same site), Flask's
+static folder and each blueprint's, FastAPI's `StaticFiles` mounts, and in Spring the folders of
+static resource handlers such as `/webjars/**`. A folder is left out when another route or view
+could answer under it (a catch-all page route included), or when it is the whole site (`/` or
+`/**`). Folders match by exact letter case, as the frameworks route, so `/STATIC/x` is checked.
+Django's native mode checks static folders like any other path. Set `AIWAF_EXEMPT_STATIC = False` (Spring:
+`aiwaf.exemptions.static=false`; FastAPI: `app.state.aiwaf_exempt_static = False`) to check
+static folders like any other path. File-extension patterns such as `*.js` are not defaults, as
+they also match routes that end in a parameter.
 
 When `aiwaf_rust` is importable, supported acceleration paths are selected automatically. Python remains the fallback when a native capability is unavailable. Persisted runtime models use JSON state; AIWAF does not load pickle, joblib, or other executable Python-object formats.
 

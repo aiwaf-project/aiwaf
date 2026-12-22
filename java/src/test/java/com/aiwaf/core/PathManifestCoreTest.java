@@ -34,6 +34,24 @@ class PathManifestCoreTest {
         ResponseEntity<String> login(@RequestBody Map<String, Object> body) { return ResponseEntity.ok("ok"); }
     }
 
+    @RestController
+    static class ExportController {
+        @GetMapping("/media/export/{file}.js")
+        ResponseEntity<String> export() { return ResponseEntity.ok("ok"); }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void controller_paths_named_like_files_keep_every_check() {
+        Map<String, Object> manifest = PathManifestCore.buildManifest("spring",
+                PathManifestCore.discoverControllerRoutes(ExportController.class));
+        Map<String, Object> entry = (Map<String, Object>) ((Map<String, Object>) manifest.get("routes"))
+                .get("/media/export/{file}.js");
+        assertFalse("static".equals(entry.get("category")));
+        assertEquals(Map.of("enabled", true),
+                ((Map<String, Object>) entry.get("protections")).get("header_validation"));
+    }
+
     @Test
     void discovers_real_controller_paths_and_methods() {
         List<PathManifestCore.RouteInfo> routes = PathManifestCore.discoverControllerRoutes(AccountController.class);

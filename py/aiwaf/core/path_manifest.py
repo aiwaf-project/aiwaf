@@ -101,9 +101,9 @@ def classify_route(path: str, *, methods: Iterable[str] | None = None, metadata:
         "ai_anomaly": {"enabled": True},
     }
 
-    if path_lower.startswith(("/static/", "/media/", "/assets/")) or any(
-        path_lower.endswith(ext) for ext in (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".woff", ".woff2")
-    ):
+    # Only the framework's own file view: a route's path (/media/..., *.js) says nothing about
+    # what answers it, and every route listed here is the app's.
+    if metadata.get("static_handler"):
         category = "static"
         protections.update({
             "header_validation": {"enabled": False},

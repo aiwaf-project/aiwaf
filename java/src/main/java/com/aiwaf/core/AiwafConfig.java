@@ -123,13 +123,17 @@ public final class AiwafConfig {
     /** Separate loopback exemption; privateIpsExempted already covers loopback by default. */
     public boolean localhostExempted = false;
     public Set<String> autoExemptPathPrefixes = new HashSet<>();
+    /** In Spring, exempt the folders the app's static resource handlers serve (found on the first request). */
+    public boolean exemptStaticFolders = true;
+    // No extension patterns such as *.js: they matched any path ending that way, and routes ending
+    // in a parameter run the app for those, so every check was skipped.
     public Set<String> exemptPaths = new HashSet<>(Arrays.asList(
             "/favicon.ico", "/robots.txt", "/sitemap.xml", "/sitemap.txt", "/ads.txt", "/security.txt",
             "/.well-known/", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
             "/manifest.json", "/browserconfig.xml", "/health", "/healthcheck", "/ping", "/status",
-            "*.css", "*.js", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.ico", "*.svg",
-            "*.woff", "*.woff2", "*.ttf", "*.eot", "/static/", "/assets/", "/css/", "/js/",
-            "/images/", "/img/", "/fonts/", "/healthz", "/metrics", "/api/health", "/api/status"
+            // No folder names such as /static/ or /images/: they matched app routes too. Spring's
+            // static resource folders are found (exemptStaticFolders).
+            "/healthz", "/metrics", "/api/health", "/api/status"
     ));
     public boolean exemptAllowWildcards = true;
     public boolean exemptAllowPrefix = true;

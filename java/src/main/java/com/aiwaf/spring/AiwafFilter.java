@@ -48,6 +48,7 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
     private volatile List<RoutePolicy> routePolicies;
     private final ApplicationContext applicationContext;
     private final AtomicBoolean liveRoutesResolved = new AtomicBoolean();
+    private final AtomicBoolean staticFoldersResolved = new AtomicBoolean();
 
     public AiwafFilter(AiwafEngine engine) {
         this(engine, new Object[0]);
@@ -81,6 +82,7 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
         }
         long start = System.currentTimeMillis();
         Set<String> disabledMiddlewares = resolveDisabledMiddlewares(request);
+        exemptStaticFolders(request);
         BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(request, engine.config());
         if (buffered.tooLarge()) {
             response.sendError(413, "Request body too large");
@@ -193,6 +195,27 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
             out.add(new RoutePolicy(route.path(), toRegexPath(route.path()), methods, route.handler()));
         }
         return List.copyOf(out);
+    }
+
+    /** Once, the app's static resource folders join the exempt paths (aiwaf.exemptions.static=false turns this off). */
+    private void exemptStaticFolders(HttpServletRequest request) {
+        if (applicationContext == null || staticFoldersResolved.get() || !engine.config().exemptStaticFolders) return;
+        synchronized (staticFoldersResolved) {
+            if (staticFoldersResolved.get()) return;
+            try {
+                Set<String> found = SpringPathManifest.staticPathPrefixes(applicationContext, request,
+                        SpringPathManifest.discoverHandlerRoutes(applicationContext));
+                if (!found.isEmpty()) {
+                    Set<String> merged = new HashSet<>(engine.config().autoExemptPathPrefixes);
+                    merged.addAll(found);
+                    // A new set, never changed after: requests already reading the old one are unaffected.
+                    engine.config().autoExemptPathPrefixes = Set.copyOf(merged);
+                }
+            } catch (RuntimeException e) {
+                // Without the folders, static files are checked like any other path.
+            }
+            staticFoldersResolved.set(true);
+        }
     }
 
     private List<RoutePolicy> routePolicies() {

@@ -39,6 +39,12 @@ describe('blocklistManager', () => {
 
     await manager.blockPermanent('203.0.113.11', 'manual');
     expect(await manager.isBlocked('203.0.113.11')).toBe(true);
+    // A later automatic block adds to a permanent block's record without giving it an expiry.
+    await manager.blockPermanent('203.0.113.16', 'manual');
+    await manager.block('203.0.113.16', 'flood');
+    expect(await manager.getBlockInfo('203.0.113.16')).toEqual(
+      expect.objectContaining({ permanent: true, expires_at: null, reason: 'flood', offenses: 2 }));
+    await manager.unblock('203.0.113.16');
     expect(await manager.getStatistics()).toEqual(expect.objectContaining({ total: 1, active: 1, permanent: 1 }));
     expect(await manager.getRecentBlocks(24)).toHaveLength(1);
     expect(await manager.getTopBlockedReasons()).toEqual([{ reason: 'manual', count: 1 }]);

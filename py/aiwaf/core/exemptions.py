@@ -42,7 +42,7 @@ def is_path_exempt(path: str, exempt_paths: Iterable[str], allow_wildcards: bool
     exempt_paths = tuple(exempt_paths)
     native = native_function('policy_path_exempt')
     if native is not None:
-        rules = native_path_rules(exempt_paths, allow_wildcards)
+        rules = _cached_native_rules(exempt_paths, allow_wildcards)
         result = native(path_lower, rules, bool(allow_prefix))
         if result is not None:
             return result
@@ -62,6 +62,21 @@ def is_path_exempt(path: str, exempt_paths: Iterable[str], allow_wildcards: bool
                 if path_lower == prefix or path_lower.startswith(prefix + "/"):
                     return True
     return False
+
+
+def _cached_native_rules(exempt_paths: tuple, allow_wildcards: bool) -> list:
+    # The exempt list rarely changes, while this runs on every request: build its rules once.
+    # Any rule matching exempts the path, so the order of a set's paths doesn't matter.
+    try:
+        key = frozenset(exempt_paths)
+    except TypeError:
+        return native_path_rules(exempt_paths, allow_wildcards)
+    return _native_rules_for(key, bool(allow_wildcards))
+
+
+@lru_cache(maxsize=64)
+def _native_rules_for(exempt_paths: frozenset, allow_wildcards: bool) -> list:
+    return native_path_rules(sorted(exempt_paths, key=str), allow_wildcards)
 
 
 def native_path_rules(exempt_paths, allow_wildcards=True):

@@ -1,6 +1,8 @@
 // The native adapter must keep working with older published aiwaf-wasm builds.
+const mockProfiles = [];
 jest.mock('../lib/wasmAdapter', () => ({
   createRequestPipeline: async profile => {
+    mockProfiles.push(profile);
     // Older engines reject monitor mode when they're constructed.
     if (profile.sql_mode === 'monitor') throw new Error('Unsupported native policy');
     return {
@@ -20,6 +22,16 @@ const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-native-compat-')
 test('path rules without RATE_LIMIT work with an older engine', async () => {
   const middleware = await createNative({ dataDir: temp(), persistBlocks: false, profile: { enabled: [] },
     manifestPath: path.join(temp(), 'missing.json'), pathRules: [{ PREFIX: '/health/', DISABLE: ['rate_limit'] }] });
+  middleware.close();
+});
+
+test('an older engine runs without keyword learning rather than learn the app\'s own route words', async () => {
+  const middleware = await createNative({ dataDir: temp(), persistBlocks: false,
+    profile: { enabled: [], learning: true, learn_legitimate_keywords: ['checkout'] },
+    manifestPath: path.join(temp(), 'missing.json') });
+  const profile = mockProfiles.at(-1);
+  expect(profile.learning).toBe(false);
+  expect(profile).not.toHaveProperty('learn_legitimate_keywords');
   middleware.close();
 });
 

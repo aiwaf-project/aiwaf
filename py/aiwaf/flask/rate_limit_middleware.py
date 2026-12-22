@@ -58,7 +58,6 @@ class RateLimitMiddleware:
             app_key = app._aiwaf_rate_cache_key
             path = request.path or "unknown"
             key_mode = normalize_rate_key_mode(app.config.get("AIWAF_RATE_KEY_MODE", "ip_path"))
-            key = build_rate_limit_key("ratelimit", ip, path, key_mode=key_mode, app_key=app_key)
             now = time.time()
             cache_backend = getattr(app, "_aiwaf_rate_cache_backend", _default_cache_backend)
             window = app.config.get("AIWAF_RATE_WINDOW", 10)
@@ -72,6 +71,8 @@ class RateLimitMiddleware:
                 window = overrides.get("WINDOW", window)
                 max_req = overrides.get("MAX", max_req)
                 flood = overrides.get("FLOOD", flood)
+            key = build_rate_limit_key("ratelimit", ip, path, key_mode=key_mode, app_key=app_key,
+                                       window=window, default_window=app.config.get("AIWAF_RATE_WINDOW", 10))
 
             try:
                 decision = consume_rate_limit(

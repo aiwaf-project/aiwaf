@@ -47,15 +47,31 @@ def rate_limit_address(ip: str) -> str:
     return ip
 
 
-def build_rate_limit_key(prefix: str, ip: str, path: str, key_mode: str = "ip_path", app_key: str = "") -> str:
-    """Build a consistent cache key for rate limiting."""
+def build_rate_limit_key(prefix: str, ip: str, path: str, key_mode: str = "ip_path", app_key: str = "",
+                         window=None, default_window=None) -> str:
+    """Build a consistent cache key for rate limiting.
+
+    Per address, a route whose window differs from the configured one (a path rule's RATE_LIMIT
+    WINDOW) keeps its own count: one shared count is cut to each request's window, so a long
+    window would never fill.
+    """
     mode = normalize_rate_key_mode(key_mode)
     ip_value = rate_limit_address(ip) if ip else "unknown"
     path_value = path or "unknown"
     app_part = f"{app_key}:" if app_key else ""
     if mode == "ip":
-        return f"{prefix}:{app_part}{ip_value}"
+        own_window = _own_window(window, default_window)
+        suffix = f":w{own_window}" if own_window else ""
+        return f"{prefix}:{app_part}{ip_value}{suffix}"
     return f"{prefix}:{app_part}{ip_value}:{path_value}"
+
+
+def _own_window(window, default_window):
+    try:
+        own, default = float(window), float(default_window)
+    except (TypeError, ValueError):
+        return ""
+    return "" if own == default else f"{own:g}"
 
 
 def evaluate_rate_limit(

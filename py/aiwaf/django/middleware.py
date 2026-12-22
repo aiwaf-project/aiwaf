@@ -634,6 +634,8 @@ class RateLimitMiddleware(NativeDefault):
             ip,
             request.path or "unknown",
             key_mode=self.KEY_MODE,
+            window=window,
+            default_window=self.WINDOW,
         )
         now = time.time()
         from .rate_cache import consume_django_rate_limit
@@ -1452,20 +1454,10 @@ class HeaderValidationMiddleware(NativeDefault, MiddlewareMixin):
         return rust_available()
     
     def _is_static_request(self, request):
-        """Check if this is a request for static files"""
-        static_extensions = ['.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.woff', '.woff2', '.ttf']
-        path = request.path.lower()
-        
-        # Check file extensions
-        if any(path.endswith(ext) for ext in static_extensions):
-            return True
-            
-        # Check static paths
-        static_paths = ['/static/', '/media/', '/assets/', '/favicon.ico']
-        if any(path.startswith(static_path) for static_path in static_paths):
-            return True
-            
-        return False
+        """A request under STATIC_URL or MEDIA_URL, by exact case, where no view of the app is
+        routed: not a file extension or a fixed folder, which any route of the app may have."""
+        from .utils import is_static_folder_path
+        return is_static_folder_path(request.path, getattr(request, "urlconf", None))
     
     def _get_required_headers(self, request):
         override = getattr(settings, "AIWAF_REQUIRED_HEADERS", None)

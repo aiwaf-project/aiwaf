@@ -427,12 +427,9 @@ public final class PathManifestCore {
         protections.put("ip_keyword_block", mapOf("enabled", true));
         protections.put("ai_anomaly", mapOf("enabled", true));
 
-        if (isStaticPath(lower)) {
-            category = "static";
-            protections.put("header_validation", mapOf("enabled", false));
-            protections.put("ai_anomaly", mapOf("enabled", false));
-            protections.put("honeypot", mapOf("enabled", false));
-        } else if (lower.equals("/admin") || lower.startsWith("/admin/")) {
+        // No "static" category by path: every route listed is a controller of the app, and a path
+        // under /static/ or ending in .js says nothing about what answers it.
+        if (lower.equals("/admin") || lower.startsWith("/admin/")) {
             category = "admin";
             authRequired = true;
             protections.put("rate_limit", mapOf("requests", 30, "window_seconds", 60));
@@ -546,12 +543,6 @@ public final class PathManifestCore {
     private static void addStrings(Set<String> target, Object value) {
         if (!(value instanceof Collection<?> collection)) return;
         for (Object item : collection) if (item != null) target.add(String.valueOf(item));
-    }
-
-    private static boolean isStaticPath(String path) {
-        if (startsWithAny(path, "/static/", "/media/", "/assets/")) return true;
-        return Set.of(".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".woff", ".woff2")
-                .stream().anyMatch(path::endsWith);
     }
 
     private static boolean startsWithAny(String value, String... prefixes) {

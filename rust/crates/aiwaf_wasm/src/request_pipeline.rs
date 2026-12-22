@@ -961,10 +961,16 @@ impl Engine {
         let c = self.clients.entry(r.ip.clone()).or_default();
         c.last = r.now;
         if status == 0 && apply.contains("rate_limit") {
+            // Per address, a route with its own window keeps its own count: one shared list
+            // would be cut to each request's window, so a long window never filled.
             let key = if p.rate_key_mode == "ip" {
-                String::new()
+                if rate_window == p.rate_window {
+                    String::new()
+                } else {
+                    format!("w{rate_window}")
+                }
             } else {
-                r.path.clone()
+                rate_path(&r.path)
             };
             if let Some(burst) = r.rate_count {
                 if burst > rate_flood {
@@ -1569,6 +1575,21 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
     visit(value, 0, &mut 0, &mut 0, max_bytes)
 }
 
+/// A path counts in the form path rules match it (the path is already lowercase): routers that
+/// send `/login/` and `//login` to the `/login` handler must not give each its own count.
+fn rate_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if !(c == '/' && out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    while out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1851,6 +1872,49 @@ mod tests {
             begin(&mut e, request("a", "/", "GET", 100000.0, json!(null)))["status"],
             0
         );
+    }
+    #[test]
+    fn route_with_its_own_window_keeps_its_own_count_per_address() {
+        // Per address, a login rule allowing 5 an hour must still count the attempts of 10
+        // minutes ago after page views counted over the 60-second default, and not count them.
+        let mut e = Engine::new(
+            r#"{"rate_key_mode":"ip","rate_window":60,"rate_max":100,"rate_flood":200}"#,
+        )
+        .unwrap();
+        let login = |now: f64| {
+            let mut r: Value = serde_json::from_str(&request("a", "/login", "POST", now, json!(null))).unwrap();
+            r["rate"] = json!({"window": 3600.0, "max": 5, "flood": 50});
+            r.to_string()
+        };
+        for i in 0..6 {
+            let now = 100.0 + 120.0 * i as f64;
+            for v in 0..3 {
+                let d = begin(&mut e, request("a", "/", "GET", now + 1.0 + v as f64, json!(null)));
+                assert_eq!(d["status"], 0);
+                finish(&mut e, &d, 200, now + 1.5 + v as f64);
+            }
+            let d = begin(&mut e, login(now));
+            assert_eq!(d["status"], if i < 5 { 0 } else { 429 }, "login attempt {}", i + 1);
+            finish(&mut e, &d, 200, now + 0.5);
+        }
+    }
+    #[test]
+    fn per_path_counts_ignore_case_and_extra_slashes() {
+        // Routers that send /LOGIN, /login/ and //login to the /login handler must not give
+        // each its own count.
+        let mut e = Engine::new(r#"{"rate_window":3600,"rate_max":3,"rate_flood":50}"#).unwrap();
+        let statuses: Vec<Value> = ["/login", "/LOGIN", "/login/", "//login//"]
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let d = begin(&mut e, request("a", path, "POST", 100.0 + i as f64, json!(null)));
+                finish(&mut e, &d, 200, 100.5 + i as f64);
+                d["status"].clone()
+            })
+            .collect();
+        assert_eq!(statuses, vec![json!(0), json!(0), json!(0), json!(429)]);
+        assert_eq!(rate_path("/"), "/");
+        assert_eq!(rate_path("//"), "/");
     }
     #[test]
     fn exempt_paths_cover_whole_segments() {

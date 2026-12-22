@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..dns_threads import look_up
-from ..utils import get_blocklist_extended_info, get_ip, is_exempt, is_static_file
+from ..utils import get_blocklist_extended_info, get_ip, is_exempt
 from ..blocklist import BlocklistManager
 from ..decorators import should_apply_middleware
 from aiwaf.core import header_validation as core_header_validation
@@ -219,18 +219,13 @@ class HeaderValidationMiddleware(BaseHTTPMiddleware):
     
     def _is_static_request(self, request: Request) -> bool:
         """Check if this is a request for static files"""
-        path = request.url.path.lower()
-        
-        # Use the utility function
-        if is_static_file(path):
-            return True
-        
-        # Check additional static paths
-        static_paths = ['/static/', '/media/', '/assets/', '/favicon.ico']
-        if any(path.startswith(static_path) for static_path in static_paths):
-            return True
-        
-        return False
+        # The app's StaticFiles mounts, by exact case: a file extension or a fixed folder such as
+        # /static/ may be any route of the app.
+        app = request.scope.get("app")
+        if app is None or getattr(getattr(app, "state", None), "aiwaf_exempt_static", True) is False:
+            return False
+        from aiwaf.core.static_paths import starlette_static_prefixes, under_static
+        return under_static(request.url.path, starlette_static_prefixes(app))
     
     def _check_missing_headers(self, headers: Dict[str, str]) -> List[str]:
         """Check for missing required headers"""

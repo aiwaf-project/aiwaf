@@ -50,7 +50,7 @@ def test_django_keeps_its_built_in_exemptions_and_keywords(tmp_path):
 def test_flask_reports_static_file_patterns_it_cant_exempt(tmp_path):
     from aiwaf.core.native_settings import _engine_supports
 
-    conversion = convert(framework="flask")
+    conversion = convert({"AIWAF_EXEMPT_PATHS": ["/health", "*.css"]}, "flask")
     assert "/health" in conversion.config["exempt_paths"]
     assert not any("*" in path for path in conversion.config["exempt_paths"])
     note = next(n for n in conversion.notes if n.setting == "AIWAF_EXEMPT_PATHS")
@@ -61,6 +61,8 @@ def test_flask_reports_static_file_patterns_it_cant_exempt(tmp_path):
         assert note.outcome == "changed" and "*.css" in note.detail
     assert "AIWAF_STORAGE_MODE" not in outcomes(conversion)
     assert_engine_accepts(tmp_path, conversion)
+    # Flask's defaults hold no extension patterns, which skipped every check on any path ending so.
+    assert not any("*" in path for path in convert(framework="flask").config["exempt_paths"])
     # A configured list replaces Flask's defaults, as in the regular middleware.
     assert convert({"AIWAF_EXEMPT_PATHS": ["/up"]}, "flask").config["exempt_paths"] == ["/up"]
 

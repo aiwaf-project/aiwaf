@@ -212,3 +212,21 @@ def test_combined_geo_class_override_is_preserved(tmp_path, monkeypatch):
     monkeypatch.setattr(GeoBlockStore, 'get_countries', lambda self: {'GB'})
     monkeypatch.setattr(native, 'csv_runtime_geo_policy', lambda *_: (_ for _ in ()).throw(AssertionError('Custom getter bypassed')))
     assert store.evaluate_geo_policy('GB', [], []).should_block
+
+
+@pytest.mark.parametrize("kind", ["memory", "csv", "policy_csv"])
+def test_a_later_block_keeps_a_permanent_block_permanent(tmp_path, kind):
+    from aiwaf.core.policy_csv_storage import PolicyCSVStorage
+    from aiwaf.core.runtime_storage import BlocklistStore
+
+    backend = {"memory": lambda: MemoryStorage(), "csv": lambda: CSVStorage(str(tmp_path / "store.csv")),
+               "policy_csv": lambda: PolicyCSVStorage(str(tmp_path / "data"))}[kind]()
+    store = BlocklistStore(backend)
+    store.block_ip("203.0.113.60", "admin: known attacker", duration=0)
+    # An automatic block, and one with an explicit time, add to the record without giving it an expiry.
+    store.block_ip("203.0.113.60", "flood")
+    store.block_ip("203.0.113.60", "scanner", duration=600)
+    info = store.get_block_info("203.0.113.60")
+    assert info["permanent"] is True
+    assert info["expires_at"] in (None, "")
+    assert info["reason"] == "scanner"

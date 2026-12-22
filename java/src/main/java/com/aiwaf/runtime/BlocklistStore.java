@@ -28,7 +28,10 @@ public class BlocklistStore {
         Map<String, Object> existing = getBlockInfo(ip);
         ReputationCore.Decision reputation = ReputationCore.evaluate(existing, reason, now);
         Integer effectiveDuration;
-        if (durationSeconds == null) {
+        if (existing != null && isPermanent(existing.get("permanent"))) {
+            // An active permanent block stays permanent: a later automatic block only adds to its record.
+            effectiveDuration = null;
+        } else if (durationSeconds == null) {
             effectiveDuration = reputation.durationSeconds() == null
                     ? ReputationCore.FIRST_BLOCK_SECONDS : reputation.durationSeconds();
         } else if (durationSeconds <= 0) {
@@ -128,5 +131,9 @@ public class BlocklistStore {
             }
         }
         return out;
+    }
+
+    private static boolean isPermanent(Object value) {
+        return Boolean.TRUE.equals(value) || "true".equalsIgnoreCase(String.valueOf(value)) || "1".equals(String.valueOf(value));
     }
 }

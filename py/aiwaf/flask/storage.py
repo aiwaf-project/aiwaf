@@ -240,7 +240,10 @@ def _blocklist_metadata(ip, reason=None, existing=None, duration=None, extended_
         reason=reason or "Blocked",
         now=now,
     )
-    if duration is None:
+    if isinstance(existing, dict) and existing.get("permanent"):
+        # An active permanent block stays permanent: a later automatic block only adds to its record.
+        effective_duration = None
+    elif duration is None:
         effective_duration = decision.duration or FIRST_BLOCK_SECONDS
     elif duration <= 0:
         effective_duration = None

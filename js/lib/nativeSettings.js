@@ -62,8 +62,8 @@ function settingsModel(opts) {
 // keeping the behavior it always had.
 // The regular header check skips these, unless AIWAF_STATIC_EXTENSIONS or AIWAF_STATIC_PATHS
 // replace them (js/lib/headerValidation.js).
-const REGULAR_STATIC_EXTENSIONS = ['.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.woff', '.woff2', '.ttf'];
-const REGULAR_STATIC_PATHS = ['/static/', '/media/', '/assets/', '/favicon.ico'];
+const REGULAR_STATIC_EXTENSIONS = [];
+const REGULAR_STATIC_PATHS = [];
 const LEGACY_DEFAULTS = {
   header_bytes_without_prefix: ['header_limits', true],
   blocked_user_agents: ['header_limits', normalizeSettings({}).AIWAF_BLOCKED_USER_AGENTS.map(agent => String(agent).toLowerCase())],

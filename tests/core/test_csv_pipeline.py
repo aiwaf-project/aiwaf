@@ -330,6 +330,27 @@ def test_long_override_windows_survive_state_cleanup(tmp_path):
     assert [hit(100.0), hit(101.0), hit(160.0)] == [0, 0, 429]
 
 
+@needs_route_facts
+def test_per_address_route_with_its_own_window_keeps_its_own_count(tmp_path):
+    # A login rule allowing 5 an hour still counts attempts of 10 minutes ago, though page views
+    # between them are counted over the 60-second default, and doesn't count those.
+    e = engine(tmp_path, enabled=["rate_limit"], rate_key_mode="ip", rate_window=60, rate_max=100, rate_flood=200)
+
+    def hit(path, now, window=None, max_requests=None, flood=None):
+        ctx, status, _ = e.begin("8.8.8.8", path, "GET", {"AIWAF_COUNTRY": ""}, b"", b"", True, True, True,
+                                 True, False, set(), False, now, "2026-10-12T00:00:00+00:00", False, None,
+                                 window, max_requests, flood)
+        e.finish(ctx, status or 200, now, "0")
+        return status
+
+    attempts = []
+    for i in range(6):
+        now = 1000.0 + 120 * i
+        assert [hit("/", now + 1 + v) for v in range(3)] == [0, 0, 0]
+        attempts.append(hit("/login", now, 3600.0, 5, 50))
+    assert attempts == [0, 0, 0, 0, 0, 429]
+
+
 def _adapter(tmp_path, stores=None, **config):
     from aiwaf.core.csv_pipeline import CSVPipeline
 
@@ -793,7 +814,8 @@ def test_path_rule_windows_reach_the_counter(tmp_path):
     pipeline = _counted(tmp_path, counter, "a", rate_key_mode="ip",
                         path_rules=[{"PREFIX": "/api/", "RATE_LIMIT": {"WINDOW": 30, "MAX": 1}}])
     assert [_request(pipeline, "/api/x")[0] for _ in range(2)] == [0, 429]
-    assert counter.calls[-1] == ("ratelimit:8.8.8.8", 30.0)
+    # A route with its own window keeps its own count per address.
+    assert counter.calls[-1] == ("ratelimit:8.8.8.8:w30", 30.0)
 
 
 @needs_rate_counter

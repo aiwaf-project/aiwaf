@@ -64,3 +64,16 @@ describe('headerValidation quality scoring', () => {
     expect(postReason).toBe('missing_header:x-auth');
   });
 });
+
+describe('headerValidation static skips', () => {
+  it('skips no path by extension or fixed folder unless the app lists its static folders', () => {
+    headerValidation.init({ AIWAF_HEADER_VALIDATION: true });
+    // A path ending in .js or under /static/ may be any route of the app.
+    expect(headerValidation.isStaticRequest('/api/export/report.js')).toBe(false);
+    expect(headerValidation.isStaticRequest('/static/app.css')).toBe(false);
+    headerValidation.init({ AIWAF_HEADER_VALIDATION: true, AIWAF_STATIC_PATHS: ['/public/'] });
+    expect(headerValidation.isStaticRequest('/public/app.css')).toBe(true);
+    expect(headerValidation.isStaticRequest('/api/export/report.js')).toBe(false);
+    headerValidation.init({ AIWAF_HEADER_VALIDATION: true, AIWAF_STATIC_PATHS: [], AIWAF_STATIC_EXTENSIONS: [] });
+  });
+});

@@ -29,6 +29,30 @@ class SecurityPolicyHardeningTest {
     }
 
     @Test
+    void per_address_route_with_its_own_window_keeps_its_own_count() {
+        // A login rule allowing 5 an hour still counts attempts of 10 minutes ago, though page
+        // views between them are counted over the 60-second default, and doesn't count those.
+        AiwafConfig config = baseConfig();
+        config.rateLimitScope = AiwafConfig.RateLimitScope.GLOBAL_IP;
+        config.rateLimitWindowSeconds = 60;
+        config.rateLimitMax = 100;
+        config.rateLimitFloodThreshold = 200;
+        config.pathRules.add(new AiwafConfig.PathRule("/login", false, 5, 3600, 50, new java.util.HashSet<>()));
+        AiwafEngine engine = new AiwafEngine(config);
+        long start = 1_000_000_000L;
+        for (int i = 0; i < 6; i++) {
+            long now = start + i * 120_000L;
+            for (int v = 0; v < 3; v++) {
+                assertTrue(engine.evaluate(new AiwafRequest("GET", "/", "198.51.100.77", "", Map.of(), Map.of(),
+                        now + 1_000L + v, Set.of())).allowed());
+            }
+            int status = engine.evaluate(new AiwafRequest("POST", "/login", "198.51.100.77", "", Map.of(), Map.of(),
+                    now, Set.of())).statusCode();
+            assertEquals(i < 5 ? 200 : 429, status, "login attempt " + (i + 1));
+        }
+    }
+
+    @Test
     void route_media_type_policy_rejects_unexpected_content_type() {
         AiwafConfig config = baseConfig();
         config.rateLimitEnabled = false;

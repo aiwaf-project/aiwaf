@@ -116,7 +116,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         ip = get_ip(request)
         path = request.url.path or "unknown"
-        key = build_rate_limit_key("ratelimit", ip, path, key_mode=self.key_mode, app_key=self.app_key)
         now = time.time()
 
         window = self.window_seconds
@@ -127,6 +126,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             window = int(overrides.get("WINDOW", window))
             max_req = int(overrides.get("MAX", max_req))
             flood = int(overrides.get("FLOOD", flood))
+        key = build_rate_limit_key("ratelimit", ip, path, key_mode=self.key_mode, app_key=self.app_key,
+                                   window=window, default_window=self.window_seconds)
 
         try:
             decision = consume_rate_limit(

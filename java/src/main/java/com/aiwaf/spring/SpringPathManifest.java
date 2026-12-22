@@ -28,6 +28,230 @@ public final class SpringPathManifest {
                 .toList();
     }
 
+    /**
+     * The folders static resource handlers serve (Spring Boot's {@code /webjars/**}, a
+     * {@code spring.mvc.static-path-pattern}, an {@code addResourceHandlers} mapping), as
+     * {@code /webjars/}, under {@code contextPath}. A handler on {@code /**} is left out, as is a
+     * folder that a controller route also sits under: only there does every request get a file.
+     */
+    public static java.util.Set<String> staticPathPrefixes(ApplicationContext context, String contextPath,
+                                                           List<MappedRoute> routes) {
+        return staticPathPrefixes(context, contextPath, routes, null);
+    }
+
+    /**
+     * As above; given a live request, each folder is also kept only if, of all the app's handler
+     * mappings in the order DispatcherServlet tries them, the first to answer a path under it is
+     * the resource handler: functional routes (RouterFunctionMapping) and view controllers come
+     * first and would answer there instead.
+     */
+    public static java.util.Set<String> staticPathPrefixes(ApplicationContext context,
+                                                           jakarta.servlet.http.HttpServletRequest request,
+                                                           List<MappedRoute> routes) {
+        return staticPathPrefixes(context, request.getContextPath(), routes, request);
+    }
+
+    private static java.util.Set<String> staticPathPrefixes(ApplicationContext context, String contextPath,
+                                                            List<MappedRoute> routes,
+                                                            jakarta.servlet.http.HttpServletRequest request) {
+        java.util.Set<String> prefixes = new java.util.TreeSet<>();
+        if (context == null) return prefixes;
+        String base = contextPath == null ? "" : contextPath.replaceAll("/+$", "");
+        // Every other route of the app, read from its patterns whatever the method or headers:
+        // annotated controllers, functional routes, and URL-mapped handlers such as view controllers.
+        List<String> others = new ArrayList<>();
+        routes.forEach(route -> others.add(route.path()));
+        others.addAll(functionalRoutePatterns(context));
+        for (org.springframework.web.servlet.handler.AbstractUrlHandlerMapping mapping
+                : context.getBeansOfType(org.springframework.web.servlet.handler.AbstractUrlHandlerMapping.class).values()) {
+            mapping.getHandlerMap().forEach((pattern, handler) -> {
+                if (!(handler instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler)) others.add(pattern);
+            });
+        }
+        for (org.springframework.web.servlet.handler.AbstractUrlHandlerMapping mapping
+                : context.getBeansOfType(org.springframework.web.servlet.handler.AbstractUrlHandlerMapping.class).values()) {
+            for (Map.Entry<String, Object> entry : mapping.getHandlerMap().entrySet()) {
+                if (!(entry.getValue() instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler)) continue;
+                String pattern = entry.getKey();
+                if (!pattern.endsWith("/**")) continue;
+                String folder = pattern.substring(0, pattern.length() - 2);
+                if (!folder.startsWith("/") || folder.equals("/") || folder.matches(".*[*?{].*")) continue;
+                // Controller and functional mappings win over resource handlers, so a folder another
+                // route could match ({var}, *, ** or {*rest} segments included) isn't exempt.
+                boolean shared = others.stream().anyMatch(other -> mayMatchUnder(other, folder));
+                if (!shared && (request == null || resourceHandlerAnswers(context, request, base + folder + "aiwaf-probe"))) {
+                    prefixes.add(base + folder);
+                }
+            }
+        }
+        return prefixes;
+    }
+
+    /**
+     * True if the controller pattern {@code routePath} could match the folder {@code folder} (ending
+     * in /) or a path under it: each of the folder's segments meets a literal equal to it or a
+     * segment with a variable or wildcard, and a {@code **} or {@code {*rest}} segment matches all.
+     */
+    static boolean mayMatchUnder(String routePath, String folder) {
+        String[] route = PathManifestCore.normalizePath(routePath).substring(1).split("/", -1);
+        String[] dir = PathManifestCore.normalizePath(folder).substring(1).split("/", -1);
+        for (int i = 0; i < dir.length; i++) {
+            if (i >= route.length) return false;
+            String segment = route[i];
+            if (segment.equals("**") || segment.startsWith("{*")) return true;
+            if (!segment.equals(dir[i]) && !segment.matches(".*[*?{].*")) return false;
+        }
+        // A pattern ending at the folder only matches the folder itself, which isn't exempt, unless
+        // it is that very path.
+        return route.length > dir.length || java.util.Arrays.equals(route, dir);
+    }
+
+    /**
+     * The path patterns of the app's functional routes (RouterFunction beans), nested prefixes
+     * joined. A route whose paths can't be read (no path predicate, a negated or unknown one) is
+     * given {@code /**}, as it may answer anywhere.
+     */
+    static List<String> functionalRoutePatterns(ApplicationContext context) {
+        List<String> out = new ArrayList<>();
+        for (org.springframework.web.servlet.function.support.RouterFunctionMapping mapping
+                : context.getBeansOfType(org.springframework.web.servlet.function.support.RouterFunctionMapping.class).values()) {
+            org.springframework.web.servlet.function.RouterFunction<?> function = mapping.getRouterFunction();
+            if (function == null) continue;
+            java.util.Deque<List<String>> nested = new java.util.ArrayDeque<>();
+            nested.push(List.of(""));
+            function.accept(new org.springframework.web.servlet.function.RouterFunctions.Visitor() {
+                @Override public void startNested(org.springframework.web.servlet.function.RequestPredicate predicate) {
+                    nested.push(joinPaths(nested.peek(), predicatePaths(predicate)));
+                }
+                @Override public void endNested(org.springframework.web.servlet.function.RequestPredicate predicate) {
+                    nested.pop();
+                }
+                @Override public void route(org.springframework.web.servlet.function.RequestPredicate predicate,
+                                            org.springframework.web.servlet.function.HandlerFunction<?> handler) {
+                    out.addAll(joinPaths(nested.peek(), predicatePaths(predicate)));
+                }
+                @Override public void resources(java.util.function.Function<org.springframework.web.servlet.function.ServerRequest,
+                        java.util.Optional<org.springframework.core.io.Resource>> lookup) {
+                    // Files only.
+                }
+                @Override public void attributes(Map<String, Object> attributes) {}
+                @Override public void unknown(org.springframework.web.servlet.function.RouterFunction<?> routerFunction) {
+                    out.add("/**");
+                }
+            });
+        }
+        return out;
+    }
+
+    private static List<String> joinPaths(List<String> prefixes, List<String> paths) {
+        List<String> out = new ArrayList<>();
+        for (String prefix : prefixes) {
+            for (String path : paths) {
+                out.add(prefix.replaceAll("/+$", "") + (path.startsWith("/") ? path : "/" + path));
+            }
+        }
+        return out;
+    }
+
+    /** The paths a request predicate can match, or {@code /**} when they can't be read from it. */
+    private static List<String> predicatePaths(org.springframework.web.servlet.function.RequestPredicate predicate) {
+        List<String> paths = new ArrayList<>();
+        boolean[] anywhere = {false};
+        int[] negated = {0};
+        predicate.accept(new org.springframework.web.servlet.function.RequestPredicates.Visitor() {
+            @Override public void method(java.util.Set<org.springframework.http.HttpMethod> methods) {}
+            @Override public void path(String pattern) {
+                if (negated[0] > 0) anywhere[0] = true; else paths.add(pattern);
+            }
+            @Override public void pathExtension(String extension) {}
+            @Override public void header(String name, String value) {}
+            @Override public void param(String name, String value) {}
+            @Override public void version(String version) {}
+            @Override public void startAnd() {}
+            @Override public void and() {}
+            @Override public void endAnd() {}
+            @Override public void startOr() {}
+            @Override public void or() {}
+            @Override public void endOr() {}
+            @Override public void startNegate() { negated[0]++; }
+            @Override public void endNegate() { negated[0]--; }
+            @Override public void unknown(org.springframework.web.servlet.function.RequestPredicate unknown) {
+                anywhere[0] = true;
+            }
+        });
+        return anywhere[0] || paths.isEmpty() ? List.of("/**") : paths;
+    }
+
+    private static final List<String> PROBE_METHODS = List.of("GET", "POST", "PUT", "PATCH", "DELETE");
+
+    /**
+     * True if, for each method, the first handler mapping to answer {@code uri} gives a static
+     * resource handler: a check for handler mappings whose routes can't be read (custom ones).
+     */
+    static boolean resourceHandlerAnswers(ApplicationContext context, jakarta.servlet.http.HttpServletRequest request,
+                                          String uri) {
+        List<org.springframework.web.servlet.HandlerMapping> mappings = new ArrayList<>(
+                context.getBeansOfType(org.springframework.web.servlet.HandlerMapping.class).values());
+        org.springframework.core.annotation.AnnotationAwareOrderComparator.sort(mappings);
+        for (String method : PROBE_METHODS) {
+            jakarta.servlet.http.HttpServletRequest probe = new ProbeRequest(request, uri, method);
+            try {
+                org.springframework.web.util.ServletRequestPathUtils.parseAndCache(probe);
+                for (org.springframework.web.servlet.HandlerMapping mapping : mappings) {
+                    org.springframework.web.servlet.HandlerExecutionChain chain = mapping.getHandler(probe);
+                    if (chain != null) {
+                        if (!(chain.getHandler() instanceof org.springframework.web.servlet.resource.ResourceHttpRequestHandler)) {
+                            return false;
+                        }
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                return false; // A mapping that fails on the path (a method mismatch, say) still owns it.
+            }
+        }
+        return true;
+    }
+
+    /** A request for another path and method, with attributes of its own so the live request is left untouched. */
+    private static final class ProbeRequest extends jakarta.servlet.http.HttpServletRequestWrapper {
+        private final String uri;
+        private final String method;
+        private final Map<String, Object> attributes = new java.util.HashMap<>();
+
+        ProbeRequest(jakarta.servlet.http.HttpServletRequest request, String uri, String method) {
+            super(request);
+            this.uri = uri;
+            this.method = method;
+        }
+
+        @Override public String getMethod() { return method; }
+        @Override public String getRequestURI() { return uri; }
+        @Override public StringBuffer getRequestURL() { return new StringBuffer(uri); }
+        @Override public String getQueryString() { return null; }
+        @Override public String getServletPath() {
+            String context = getContextPath();
+            return uri.startsWith(context) ? uri.substring(context.length()) : uri;
+        }
+        @Override public String getPathInfo() { return null; }
+        @Override public jakarta.servlet.http.HttpServletMapping getHttpServletMapping() {
+            return new jakarta.servlet.http.HttpServletMapping() {
+                @Override public String getMatchValue() { return ""; }
+                @Override public String getPattern() { return "/"; }
+                @Override public String getServletName() { return ""; }
+                @Override public jakarta.servlet.http.MappingMatch getMappingMatch() {
+                    return jakarta.servlet.http.MappingMatch.DEFAULT;
+                }
+            };
+        }
+        @Override public Object getAttribute(String name) { return attributes.get(name); }
+        @Override public java.util.Enumeration<String> getAttributeNames() {
+            return java.util.Collections.enumeration(attributes.keySet());
+        }
+        @Override public void setAttribute(String name, Object value) { attributes.put(name, value); }
+        @Override public void removeAttribute(String name) { attributes.remove(name); }
+    }
+
     /** Discover live mappings while retaining the real HandlerMethod for route annotations. */
     public static List<MappedRoute> discoverHandlerRoutes(ApplicationContext context) {
         if (context == null) throw new IllegalArgumentException("application context must not be null");

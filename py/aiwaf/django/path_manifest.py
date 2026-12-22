@@ -26,6 +26,10 @@ def _clean_pattern(pattern: Any) -> str:
     return text
 
 
+# Django's file-serving views (static() and staticfiles_urlpatterns()).
+_DJANGO_FILE_VIEWS = frozenset({"django.views.static.serve", "django.contrib.staticfiles.views.serve"})
+
+
 def _view_name(callback: Any) -> str:
     callback = _unwrap_callback(callback)
     view_class = getattr(callback, "view_class", None)
@@ -194,6 +198,7 @@ def _collect_routes(patterns: Any, prefix: str = "") -> dict[str, dict[str, Any]
             view=_view_name(callback),
             name=name,
             metadata={
+                "static_handler": _view_name(callback) in _DJANGO_FILE_VIEWS,
                 "auth_required": _auth_required(callback, raw_path),
                 "auth_action": auth_detection.action if auth_detection.is_auth else None,
                 "auth_confidence": auth_detection.confidence if auth_detection.is_auth else None,

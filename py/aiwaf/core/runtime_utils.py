@@ -55,6 +55,16 @@ def is_exempt(request: Request, exempt_paths: Optional[Set[str]] = None) -> bool
     if core_is_path_exempt(path, exempt_paths, allow_wildcards=True, allow_prefix=True):
         return True
 
+    # The app's own StaticFiles mounts, which only ever answer with files.
+    app = request.scope.get("app") if hasattr(request, "scope") else None
+    if app is not None and getattr(getattr(app, "state", None), "aiwaf_exempt_static", True) is not False:
+        from aiwaf.core.static_paths import starlette_static_prefixes
+        static = starlette_static_prefixes(app)
+        from aiwaf.core.static_paths import under_static
+        # By exact case: /ASSETS/x isn't the /assets mount and may reach another route.
+        if under_static(path, static):
+            return True
+
     # Fast-specific convenience API health prefixes.
     if path.startswith('/api/health') or path.startswith('/api/status'):
         return True

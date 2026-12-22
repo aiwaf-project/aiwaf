@@ -130,8 +130,12 @@ class PolicyCSVStorage(StorageBackend):
             if not policy.native_block_blocklist(self.data_dir, ip, reason, info, duration):
                 from .reputation import evaluate_reputation, format_block_reason, FIRST_BLOCK_SECONDS
                 now = time.time()
-                decision = evaluate_reputation(existing=self._get_block(ip) or {}, reason=reason, now=now)
+                existing = self._get_block(ip) or {}
+                decision = evaluate_reputation(existing=existing, reason=reason, now=now)
                 effective = (decision.duration or FIRST_BLOCK_SECONDS) if duration is None else duration
+                # An active permanent block stays permanent: a later automatic block only adds to its record.
+                if existing.get('permanent'):
+                    effective = 0
                 self._set('blocked:' + ip, dict(reason=reason, reputation_reason=format_block_reason(decision),
                     reasons=decision.reasons, score=decision.score, offenses=decision.offenses,
                     blocked_at=now, duration=effective if effective > 0 else None,

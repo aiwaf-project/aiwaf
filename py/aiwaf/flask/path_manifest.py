@@ -12,6 +12,7 @@ from aiwaf.core.api_detection import detect_api_endpoint
 from aiwaf.core.auth_detection import detect_auth_endpoint
 from aiwaf.core.input_sources import declared_on, flask_inputs
 from aiwaf.core.route_risks import audit_into_manifest
+from aiwaf.core.static_paths import _flask_static_view
 from aiwaf.core.path_manifest import build_manifest, build_route_entry, is_internal_aiwaf_path, write_manifest
 from aiwaf.core.source_methods import (
     decorator_name as _decorator_name,
@@ -145,6 +146,7 @@ def extract_flask_routes(app) -> dict[str, dict[str, Any]]:
         auth_detection = detect_auth_endpoint(view_func, framework="flask", methods=methods)
         api_detection = detect_api_endpoint(view_func, framework="flask", path=str(rule.rule), methods=methods)
         metadata = {
+            "static_handler": _flask_static_view(raw_view_func),
             "auth_required": _auth_required(raw_view_func, str(rule.rule)),
             "response_type": api_detection.response_type if api_detection.response_type else ("json" if str(rule.rule).startswith("/api/") else None),
             "payload_type": api_detection.payload_type or None,

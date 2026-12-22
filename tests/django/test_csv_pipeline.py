@@ -64,8 +64,8 @@ class NativePipelineFromSettingsTests(SimpleTestCase):
             # The test settings exempt 127.0.0.1, RequestFactory's default address, and that carries over too.
             factory = RequestFactory(REMOTE_ADDR='203.0.113.40')
             self.assertEqual([middleware(factory.get('/echo')).status_code for _ in range(2)], [200, 429])
-            # Django's built-in login exemption carries over, so it isn't rate limited.
-            self.assertEqual([middleware(factory.get('/login/')).status_code for _ in range(3)], [200, 200, 200])
+            # Login pages are not exempt by default, so they are rate limited like any other.
+            self.assertEqual([middleware(factory.get('/login/')).status_code for _ in range(3)], [200, 429, 429])
             self.assertEqual(middleware(RequestFactory().get('/echo')).status_code, 200)
 
 

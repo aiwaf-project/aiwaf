@@ -601,7 +601,11 @@ pub fn csv_blocklist_block(
                 .unwrap_or_default();
             let (score, offenses, reasons, _, default_duration) =
                 crate::runtime_policy::policy_reputation(score, offenses, reasons, reason.clone());
+            // An active block with no expiry is permanent and stays so: a later automatic block
+            // only adds to its record.
+            let old_permanent = old.is_some_and(|r| r.get(8).is_none_or(|v| v.trim().is_empty()));
             let duration = match duration {
+                _ if old_permanent => None,
                 None => Some(default_duration.unwrap_or(900)),
                 Some(v) if v <= 0 => None,
                 Some(v) => Some(v),
@@ -998,7 +1002,14 @@ pub fn csv_runtime_block(
         };
         let (score, offenses, reasons, _, default_duration) =
             crate::runtime_policy::policy_reputation(score, offenses, reasons, reason.clone());
-        let duration = match duration { None => Some(default_duration.unwrap_or(900)),
+        // An active permanent block stays permanent: a later automatic block only adds to its record.
+        let old_permanent = old.is_string() || old.get("permanent").is_some_and(|v| {
+            v.as_bool().unwrap_or(false) || v.as_i64() == Some(1)
+                || v.as_str().is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+        });
+        let duration = match duration { None if old_permanent => None,
+            None => Some(default_duration.unwrap_or(900)),
+            Some(_) if old_permanent => None,
             Some(d) if d <= 0 => None, Some(d) => Some(d) };
         let expiry = duration.map(|d| now + d as f64);
         let mut data = serde_json::json!({"ip":ip,"reason":reason,

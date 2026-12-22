@@ -9,8 +9,10 @@ let config = {
   maxAcceptLength: 4096,
   suspiciousUserAgents: [],
   legitimateBots: [],
-  staticExtensions: ['.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.woff', '.woff2', '.ttf'],
-  staticPaths: ['/static/', '/media/', '/assets/', '/favicon.ico']
+  // None by default: a path ending in .js, or under /static/ in any letter case, may be any route
+  // of the app. A site lists the folders its static handler serves (AIWAF_STATIC_PATHS).
+  staticExtensions: [],
+  staticPaths: []
 };
 
 const BROWSER_HEADERS = [

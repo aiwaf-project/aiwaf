@@ -83,3 +83,29 @@ def test_ipv6_addresses_are_counted_by_their_network():
     assert rate_limit_address("203.0.113.5") == "203.0.113.5"
     assert rate_limit_address("::ffff:203.0.113.5") == "::ffff:203.0.113.5"
     assert rate_limit_address("unknown") == "unknown"
+
+
+def test_a_route_with_its_own_window_keeps_its_own_count_per_address():
+    # Per address, a login rule allowing 5 an hour must count attempts over the whole hour,
+    # though page views between them are counted over the 60-second default.
+    from aiwaf.core.rate_limit import consume_rate_limit, FLOOD_BLOCK
+
+    class Cache(dict):
+        def set(self, key, value, ttl_seconds=None):
+            self[key] = value
+
+    cache = Cache()
+    login_key = build_rate_limit_key("ratelimit", "203.0.113.7", "/login", key_mode="ip", window=3600, default_window=60)
+    page_key = build_rate_limit_key("ratelimit", "203.0.113.7", "/", key_mode="ip", window=60, default_window=60)
+    assert page_key == "ratelimit:203.0.113.7"
+    assert login_key == "ratelimit:203.0.113.7:w3600"
+    actions = []
+    for i in range(6):
+        now = 1000.0 + 120 * i
+        for v in range(3):
+            consume_rate_limit(cache, page_key, now=now + 1 + v, window_seconds=60, max_requests=100, flood_threshold=200)
+        decision = consume_rate_limit(cache, login_key, now=now, window_seconds=3600, max_requests=5, flood_threshold=50)
+        actions.append(decision.action)
+    assert actions[:5] == ["allow"] * 5
+    assert actions[5] == THROTTLE
+    assert FLOOD_BLOCK not in actions

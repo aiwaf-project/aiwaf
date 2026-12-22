@@ -31,13 +31,6 @@ from aiwaf.core.cache_backend import CacheBackendConfig, make_cache_backend
 logger = logging.getLogger(__name__)
 
 
-# FastAPI's regular header check skips these (aiwaf.core.runtime_utils.is_static_file and its
-# static paths).
-FASTAPI_STATIC_EXTENSIONS = ('.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.woff', '.woff2', '.ttf',
-                             '.eot', '.otf', '.map', '.json', '.xml', '.txt', '.pdf', '.zip', '.tar', '.gz', '.webp', '.avif')
-FASTAPI_STATIC_PATHS = ('/static/', '/media/', '/assets/', '/favicon.ico')
-
-
 def core_header_patterns():
     from aiwaf.core import header_validation
 
@@ -396,19 +389,18 @@ class AIWAF:
 
             carry_learning(conversion, "fastapi", STATIC_KW)
         if "header_validation" in stages:
-            # FastAPI's regular header check skips static files and also flags a bare Mozilla/5.0.
+            # FastAPI's regular header check also flags a bare Mozilla/5.0. It skips the app's
+            # StaticFiles mounts by exact case; native checks those too.
             from aiwaf.core.native_settings import _engine_supports
             from aiwaf.fast.middleware.header_validation import HeaderValidationMiddleware
 
-            if _engine_supports("header_skip") and _engine_supports("extra_user_agents"):
-                conversion.config["header_skip_extensions"] = sorted(FASTAPI_STATIC_EXTENSIONS)
-                conversion.config["header_skip_paths"] = list(FASTAPI_STATIC_PATHS)
+            if _engine_supports("extra_user_agents"):
                 extra = HeaderValidationMiddleware.SUSPICIOUS_USER_AGENTS[len(core_header_patterns()):]
                 conversion.config["extra_suspicious_user_agents"] = list(extra)
             else:
-                conversion.note("header_validation", "changed", "The regular header check skips static files and "
-                                                                "flags a bare Mozilla/5.0; the installed aiwaf-rust "
-                                                                "can't. Upgrade it: pip install -U aiwaf-rust")
+                conversion.note("header_validation", "changed", "The regular header check flags a bare "
+                                                                "Mozilla/5.0; the installed aiwaf-rust can't. "
+                                                                "Upgrade it: pip install -U aiwaf-rust")
         # The log directory only places the request log, decided below.
         conversion.notes = [note for note in conversion.notes if note.setting not in (
             "logging_middleware", "logging_middleware.log_dir", "logging_middleware.log_format")]

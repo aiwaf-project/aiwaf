@@ -227,12 +227,9 @@ function classifyRoute(routePath, { methods = [], metadata = {} } = {}) {
     ai_anomaly: { enabled: true }
   };
 
-  if (
-    pathLower.startsWith('/static/')
-    || pathLower.startsWith('/media/')
-    || pathLower.startsWith('/assets/')
-    || /\.(css|js|png|jpe?g|gif|ico|svg|woff2?|ttf)$/.test(pathLower)
-  ) {
+  // Only a file handler the route source marks (metadata.static_handler): a path under /static/
+  // or ending in .js may be any route of the app.
+  if (metadata.static_handler) {
     category = 'static';
     protections.header_validation = { enabled: false };
     protections.ai_anomaly = { enabled: false };

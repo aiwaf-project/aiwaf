@@ -14,6 +14,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ExemptionsCoreParityTest {
 
     @Test
+    void defaults_hold_no_extension_patterns() {
+        // A pattern like *.js also matched /users/a.js, whose route runs the app, so every check was skipped.
+        AiwafConfig config = new AiwafConfig();
+        assertFalse(config.exemptPaths.stream().anyMatch(p -> p.contains("*")));
+        assertFalse(ExemptionsCore.isPathExempt("/users/a.js", config.exemptPaths, true, true));
+    }
+
+    @Test
     void normalize_path_behaves_like_python() {
         assertEquals("/", ExemptionsCore.normalizePath("", null));
         assertEquals("/a/b", ExemptionsCore.normalizePath("a//b", false));
@@ -171,7 +179,8 @@ class ExemptionsCoreParityTest {
         assertEquals("/health", ExemptionsCore.canonicalPath("/../health"));
         assertEquals("/a.b/c..d", ExemptionsCore.canonicalPath("/a.b/c..d"));
         assertEquals("/plain", ExemptionsCore.canonicalPath("/plain"));
-        assertTrue(ExemptionsCore.isPathExempt("/static/app.js", defaults, true, true));
+        // No folder names by default: Spring's static resource folders are found instead.
+        assertFalse(ExemptionsCore.isPathExempt("/static/app.js", defaults, true, true));
         assertTrue(ExemptionsCore.isPathExempt("/health/./x", defaults, true, true));
     }
 

@@ -132,6 +132,7 @@ public final class SpringAiwafConfig {
         config.exemptIps.addAll(csv(environment.getProperty("aiwaf.exemptions.ips")));
         config.exemptIpPatterns.addAll(csv(environment.getProperty("aiwaf.exemptions.ip-patterns")));
         config.exemptPaths.addAll(csv(environment.getProperty("aiwaf.exemptions.paths")));
+        config.exemptStaticFolders = environment.getProperty("aiwaf.exemptions.static", Boolean.class, true);
         config.exemptAllowWildcards = bool(environment, "aiwaf.exemptions.allow-wildcards", config.exemptAllowWildcards);
         config.exemptAllowPrefix = bool(environment, "aiwaf.exemptions.allow-prefix", config.exemptAllowPrefix);
         config.methodValidationEnabled = bool(environment, "aiwaf.security.method-validation-enabled", config.methodValidationEnabled);

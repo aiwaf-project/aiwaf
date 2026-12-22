@@ -171,7 +171,9 @@ module.exports = {
     const existing = await rawRow(normalizedIp);
     const decision = evaluateReputation({ existing: existing || {}, reason, now });
     const explicitDuration = options.duration === undefined ? null : Number(options.duration);
-    const permanent = options.permanent === true || explicitDuration === 0;
+    // An active permanent block stays permanent: a later automatic block only adds to its record.
+    const permanent = options.permanent === true || explicitDuration === 0
+      || (!!existing?.permanent && isActive(existing));
     const duration = permanent ? null : (explicitDuration || decision.duration || FIRST_BLOCK_SECONDS);
     await saveRow({
       ...(existing || {}),

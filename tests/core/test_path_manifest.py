@@ -262,3 +262,14 @@ def test_a_new_manifest_follows_the_umask(tmp_path):
     finally:
         os.umask(previous)
     assert stat.S_IMODE(written.stat().st_mode) == 0o600
+
+
+def test_routes_are_static_only_when_a_file_view_answers_them():
+    from aiwaf.core.path_manifest import classify_route
+
+    # App routes named like files or folders keep every check.
+    for path in ("/media/export", "/api/export/report.js", "/static/app.css"):
+        entry = classify_route(path)
+        assert entry["category"] != "static"
+        assert entry["protections"]["header_validation"] == {"enabled": True}
+    assert classify_route("/static/<path>", metadata={"static_handler": True})["category"] == "static"

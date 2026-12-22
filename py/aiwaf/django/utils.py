@@ -35,14 +35,32 @@ def is_view_exempt(request):
     fully_exempt, _, _ = _get_view_exemption_data(request)
     return fully_exempt
 
-def is_exempt_path(path):
-    """Check if path should be exempt from AI-WAF"""
+def is_exempt_path(path, urlconf=None):
+    """Check if path should be exempt from AI-WAF. urlconf: the request's own URLconf, if any."""
     exempt_paths = list(DEFAULT_EXEMPT_PATHS_DJANGO) + get_exempt_paths()
-    return core_is_path_exempt(path, exempt_paths, allow_wildcards=False, allow_prefix=True)
+    if core_is_path_exempt(path, exempt_paths, allow_wildcards=False, allow_prefix=True):
+        return True
+    return is_static_folder_path(path, urlconf)
+
+
+def is_static_folder_path(path, urlconf=None):
+    """True under STATIC_URL or MEDIA_URL, matched by exact case, unless a view of the app is
+    routed there."""
+    from ..core.static_paths import django_static_prefixes, under_static
+    if not getattr(settings, "AIWAF_EXEMPT_STATIC", True):
+        return False
+    try:
+        from django.urls import get_resolver, get_script_prefix, get_urlconf
+        # The URLconf this request is routed with (host-routing middleware sets request.urlconf).
+        resolver = get_resolver(urlconf or get_urlconf())
+        script_prefix = get_script_prefix()
+    except Exception:
+        return False
+    return under_static(path, django_static_prefixes(settings, resolver, script_prefix))
 
 def is_exempt(request):
     """Check if request should be exempt (either by path or view decorator)"""
-    return is_exempt_path(request.path) or is_view_exempt(request)
+    return is_exempt_path(request.path, getattr(request, "urlconf", None)) or is_view_exempt(request)
 
 
 def get_exempt_paths():

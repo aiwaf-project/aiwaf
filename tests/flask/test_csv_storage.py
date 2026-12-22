@@ -261,3 +261,27 @@ def test_csv_concurrent_access(csv_app_context):
     expected_success = num_threads * operations_per_thread
     assert results['success'] == expected_success, f"Expected {expected_success}, got {results['success']}. Errors: {results['errors']}"
     assert len(results['errors']) == 0, f"Unexpected errors: {results['errors']}"
+
+
+def test_a_later_block_keeps_a_permanent_block_permanent():
+    from aiwaf.flask.storage import _blocklist_metadata
+
+    metadata = _blocklist_metadata("203.0.113.60", reason="flood", existing={"permanent": True, "reasons": ["manual"]},
+                                   duration=600)
+    assert metadata["permanent"] is True
+    assert metadata["expires_at"] is None
+
+
+def test_the_apps_static_folder_is_exempt_and_extensions_elsewhere_are_not(tmp_path):
+    from flask import Flask
+    from aiwaf.flask.utils import is_path_exempt
+
+    # /public isn't among the defaults: only reading the app finds it.
+    app = Flask(__name__, static_url_path="/public")
+    app.config.update(AIWAF_DATA_DIR=str(tmp_path), AIWAF_STORAGE_MODE="csv", AIWAF_USE_CSV=True)
+    app.add_url_rule("/users/<name>", "user", lambda name: name)
+    with app.test_request_context("/"):
+        assert is_path_exempt("/public/app.js")
+        assert not is_path_exempt("/users/a.js")
+        # Werkzeug routes by exact case: /PUBLIC/x isn't the static folder.
+        assert not is_path_exempt("/PUBLIC/app.js")

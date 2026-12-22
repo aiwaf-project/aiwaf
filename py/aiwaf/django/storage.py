@@ -132,7 +132,7 @@ def _block_ip_legacy_schema(ip, reason, extended_request_info=None):
             update_vals.append(json.dumps(extended_request_info, separators=(",", ":"), ensure_ascii=False))
 
     with connection.cursor() as cursor:
-        select_cols = [column for column in ("reason", "reasons", "score", "offenses") if column in cols]
+        select_cols = [column for column in ("reason", "reasons", "score", "offenses", "permanent") if column in cols]
         if select_cols:
             select_sql = ", ".join(qn(column) for column in select_cols)
             cursor.execute(f"SELECT {select_sql} FROM {table} WHERE ip_address = %s LIMIT 1", [ip])
@@ -150,7 +150,8 @@ def _block_ip_legacy_schema(ip, reason, extended_request_info=None):
             exists = cursor.fetchone() is not None
 
         decision = evaluate_reputation(existing=existing, reason=reason, now=now)
-        effective_duration = decision.duration or FIRST_BLOCK_SECONDS
+        # A permanent block stays permanent: a later automatic block only adds to its record.
+        effective_duration = None if existing.get("permanent") else decision.duration or FIRST_BLOCK_SECONDS
         optional_values = {
             "reputation_reason": format_block_reason(decision),
             "reasons": json.dumps(decision.reasons, separators=(",", ":"), ensure_ascii=False),
@@ -423,7 +424,9 @@ class ModelBlocklistStore:
                     "extended_request_info": existing_obj.extended_request_info or {},
                 }
             decision = evaluate_reputation(existing=existing, reason=reason, now=now)
-            effective_duration = decision.duration or FIRST_BLOCK_SECONDS
+            # An active permanent block stays permanent: a later automatic block only adds to its record.
+            effective_duration = (None if existing_obj is not None and getattr(existing_obj, "permanent", False)
+                                  else decision.duration or FIRST_BLOCK_SECONDS)
             obj, created = BlocklistEntry.objects.get_or_create(
                 ip_address=ip,
                 defaults={

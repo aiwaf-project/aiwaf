@@ -24,6 +24,18 @@ class BlocklistRuntimeParityTest {
     }
 
     @Test
+    void a_later_block_keeps_a_permanent_block_permanent() {
+        assertTrue(BlocklistManager.block("203.0.113.60", "admin: known attacker", 0));
+        // An automatic block, and one with an explicit time, add to the record without giving it an expiry.
+        assertTrue(BlocklistManager.block("203.0.113.60", "flood"));
+        assertTrue(BlocklistManager.block("203.0.113.60", "scanner", 600));
+        Map<String, Object> info = BlocklistManager.getBlockInfo("203.0.113.60");
+        assertEquals(Boolean.TRUE, info.get("permanent"));
+        assertNull(info.get("expires_at"));
+        assertEquals("scanner", info.get("reason"));
+    }
+
+    @Test
     void default_blocks_use_python_reputation_and_progressive_durations() {
         assertTrue(BlocklistManager.block("8.8.4.4", "SQL injection"));
         Map<String, Object> first = BlocklistManager.getBlockInfo("8.8.4.4");

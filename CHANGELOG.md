@@ -93,6 +93,77 @@
   so counting each IPv6 address separately let one client use a fresh address for every request
   and never be limited. IPv4 addresses, and IPv6 addresses carrying one, are counted as before.
   Python, Node.js, Java and aiwaf-rust (Python's native mode) all changed.
+- **Node.js no longer blocks steady, slow clients as a flood.** The flood check compared a
+  client's whole request history with `FLOOD_REQ`, not the requests inside the window. With an
+  external cache such as Redis that history was never trimmed and each request renewed its
+  expiry, so a client polling once a minute was blocklisted after about 200 requests. A flood is
+  now `FLOOD_REQ` requests inside `WINDOW_SEC`, as in Python, and the list is trimmed to the newest
+  entries any limit needs, where the cache supports `lTrim`.
+- **Java no longer refuses new clients when its rate table is full.** Rates are counted per
+  address and path by default, in a table of at most `maxRuntimeStateEntries` (10,000) keys, so a
+  busy site with IDs in its paths filled it within a window and every new client got 429 "Rate
+  limiter capacity exceeded". A full table now makes room by dropping up to a tenth of its keys,
+  least recently seen first, among clients still under the limit. A client that has reached the
+  limit keeps its count, so filling the table with new keys still can't reset it.
+- **Security: a route's own rate window is counted in full.** A path rule's `RATE_LIMIT` may
+  set a longer window than the default (5 login attempts an hour, say). Where requests are
+  counted per address rather than per path, every route shared one count, and each request cut
+  it to its own window, so the longer window was only ever counted over a few minutes: six
+  attempts in ten minutes, against a limit of 5 an hour, went through. A route with its own window
+  now keeps its own count per address, which the other routes' requests neither shorten nor add to.
+  This affects Node.js, which always counts per address (its regular middleware also dropped such
+  counts after twice the default window); Python with `AIWAF_RATE_KEY_MODE=ip`; the native
+  pipelines in Python and Node.js with `rate_key_mode` `ip`; and Java with the `GLOBAL_IP` scope.
+- **Security: a permanent block stays permanent.** When an address an admin had blocked
+  permanently was blocked again automatically (a flood, the training run, an anomaly), the new
+  block replaced it with a timed one, and the address was let back in once that ran out. A later
+  block now adds to a permanent block's record and leaves it permanent; only unblocking removes
+  it. Fixed in Python (Flask, FastAPI, Django and both storage engines), Node.js and Java.
+- **Security: Node.js native mode counts a path however it is written.** Express sends `/LOGIN`
+  and `/login/` to the `/login` handler, but each was counted on its own. With a shared counter
+  (to share counts across workers), changing the case of a path gave a fresh count each time, so a
+  login limit could be passed without end; the built-in engine still counted `/login/` apart from
+  `/login`. Counts now use the path in lowercase, with repeated and trailing slashes removed.
+- **Security: no default exemption skips checks on pages that run the app.** Django exempted
+  `/admin/`, `/admin/login/`, `/login/`, `/accounts/login/`, `/auth/login/` and `/signin/` from
+  every check by default, so login forms had no brute-force limit and the admin had no injection
+  checks. Flask, FastAPI and Java exempted any path ending in a static-file extension (`*.js`,
+  `*.css`, `*.png` and others), which also matched routes ending in a parameter, such as
+  `/users/a.js`, so adding an extension skipped every check. Neither is a default any more;
+  static folders such as `/static/` and `/assets/` stay exempt. A site that wants either back
+  can list it in `AIWAF_EXEMPT_PATHS` (Java: `exemptPaths`).
+- **Static folders are found automatically.** In place of the `*.js`-style defaults, AIWAF
+  reads where the app serves static files and exempts those folders: Django's `STATIC_URL` and
+  `MEDIA_URL`, Flask's static folders (the app's and each blueprint's), FastAPI's `StaticFiles`
+  mounts, and Spring's static resource handlers. A folder is not exempt when another route or
+  view could answer under it (a Django download view under `MEDIA_URL`, a catch-all page route,
+  a Spring `/{*path}` controller), or when it covers the whole site. Folders match by exact
+  letter case, as the frameworks route. Django's native mode doesn't use them.
+  `AIWAF_EXEMPT_STATIC = False` (Spring: `aiwaf.exemptions.static=false`) turns this off.
+- **Default exemptions no longer list folder names.** Flask, FastAPI, Java and PHP exempted
+  `/static/`, `/assets/`, `/css/`, `/js/`, `/images/`, `/img/` and `/fonts/` from every check, in
+  any letter case and whatever the app routed there. The detected static folders and
+  `AIWAF_EXEMPT_PATHS` cover real static files.
+- **Path manifests mark a route static only when a file view serves it.** A route under
+  `/static/`, `/media/` or `/assets/`, or ending in `.js` and similar, was marked static and lost
+  header validation, AI anomaly detection and the honeypot, though every route listed is the app's.
+- **Header checks no longer skip paths by file extension.** The browser-header check skipped any
+  path ending in `.js`, `.css` and similar, or under `/static/`, `/media/` or `/assets/` in any
+  letter case, so a bot could pass it on any route ending that way. Django and FastAPI now skip
+  only the detected static folders, by exact case; Node.js skips only folders listed in
+  `AIWAF_STATIC_PATHS`; native modes skip none.
+- **Faster request checks.** Measured on ordinary requests (many clients, an ID in each path):
+  - Node.js native mode adds about 145 µs per request instead of 345. The exempt path prefixes
+    are read once per `storeCacheSeconds`, not once per new path, and the client address is
+    resolved once per request.
+  - Node.js regular mode adds about 405 µs instead of 675. The exemption answer and the blocklist
+    are read once per request instead of twice, and the in-memory rate counter no longer copies
+    each client's history on every read and write.
+  - Java takes about 85 µs per request instead of 117. Each exempt list is normalized once and its
+    wildcard patterns compiled once, rather than on every check. When its runtime tables are full
+    of entries that can't have expired yet, it no longer scans all of them on every request with a
+    new key (262 µs per request before).
+  - Python builds the exempt-path rules once per exempt list, about 40 µs less per request in Flask.
 
 ## Python 1.4.1 / aiwaf-rust 0.2.23 / WASM 0.2.18 — published; Node.js 1.4.2 / Java 1.4.3 — carried into the release above
 

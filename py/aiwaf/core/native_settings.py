@@ -64,7 +64,7 @@ _HEADER_LIMITS = {
 _ENVIRONMENT = ("AIWAF_SQL_INJECTION_MODE", "AIWAF_PAYLOAD_MAX_BYTES", "AIWAF_INJECTION_RISK_MODE",
                 "AIWAF_PATH_MANIFEST")
 # Settings the converter reads itself, so they aren't reported as unknown.
-_HANDLED = {"AIWAF_CSV_DATA_DIR", "AIWAF_VERIFY_CRAWLERS", "AIWAF_ALLOWED_BOTS", "AIWAF_BOT_LIST_REFRESH", "AIWAF_DATA_DIR", "AIWAF_STORAGE_MODE", "AIWAF_EXEMPT_PATHS",
+_HANDLED = {"AIWAF_CSV_DATA_DIR", "AIWAF_VERIFY_CRAWLERS", "AIWAF_ALLOWED_BOTS", "AIWAF_BOT_LIST_REFRESH", "AIWAF_DATA_DIR", "AIWAF_STORAGE_MODE", "AIWAF_EXEMPT_PATHS", "AIWAF_EXEMPT_STATIC",
             "AIWAF_EXEMPT_IPS", "AIWAF_MALICIOUS_KEYWORDS", "AIWAF_MIDDLEWARE_LOGGING",
             "AIWAF_CSV_PIPELINE", "AIWAF_GEO_BLOCK_ENABLED", "AIWAF_RATE_CACHE_BACKEND", "AIWAF_REDIS_URL",
             "AIWAF_USE_CSV",
@@ -108,8 +108,6 @@ _DJANGO_STAGES = {
 }
 # Django's regular header check: its default required headers, and the static files it skips.
 _DJANGO_REQUIRED = ("HTTP_USER_AGENT", "HTTP_ACCEPT")
-_DJANGO_STATIC_EXTENSIONS = (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".woff", ".woff2", ".ttf")
-_DJANGO_STATIC_PATHS = ("/static/", "/media/", "/assets/", "/favicon.ico")
 DJANGO_LOGGER = "aiwaf.django.middleware_logger.AIWAFLoggerMiddleware"
 # The logger middleware's own settings, read by it as it runs beside the native pipeline.
 _DJANGO_LOGGER_SETTINGS = {"AIWAF_MIDDLEWARE_LOG", "AIWAF_MIDDLEWARE_CSV", "AIWAF_MIDDLEWARE_DB"}
@@ -307,7 +305,8 @@ def _value(kind, raw):
 def _exempt_paths(result, framework, settings, store=False):
     configured = settings.get("AIWAF_EXEMPT_PATHS")
     if framework == "django":
-        # Django always exempts its login and admin paths, then adds the setting.
+        # Static folders aren't carried: native matches exempt paths in any letter case and can't
+        # see which views the URLconf routes under them, so it checks those requests too.
         paths = list(DEFAULT_EXEMPT_PATHS_DJANGO) + list(configured or [])
     else:
         # Flask uses the setting instead of its defaults when it's set.
@@ -510,15 +509,8 @@ def native_config(settings: Mapping[str, Any], framework: str, *, middleware: It
         # Flask's regular honeypot middleware keeps GET timestamps in the process's memory.
         result.config["honeypot_backend"] = "memory"
     _stages(result, framework, settings, middleware)
-    if framework == "django" and "header_validation" in result.config.get("enabled", ()):
-        # Django's regular header check skips static files.
-        if _engine_supports("header_skip"):
-            result.config["header_skip_extensions"] = list(_DJANGO_STATIC_EXTENSIONS)
-            result.config["header_skip_paths"] = list(_DJANGO_STATIC_PATHS)
-        else:
-            result.note("HeaderValidationMiddleware", "changed", "The regular header check skips static files; "
-                                                                 "the installed aiwaf-rust checks them too. "
-                                                                 "Upgrade it: pip install -U aiwaf-rust")
+    # No header-check skips by file extension or fixed folder: those paths may be any route. The
+    # regular check skips STATIC_URL and MEDIA_URL by exact case; native checks those too.
     try:
         verify = _value(bool, settings.get("AIWAF_VERIFY_CRAWLERS", True))
     except ValueError:

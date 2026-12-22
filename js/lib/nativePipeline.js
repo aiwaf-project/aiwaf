@@ -239,7 +239,7 @@ function regularStores({ dynamicTopN = 10, exemptionsDb = true, extendedInfo = n
   const exemptionStore = require('./exemptionStore');
   const dynamicKeywordStore = require('./dynamicKeywordStore');
   const geoStore = require('./geoStore');
-  return {
+  const stores = {
     isBlocked: ip => blocklistManager.isBlocked(ip),
     async isExempted(ip, requestPath) {
       if (!exemptionsDb) return false;
@@ -265,6 +265,17 @@ function regularStores({ dynamicTopN = 10, exemptionsDb = true, extendedInfo = n
     } : undefined),
     learn: keyword => dynamicKeywordStore.increment(keyword)
   };
+  // The same answer as isExempted in two parts that cache better: per IP, and the whole list of
+  // exempt prefixes, so a new path needs no read. Kept on isExempted itself, so stores that
+  // replace isExempted don't have their own answer passed over.
+  if (exemptionsDb) {
+    stores.isExempted.parts = {
+      isIpExempt: ip => exemptionStore.isIpExempt(String(ip).toLowerCase()),
+      exemptPathPrefixes: async () => (await exemptionStore.listPaths())
+        .map(row => String(row.path_prefix || '').toLowerCase())
+    };
+  }
+  return stores;
 }
 function synchronous(callback, req, fallback) {
   const result = callback ? callback(req) : fallback;
@@ -309,8 +320,12 @@ module.exports = async function createNativeMiddleware(options = {}) {
   if (!['closed', 'open'].includes(rateFailureMode)) throw new TypeError('rateFailureMode must be "closed" or "open"');
   // With trustedProxies, the client address is resolved as the regular middleware resolves
   // it (AIWAF_TRUSTED_PROXIES); without it, from req.ip, which Express trust proxy controls.
-  const clientIp = options.trustedProxies === undefined ? peerIp
+  // Asked several times per request (checks, crawler verification, logging): resolved once.
+  const resolveClientIp = options.trustedProxies === undefined ? peerIp
     : req => getRequestIp(req, options.trustedProxies, options.proxyHeader).replace(/^::ffff:/, '');
+  // Kept per middleware: another with other proxy settings may see the same request.
+  const CLIENT_IP = Symbol('aiwaf.clientIp');
+  const clientIp = req => (req[CLIENT_IP] ??= resolveClientIp(req));
   if (options.modelFile != null && (options.model != null || typeof options.modelFile !== 'string')) {
     throw new TypeError('modelFile must be a path, and can\'t be combined with model');
   }
@@ -558,6 +573,9 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // Monitor mode's would-be blocks, by IP to expiry (0 for none), at most MAX_MONITOR_BLOCKS.
   const monitorBlockedIps = profile.monitor ? new Map() : null;
   const exempted = recentAnswers(storeCacheSeconds);
+  // Node's own stores answer the address and path parts separately (see regularStores).
+  const exemptionParts = stores?.isExempted?.parts;
+  const storedExemptIps = recentAnswers(storeCacheSeconds);
   const recordMonitor = (wb, req) => {
     if (!wb) return;
     require('./telemetryHook').countRuntimeRule(wb.stage || 'native_pipeline', 'monitor');
@@ -598,7 +616,17 @@ module.exports = async function createNativeMiddleware(options = {}) {
     // Only what this request's stages use: an exempt request runs logging alone.
     const active = STAGE_NAMES.filter(name => stageOn(route, name));
     if (!active.some(name => name !== 'logging')) return {};
-    const exempt = await read(() => exempted.get(`${ip}\u0000${rawPath}`, () => stores.isExempted(ip, rawPath)), false);
+    const exempt = exemptionParts
+      // Storage failures fail open, as isExempted does; a failed read isn't cached.
+      ? await (async () => {
+        try {
+          if (await storedExemptIps.get(ip, () => exemptionParts.isIpExempt(ip))) return true;
+          const pathLower = rawPath.toLowerCase();
+          return (await cached('exemptPathPrefixes', () => exemptionParts.exemptPathPrefixes()))
+            .some(prefix => underPrefix(pathLower, prefix));
+        } catch (_) { return false; }
+      })()
+      : await read(() => exempted.get(`${ip}\u0000${rawPath}`, () => stores.isExempted(ip, rawPath)), false);
     if (exempt) return { exempt: true };
     const shadowUntil = monitorBlockedIps?.get(ip);
     const shadowBlocked = shadowUntil !== undefined && (shadowUntil === 0 || shadowUntil > Date.now() / 1000);
@@ -616,14 +644,20 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // so they aren't counted either.
   const exemptIps = new Set(profile.exempt_ips || []);
   const exemptPaths = (profile.exempt_paths ?? ['/health', '/robots.txt', '/sitemap.xml']).map(p => String(p).toLowerCase());
+  // A path counts in the form path rules match it: Express routes `/LOGIN` and `/login/` to the
+  // `/login` handler, so they must not each get their own count.
+  const ratePath = rawPath => rawPath.toLowerCase().replace(/\/{2,}/g, '/').replace(/(.)\/+$/, '$1');
   // The shared count for this request's rate window, counted before the engine decides.
   const rateCount = async (req, route, exempt) => {
     const ip = clientIp(req);
     const rawPath = String(req.path || req.url || '/').split('?')[0];
     if (exempt || exemptIps.has(ip) || exemptPaths.some(p => underPrefix(rawPath.toLowerCase(), p))) return undefined;
     const address = rateLimitAddress(ip);
-    const key = profile.rate_key_mode === 'ip' ? `ratelimit:${address}` : `ratelimit:${address}:${rawPath}`;
     const window = Math.max(route.rate.window ?? profile.rate_window ?? 10, 1);
+    // Per address, a route with its own window keeps its own count (as the engine keys it).
+    const ownWindow = route.rate.window != null && route.rate.window !== (profile.rate_window ?? 10);
+    const key = profile.rate_key_mode !== 'ip' ? `ratelimit:${address}:${ratePath(rawPath)}`
+      : ownWindow ? `ratelimit:${address}:w${window}` : `ratelimit:${address}`;
     return rateCounter.count(key, Date.now() / 1000, window);
   };
   let logFailed = false;

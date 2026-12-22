@@ -551,7 +551,10 @@ class BlocklistStore:
         if not isinstance(existing, dict):
             existing = {"reason": str(existing), "reasons": [str(existing)]}
         decision = evaluate_reputation(existing=existing, reason=reason, now=now)
-        if duration is None:
+        if existing.get('permanent'):
+            # An active permanent block stays permanent: a later automatic block only adds to its record.
+            effective_duration = None
+        elif duration is None:
             effective_duration = decision.duration or FIRST_BLOCK_SECONDS
         elif duration <= 0:
             effective_duration = None

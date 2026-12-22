@@ -128,3 +128,14 @@ describe('path manifest', () => {
     expect(manifest.routes['/declared'].methods_inferred).toBeUndefined();
   });
 });
+
+describe('static routes in manifests', () => {
+  it('marks a route static only when its handler serves files', () => {
+    const { classifyRoute } = require('../lib/pathManifest');
+    for (const route of ['/media/export', '/api/export/report.js', '/static/app.css']) {
+      expect(classifyRoute(route).category).not.toBe('static');
+      expect(classifyRoute(route).protections.header_validation).toEqual({ enabled: true });
+    }
+    expect(classifyRoute('/static/*', { metadata: { static_handler: true } }).category).toBe('static');
+  });
+});

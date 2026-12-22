@@ -344,8 +344,10 @@ public final class AiwafEngine {
 
         if (!pathExempted && !isRuleDisabled(req, rule, config, "rate_limit") && config.rateLimitEnabled && !ipExempted) {
             String rateAddress = rateLimitAddress(ip);
+            // Per address, a route with its own window keeps its own count: one shared count is
+            // cut to each request's window, so a long window would never fill.
             String bucketKey = config.rateLimitScope == AiwafConfig.RateLimitScope.GLOBAL_IP
-                    ? rateAddress
+                    ? (windowSeconds == config.rateLimitWindowSeconds ? rateAddress : rateAddress + "|w" + windowSeconds)
                     : rateAddress + "|" + req.path();
             RuntimeState.RateResult rate = runtimeStorage.state().recordRate(
                     bucketKey,

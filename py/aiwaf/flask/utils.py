@@ -52,7 +52,7 @@ def is_exempt(request):
             after = _csv_exemption_signature(data_dir, ip, path) if reuse else None
             if reuse and before is not None and before == after:
                 g._aiwaf_csv_exemption = (after, result)
-        if result:
+        if result or _under_static_folder(request.path):
             return True
     else:
         result = None
@@ -72,6 +72,15 @@ def is_exempt(request):
     
     return False
 
+def _under_static_folder(path):
+    """The app's own static folders, which only ever answer with files, matched by exact case."""
+    try:
+        from flask import current_app
+        from aiwaf.core.static_paths import flask_static_prefixes, under_static
+        return under_static(path, flask_static_prefixes(current_app))
+    except Exception:
+        return False
+
 def is_path_exempt(path):
     """Check if a path should be exempt from AIWAF protection."""
     try:
@@ -80,7 +89,7 @@ def is_path_exempt(path):
     except Exception:
         exempt_paths = get_default_exempt_paths()
 
-    return core_is_path_exempt(path, exempt_paths, allow_wildcards=True, allow_prefix=True)
+    return core_is_path_exempt(path, exempt_paths, allow_wildcards=True, allow_prefix=True) or _under_static_folder(path)
 
 
 def get_exempt_paths():

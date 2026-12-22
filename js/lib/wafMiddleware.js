@@ -251,8 +251,19 @@ function storeFailed(what, error) {
   require('./telemetryHook').reportRuntimeException(error);
   console.warn(`AIWAF: ${what} failed (${error && error.message}); continuing without it. This is reported once.`);
 }
+// The exemption answer for a request, asked once: the payload check and the main check both need it.
+const EXEMPT = Symbol('aiwaf.exempt');
+const exemptRequest = (req, ip, path) => {
+  const key = `${ip}\0${String(path || '').toLowerCase()}`;
+  if (req[EXEMPT]?.key !== key) req[EXEMPT] = { key, result: exemptions.isExemptRequest(ip, path) };
+  return req[EXEMPT].result;
+};
 const isBlocked = ip => Promise.resolve().then(() => blocklistManager.isBlocked(ip))
   .catch(error => { storeFailed('blocklist read', error); return false; });
+// As isBlocked, and whether the blocklist answered at all: a failed read isn't an answer.
+const readBlocklist = ip => Promise.resolve().then(() => blocklistManager.isBlocked(ip))
+  .then(blocked => ({ answered: true, blocked: !!blocked }),
+    error => { storeFailed('blocklist read', error); return { answered: false, blocked: false }; });
 const recentRequests = limit => Promise.resolve().then(() => requestLogStore.recent(limit))
   .catch(error => { storeFailed('request log read', error); return []; });
 
@@ -377,7 +388,7 @@ module.exports = function aiwaf(rawOpts = {}) {
     const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES, opts.AIWAF_PROXY_HEADER);
     const plan = createRoutePlan(path, pathRules, req.aiwafRoute || {});
     if (!enabledMiddlewares.has('ip_keyword_block') || !plan.shouldApply('ip_keyword_block')
-        || await exemptions.isExemptRequest(ip, path)) return null;
+        || await exemptRequest(req, ip, path)) return null;
     await checksReady;
     const riskFinding = observeRisks ? observeRisks(req) : null;
     if (riskFinding) return riskFinding;
@@ -484,14 +495,18 @@ module.exports = function aiwaf(rawOpts = {}) {
       }
     }
 
-    if (await exemptions.isExemptRequest(ip, path)) {
+    if (await exemptRequest(req, ip, path)) {
       if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
         console.error(`[AIWAF-EXEMPT] path=${path}`);
       }
       return next();
     }
 
-    if (shouldApply('ip_keyword_block') && await isBlocked(ip)) {
+    // Whether the blocklist just answered that it doesn't list this address, so the rate check
+    // needn't ask again. A failed read leaves that to the rate check, which follows the failure mode.
+    const blocklist = shouldApply('ip_keyword_block') ? await readBlocklist(ip) : null;
+    const blocklistChecked = !!blocklist?.answered;
+    if (blocklist?.blocked) {
       if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
         console.error(`[AIWAF-BLOCK-BLOCKLIST] ip=${ip}`);
       }
@@ -629,9 +644,9 @@ module.exports = function aiwaf(rawOpts = {}) {
     if (shouldApply('rate_limit')) {
       try {
         const rateOverrides = routePlan.getOverrides('RATE_LIMIT');
-        await rateLimiter.record(ip, rateOverrides);
+        const flooded = await rateLimiter.record(ip, rateOverrides);
 
-        if (await rateLimiter.isBlocked(ip, rateOverrides)) {
+        if (await rateLimiter.isBlocked(ip, rateOverrides, flooded || !blocklistChecked)) {
           if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
             console.error(`[AIWAF-BLOCK-RATE] ip=${ip}`);
           }
