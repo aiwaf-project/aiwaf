@@ -862,10 +862,11 @@ impl NativeCSVPipeline {
         }
         if f.active.contains("rate_limit") {
             stage.set("rate_limit");
+            let address = rate_limit_address(&f.ip);
             let key = if p.rate_key_mode == "ip" {
-                format!("ratelimit:{}", f.ip)
+                format!("ratelimit:{}", address)
             } else {
-                format!("ratelimit:{}:{}", f.ip, f.path)
+                format!("ratelimit:{}:{}", address, f.path)
             };
             let action = if p.rate_backend == "counter" {
                 // The counter records this request atomically and returns the window's count;
@@ -960,22 +961,36 @@ impl NativeCSVPipeline {
                     Some(format!("{} not allowed for {}", f.method, f.path)),
                 );
             }
-            let key = format!("honeypot_get:{}", f.ip);
-            if f.method == "GET" {
+            // Form timing, as PHP times it: a GET records when its page was loaded, and only an
+            // HTML form post is timed, against the page it came from (its Referer, else the path
+            // posted to). Keyed by address and page, so an API call after a page load isn't a
+            // form filled in too fast.
+            let timing = if f.method == "GET" {
+                Some(form_timing_key(&f.ip, &f.path))
+            } else if f.method == "POST" && is_form_post(&f.headers) {
+                let page = f.headers.get("HTTP_REFERER").and_then(|value| referer_path(value)).unwrap_or(&f.path);
+                Some(form_timing_key(&f.ip, page))
+            } else {
+                None
+            };
+            let timing_id = timing.clone().unwrap_or_default();
+            let key = format!("honeypot_get:{timing_id}");
+            if timing.is_none() {
+            } else if f.method == "GET" {
                 if p.honeypot_backend == "memory" {
                     py.detach(|| -> PyResult<()> {
                         self.state
                             .lock()
                             .map_err(err)?
                             .honeypot
-                            .insert(f.ip.clone(), (f.now, f.now + 300.0));
+                            .insert(timing_id.clone(), (f.now, f.now + 300.0));
                         Ok(())
                     })?;
                 } else if ["django_cache", "cache"].contains(&p.honeypot_backend.as_str()) {
                     let result = self.honeypot_cache.as_ref().unwrap().call_method1(
                         py,
                         "set_timestamp",
-                        (f.ip.clone(), f.now, f.now + 300.0, 300),
+                        (timing_id.clone(), f.now, f.now + 300.0, 300),
                     );
                     if result.is_err() {
                         return Ok((
@@ -1003,7 +1018,7 @@ impl NativeCSVPipeline {
                         let mut state = self.state.lock().map_err(err)?;
                         let time = state
                             .honeypot
-                            .get(&f.ip)
+                            .get(&timing_id)
                             .filter(|(_, expiry)| f.now <= *expiry)
                             .map(|(time, _)| *time);
                         let decision = policy::policy_form(
@@ -1014,12 +1029,12 @@ impl NativeCSVPipeline {
                             p.max_page_time,
                         );
                         if time.is_none() || decision.0 == "page_expired" {
-                            state.honeypot.remove(&f.ip);
+                            state.honeypot.remove(&timing_id);
                         }
                         Ok(decision)
                     })?
                 } else if ["django_cache", "cache"].contains(&p.honeypot_backend.as_str()) {
-                    let time = match self.cached_honeypot_time(py, &f.ip, f.now) {
+                    let time = match self.cached_honeypot_time(py, &timing_id, f.now) {
                         Ok(time) => time,
                         Err(_) => {
                             return Ok((
@@ -1721,4 +1736,71 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeCSVPipeline>()?;
     m.add_class::<NativePipelineRequest>()?;
     Ok(())
+}
+
+fn form_timing_key(ip: &str, page: &str) -> String {
+    let page = page.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_lowercase();
+    format!("{ip}|{}", if page.is_empty() { "/" } else { &page })
+}
+
+fn is_form_post(headers: &HashMap<String, String>) -> bool {
+    headers.get("CONTENT_TYPE").is_some_and(|value| {
+        let media = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        media == "application/x-www-form-urlencoded" || media == "multipart/form-data"
+    })
+}
+
+/// The path of a Referer, absolute or not; None when it has none.
+fn referer_path(referer: &str) -> Option<&str> {
+    let rest = match referer.find("://") {
+        Some(at) => &referer[at + 3..],
+        None if referer.starts_with('/') => return Some(referer),
+        None => return None,
+    };
+    rest.find('/').map(|at| &rest[at..])
+}
+
+/// The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address. A
+/// single machine is usually given a whole /64, so counting each IPv6 address on its own would let
+/// one client take a fresh address for every request.
+pub(crate) fn rate_limit_address(ip: &str) -> String {
+    let bare = ip.split('%').next().unwrap_or(ip);
+    match bare.parse::<std::net::Ipv6Addr>() {
+        Ok(address) if address.to_ipv4_mapped().is_none() => {
+            let s = address.segments();
+            let network = std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+            format!("{}/64", network)
+        }
+        _ => ip.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod rate_address_tests {
+    #[test]
+    fn form_timing_is_keyed_by_page_and_only_for_form_posts() {
+        use super::{form_timing_key, is_form_post, referer_path};
+        use std::collections::HashMap;
+        assert_eq!(form_timing_key("203.0.113.5", "/Contact/?x=1"), "203.0.113.5|/contact");
+        assert_eq!(form_timing_key("203.0.113.5", ""), "203.0.113.5|/");
+        assert_eq!(referer_path("https://shop.example/contact?x=1"), Some("/contact?x=1"));
+        assert_eq!(referer_path("https://shop.example"), None);
+        assert_eq!(referer_path("/contact"), Some("/contact"));
+        let headers = |value: &str| HashMap::from([("CONTENT_TYPE".to_string(), value.to_string())]);
+        assert!(is_form_post(&headers("application/x-www-form-urlencoded; charset=utf-8")));
+        assert!(is_form_post(&headers("multipart/form-data; boundary=x")));
+        assert!(!is_form_post(&headers("application/json")));
+        assert!(!is_form_post(&HashMap::new()));
+    }
+
+    use super::rate_limit_address;
+
+    #[test]
+    fn ipv6_addresses_are_counted_by_their_network() {
+        assert_eq!(rate_limit_address("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), "2001:db8:1:2::/64");
+        assert_eq!(rate_limit_address("2001:db8:1:2::1"), rate_limit_address("2001:db8:1:2::ffff"));
+        assert_eq!(rate_limit_address("203.0.113.5"), "203.0.113.5");
+        assert_eq!(rate_limit_address("::ffff:203.0.113.5"), "::ffff:203.0.113.5");
+        assert_eq!(rate_limit_address("unknown"), "unknown");
+    }
 }

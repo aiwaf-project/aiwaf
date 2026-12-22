@@ -160,7 +160,7 @@ class MethodValidationTestCase(AIWAFMiddlewareTestCase):
         ip = "203.0.113.162"
         request = self._mk_request("POST", "/web/post/")
         request.META["REMOTE_ADDR"] = ip
-        cache.set(f"honeypot_get:{ip}", 0.0, timeout=300)
+        cache.set(f"honeypot_get:{ip}|/web/post", 0.0, timeout=300)
 
         middleware = HoneypotTimingMiddleware(self.mock_get_response)
         middleware._view_accepts_method = MagicMock(return_value=True)
@@ -174,7 +174,7 @@ class MethodValidationTestCase(AIWAFMiddlewareTestCase):
 
         self.assertIsNotNone(response)
         self.assertEqual(response.status_code, 409)
-        self.assertIsNone(cache.get(f"honeypot_get:{ip}"))
+        self.assertIsNone(cache.get(f"honeypot_get:{ip}|/web/post"))
     
 
 

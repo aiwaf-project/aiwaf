@@ -13,6 +13,8 @@ from ...core.honeypot import (
     load_honeypot_get_timestamp,
     clear_honeypot_get_timestamp,
     evaluate_form_timing,
+    form_page,
+    is_form_post,
     is_authenticated_session_context,
     ACTION_BLOCK,
     ACTION_PAGE_EXPIRED,
@@ -65,17 +67,19 @@ class HoneypotTimingMiddleware(BaseHTTPMiddleware):
                 lambda key, value, _ttl: _AIWAF_CACHE.__setitem__(key, value),
                 ip,
                 now,
+                page=request.url.path,
             )
-        elif request.method == "POST":
+        elif request.method == "POST" and is_form_post(request.headers.get("content-type")):
+            page = form_page(request.url.path, request.headers.get("referer"))
             decision = evaluate_form_timing(
                 now=now,
-                get_time=load_honeypot_get_timestamp(_AIWAF_CACHE.get, ip),
+                get_time=load_honeypot_get_timestamp(_AIWAF_CACHE.get, ip, page),
                 path=request.url.path,
                 min_form_time=self.min_form_time,
                 max_page_time=self.max_page_time,
             )
             if decision.action == ACTION_PAGE_EXPIRED:
-                clear_honeypot_get_timestamp(lambda key: _AIWAF_CACHE.pop(key, None), ip)
+                clear_honeypot_get_timestamp(lambda key: _AIWAF_CACHE.pop(key, None), ip, page)
                 from aiwaf.core.telemetry_hook import count_runtime_rule
                 count_runtime_rule("honeypot", framework="fastapi")
                 return JSONResponse(

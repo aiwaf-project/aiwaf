@@ -285,7 +285,8 @@ struct Pending {
 #[derive(Default)]
 struct Client {
     rates: HashMap<String, VecDeque<f64>>,
-    honey: Option<f64>,
+    /// When each of the client's last few pages was loaded, for form timing.
+    honey: Vec<(String, f64)>,
     uuid: VecDeque<(f64, usize)>,
     history: VecDeque<RecentEntryInput>,
     last: f64,
@@ -439,6 +440,59 @@ fn is_post_only(p: &Profile, path: &str) -> bool {
 fn is_login_path(p: &Profile, path: &str) -> bool {
     let path = path.to_lowercase();
     p.login_prefixes.iter().any(|prefix| path.starts_with(prefix.as_str()))
+}
+
+const FORM_PAGES_PER_CLIENT: usize = 8;
+
+fn page_key(page: &str) -> String {
+    let page = page.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_lowercase();
+    if page.is_empty() { "/".into() } else { page }
+}
+
+/// The path of a Referer, absolute or not; None when it has none.
+fn referer_path(referer: &str) -> Option<&str> {
+    let rest = match referer.find("://") {
+        Some(at) => &referer[at + 3..],
+        None if referer.starts_with('/') => return Some(referer),
+        None => return None,
+    };
+    rest.find('/').map(|at| &rest[at..])
+}
+
+/// Form timing, as PHP and Python time it: a GET records when its page was loaded, and only an
+/// HTML form post is timed, against the page it came from (its Referer, else the path posted to).
+/// A JSON or other API call isn't a form someone fills in, and a page load says nothing about
+/// how fast a form on another page was filled in.
+fn form_timing(c: &mut Client, p: &Profile, method: &str, path: &str, headers: &HashMap<String, String>, now: f64)
+    -> Option<(u16, &'static str)> {
+    if method == "GET" {
+        let key = page_key(path);
+        c.honey.retain(|(page, _)| *page != key);
+        c.honey.push((key, now));
+        if c.honey.len() > FORM_PAGES_PER_CLIENT {
+            c.honey.remove(0);
+        }
+        return None;
+    }
+    let form = headers.get("CONTENT_TYPE").is_some_and(|value| {
+        let media = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        media == "application/x-www-form-urlencoded" || media == "multipart/form-data"
+    });
+    if method != "POST" || !form {
+        return None;
+    }
+    let page = headers.get("HTTP_REFERER").and_then(|value| referer_path(value)).unwrap_or(path);
+    let key = page_key(page);
+    let start = c.honey.iter().find(|(page, _)| *page == key).map(|(_, time)| *time)?;
+    let min = if is_login_path(p, path) { p.min_form_time.min(0.1) } else { p.min_form_time };
+    if now - start > p.max_page_time {
+        c.honey.retain(|(page, _)| *page != key);
+        return Some((409, "page_expired"));
+    }
+    if (now - start).max(0.0) < min {
+        return Some((403, "honeypot_too_fast"));
+    }
+    None
 }
 
 impl Engine {
@@ -940,27 +994,9 @@ impl Engine {
                 status = 403;
                 reason = "honeypot_field".into();
             } else if !(p.skip_authenticated && r.authenticated) {
-                if r.method == "GET" {
-                    c.honey = Some(r.now);
-                }
-                if r.method == "POST" {
-                    if let Some(start) = c.honey {
-                        let elapsed = (r.now - start).max(0.0);
-                        let min =
-                            if is_login_path(p, &r.path) {
-                                p.min_form_time.min(0.1)
-                            } else {
-                                p.min_form_time
-                            };
-                        if elapsed > p.max_page_time {
-                            c.honey = None;
-                            status = 409;
-                            reason = "page_expired".into();
-                        } else if elapsed < min {
-                            status = 403;
-                            reason = "honeypot_too_fast".into();
-                        }
-                    }
+                if let Some((found, rule)) = form_timing(c, p, &r.method, &r.path, &r.headers, r.now) {
+                    status = found;
+                    reason = rule.into();
                 }
             }
             if status != 0 {
@@ -1039,7 +1075,8 @@ impl Engine {
         if !r.defer_body || out_status != 0 || would_status != 0 {
             r.query.clear();
         }
-        r.headers.retain(|key, _| key == "HTTP_USER_AGENT");
+        // Form timing, which may run after the body is read, needs the type and the Referer.
+        r.headers.retain(|key, _| key == "HTTP_USER_AGENT" || key == "CONTENT_TYPE" || key == "HTTP_REFERER");
         let context = NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed).to_string();
         self.pending.insert(
             context.clone(),
@@ -1147,25 +1184,7 @@ impl Engine {
             {
                 finding = Some((403, "honeypot_field"));
             } else if !(p.skip_authenticated && authenticated) {
-                if r.method == "GET" {
-                    c.honey = Some(now);
-                }
-                if r.method == "POST" {
-                    if let Some(start) = c.honey {
-                        let min =
-                            if is_login_path(p, &r.path) {
-                                p.min_form_time.min(0.1)
-                            } else {
-                                p.min_form_time
-                            };
-                        if now - start > p.max_page_time {
-                            c.honey = None;
-                            finding = Some((409, "page_expired"));
-                        } else if (now - start).max(0.0) < min {
-                            finding = Some((403, "honeypot_too_fast"));
-                        }
-                    }
-                }
+                finding = form_timing(c, p, &r.method, &r.path, &r.headers, now);
             }
             if finding.is_some() {
                 inspect_stage = "honeypot";
@@ -1802,10 +1821,26 @@ mod tests {
             e.finish(d["context"].as_str().unwrap(), 200, 1.0, 101.0)
                 .is_err()
         );
+        // An API call right after the page load isn't a form filled in.
         let d = begin(&mut e, request("a", "/form", "POST", 100.1, json!({})));
-        assert_eq!(d["status"], 403);
-        let d = begin(&mut other, request("a", "/form", "POST", 100.1, json!({})));
         assert_eq!(d["status"], 0);
+        let d = begin(&mut e, form_post("a", "/form", 100.1));
+        assert_eq!(d["status"], 403);
+        let d = begin(&mut other, form_post("a", "/form", 100.1));
+        assert_eq!(d["status"], 0);
+        // A form is timed against the page it came from, named by its Referer.
+        begin(&mut e, request("b", "/Contact/", "GET", 200.0, json!(null)));
+        let mut r: Value = serde_json::from_str(&form_post("b", "/contact/send", 200.1)).unwrap();
+        r["headers"]["HTTP_REFERER"] = json!("https://shop.example/contact?x=1");
+        assert_eq!(begin(&mut e, r.to_string())["status"], 403);
+        // Without a Referer, the path posted to is the page: /contact/send wasn't loaded.
+        begin(&mut e, request("c", "/Contact/", "GET", 200.0, json!(null)));
+        assert_eq!(begin(&mut e, form_post("c", "/contact/send", 200.1))["status"], 0);
+    }
+    fn form_post(ip: &str, path: &str, now: f64) -> String {
+        let mut r: Value = serde_json::from_str(&request(ip, path, "POST", now, json!({}))).unwrap();
+        r["headers"]["CONTENT_TYPE"] = json!("application/x-www-form-urlencoded");
+        r.to_string()
     }
     #[test]
     fn header_limits_blocked_agents_and_login_prefixes_come_from_the_profile() {
@@ -1835,7 +1870,7 @@ mod tests {
         let post = |prefixes: &str, path: &str| {
             let mut e = Engine::new(&format!(r#"{{"login_prefixes":{prefixes}}}"#)).unwrap();
             begin(&mut e, request("a", path, "GET", 100.0, json!(null)));
-            begin(&mut e, request("a", path, "POST", 100.5, json!({})))["status"].clone()
+            begin(&mut e, form_post("a", path, 100.5))["status"].clone()
         };
         assert_eq!(post(r#"["/login","/admin/login"]"#, "/login/"), 0);
         assert_eq!(post(r#"["/login","/admin/login"]"#, "/signin/"), 403);

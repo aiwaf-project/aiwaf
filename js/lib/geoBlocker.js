@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const geoStore = require('./geoStore');
 const { evaluateGeoPolicy } = require('./geoPolicy');
-const { getRequestIp } = require('./runtimeUtils');
+const { getRequestIp, fromTrustedProxy } = require('./runtimeUtils');
 
 let config = {
   enabled: false,
@@ -18,6 +18,18 @@ let config = {
 
 function normalizeCountry(value) {
   return String(value || '').trim().toUpperCase();
+}
+
+// The country of a database record: IPinfo's databases, bundled here, name it country_code;
+// MaxMind's name it country.iso_code (or registered_country.iso_code).
+function recordCountry(record) {
+  return normalizeCountry(record?.country_code || record?.country?.iso_code || record?.registered_country?.iso_code);
+}
+
+// x-country-code is believed only from a trusted proxy, which sets it, as Java reads X-Country;
+// from anyone else it's the client's own claim, which would choose its side of a country rule.
+function headerCountry(req, trustedProxies) {
+  return fromTrustedProxy(req, trustedProxies) ? normalizeCountry(req.headers?.['x-country-code']) : '';
 }
 
 function getCachedCountry(ip) {
@@ -42,7 +54,7 @@ function setCachedCountry(ip, country) {
 }
 
 async function resolveCountry(req) {
-  const ip = getRequestIp(req);
+  const ip = getRequestIp(req, config.trustedProxies, config.proxyHeader);
   const cached = getCachedCountry(ip);
   if (cached) {
     return { country: cached, ip };
@@ -61,11 +73,9 @@ async function resolveCountry(req) {
   if (config.mmdbReader) {
     try {
       if (ip) {
-        const result = config.mmdbReader.get(ip);
-        const iso = result?.country?.iso_code || result?.registered_country?.iso_code;
-        if (iso) {
-          const normalized = normalizeCountry(iso);
-          if (normalized) setCachedCountry(ip, normalized);
+        const normalized = recordCountry(config.mmdbReader.get(ip));
+        if (normalized) {
+          setCachedCountry(ip, normalized);
           return { country: normalized, ip };
         }
       }
@@ -75,7 +85,7 @@ async function resolveCountry(req) {
   }
 
   // Fallback when no MMDB reader is available.
-  const fallback = normalizeCountry(req.headers?.['x-country-code']);
+  const fallback = headerCountry(req, config.trustedProxies);
   if (fallback) setCachedCountry(ip, fallback);
   return { country: fallback, ip };
 }
@@ -86,7 +96,8 @@ function tryLoadMmdbReader(mmdbPath) {
     // Optional dependency by design.
     // eslint-disable-next-line global-require, import/no-extraneous-dependencies
     const maxmind = require('maxmind');
-    return maxmind.openSync(mmdbPath);
+    // maxmind 4 opens a database from its bytes; its openSync only throws, pointing to this.
+    return new maxmind.Reader(fs.readFileSync(mmdbPath));
   } catch (err) {
     return null;
   }
@@ -103,7 +114,7 @@ function mmdbPath(opts) {
 /**
  * A country lookup for the native pipeline, resolving as the regular geo check does: the
  * app's geoResolver when there is one (its promise is returned), otherwise the MMDB database,
- * then the x-country-code header, cached per address for AIWAF_GEO_CACHE_SECONDS.
+ * then the x-country-code header from a trusted proxy, cached per address for AIWAF_GEO_CACHE_SECONDS.
  */
 function createCountryLookup(opts = {}, trustedProxies, resolver = null) {
   // Opened on the first lookup, so converting options alone doesn't open the database.
@@ -138,14 +149,13 @@ function createCountryLookup(opts = {}, trustedProxies, resolver = null) {
     if (reader === undefined) reader = tryLoadMmdbReader(mmdbPath(opts));
     if (reader && ip) {
       try {
-        const result = reader.get(ip);
-        const country = normalizeCountry(result?.country?.iso_code || result?.registered_country?.iso_code);
+        const country = recordCountry(reader.get(ip));
         if (country) return remember(ip, country);
       } catch (_) {
         // Fall through to the header, as the regular check does.
       }
     }
-    return remember(ip, normalizeCountry(req.headers?.['x-country-code']));
+    return remember(ip, headerCountry(req, trustedProxies));
   };
 }
 
@@ -173,6 +183,8 @@ module.exports = {
       resolver: opts.geoResolver || null,
       mmdbPath: resolvedPath,
       mmdbReader: tryLoadMmdbReader(resolvedPath),
+      trustedProxies: opts.AIWAF_TRUSTED_PROXIES,
+      proxyHeader: opts.AIWAF_PROXY_HEADER,
       cacheSeconds: Number.isFinite(Number(opts.AIWAF_GEO_CACHE_SECONDS))
         ? Number(opts.AIWAF_GEO_CACHE_SECONDS)
         : 3600,

@@ -343,9 +343,10 @@ public final class AiwafEngine {
         }
 
         if (!pathExempted && !isRuleDisabled(req, rule, config, "rate_limit") && config.rateLimitEnabled && !ipExempted) {
+            String rateAddress = rateLimitAddress(ip);
             String bucketKey = config.rateLimitScope == AiwafConfig.RateLimitScope.GLOBAL_IP
-                    ? ip
-                    : ip + "|" + req.path();
+                    ? rateAddress
+                    : rateAddress + "|" + req.path();
             RuntimeState.RateResult rate = runtimeStorage.state().recordRate(
                     bucketKey,
                     req.nowEpochMillis(),
@@ -387,6 +388,29 @@ public final class AiwafEngine {
         evaluateUuidResponse(req, ip, allow.statusCode(), req.nowEpochMillis());
         recordRecent(ip, req, allow.statusCode());
         return finalizeDecision(allow, startedNs, "allow");
+    }
+
+    /**
+     * The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address. A
+     * single machine is usually given a whole /64, so counting each IPv6 address on its own would
+     * let one client take a fresh address for every request.
+     */
+    static String rateLimitAddress(String ip) {
+        if (ip == null || ip.indexOf(':') < 0 || !CidrUtil.isLiteral(ip)) {
+            return ip;
+        }
+        try {
+            // A literal, so no DNS lookup. IPv4-mapped addresses come back as Inet4Address.
+            java.net.InetAddress address = java.net.InetAddress.getByName(ip);
+            if (!(address instanceof java.net.Inet6Address)) {
+                return address.getHostAddress();
+            }
+            byte[] bytes = address.getAddress();
+            java.util.Arrays.fill(bytes, 8, 16, (byte) 0);
+            return java.net.InetAddress.getByAddress(bytes).getHostAddress() + "/64";
+        } catch (java.net.UnknownHostException e) {
+            return ip;
+        }
     }
 
     public boolean isPathExempted(AiwafRequest req) {

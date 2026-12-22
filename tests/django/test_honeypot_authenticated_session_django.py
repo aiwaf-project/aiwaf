@@ -29,10 +29,11 @@ class HoneypotAuthenticatedSessionTestCase(AIWAFMiddlewareTestCase):
     @patch('aiwaf.django.middleware.BlocklistManager.block')
     @patch('aiwaf.django.middleware.BlocklistManager.is_blocked', return_value=False)
     def test_authenticated_session_skips_timing(self, mock_is_blocked, mock_block):
-        cache.set('honeypot_get:127.0.0.1', time.time(), timeout=300)
+        cache.set('honeypot_get:127.0.0.1|/home', time.time(), timeout=300)
 
         request = self.create_request('/home/', method='POST')
         request.META['REMOTE_ADDR'] = '127.0.0.1'
+        request.META['CONTENT_TYPE'] = 'application/x-www-form-urlencoded'
         request.user = SimpleNamespace(is_authenticated=True)
 
         class DummySession(dict):

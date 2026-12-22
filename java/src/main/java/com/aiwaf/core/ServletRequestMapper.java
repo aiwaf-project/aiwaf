@@ -29,7 +29,12 @@ public final class ServletRequestMapper {
         Enumeration<String> names = req.getHeaderNames();
         while (names != null && names.hasMoreElements()) {
             String name = names.nextElement();
-            headers.put(name, req.getHeader(name));
+            // A proxy such as HAProxy adds its own X-Forwarded-For line instead of extending the
+            // client's, and getHeader returns only the first, which the client wrote. Every line is
+            // read, in order, so the walk from the right starts at the proxy's entry.
+            headers.put(name, "x-forwarded-for".equalsIgnoreCase(name)
+                    ? String.join(", ", java.util.Collections.list(req.getHeaders(name)))
+                    : req.getHeader(name));
         }
         headers.entrySet().removeIf(e -> "aiwaf-internal-duplicate-parameters".equalsIgnoreCase(e.getKey()));
 

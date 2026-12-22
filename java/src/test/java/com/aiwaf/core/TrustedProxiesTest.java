@@ -265,4 +265,14 @@ class TrustedProxiesTest {
         assertTrue(TrustedProxies.compile(Set.of()).isEmpty());
         assertTrue(TrustedProxies.compile(null).isEmpty());
     }
+
+    @Test
+    void a_proxy_that_adds_its_own_forwarded_line_is_believed_over_the_client() {
+        // HAProxy adds a second X-Forwarded-For line rather than extending the client's.
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("127.0.0.1");
+        request.addHeader("X-Forwarded-For", "203.0.113.9");
+        request.addHeader("X-Forwarded-For", "198.51.100.77");
+        assertEquals("198.51.100.77", ServletRequestMapper.from(request, java.util.Set.of(), new AiwafConfig()).ip());
+    }
 }

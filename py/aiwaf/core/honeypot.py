@@ -1,6 +1,7 @@
 """Shared honeypot policy helpers."""
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from typing import Optional
 from .native_runtime import function as native_function
 
@@ -36,29 +37,54 @@ OBVIOUS_POST_ONLY_SUFFIXES = (
 DEFAULT_HONEYPOT_TTL_SECONDS = 300
 
 
-def honeypot_get_key(ip: str) -> str:
-    return f"honeypot_get:{ip}"
+FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
-def store_honeypot_get_timestamp(setter, ip: str, now: float, ttl_seconds: int = DEFAULT_HONEYPOT_TTL_SECONDS) -> None:
+def _page_key(page: str) -> str:
+    page = str(page or "").split("?", 1)[0].rstrip("/").lower()
+    return page or "/"
+
+
+def honeypot_get_key(ip: str, page: Optional[str] = None) -> str:
+    # Keyed by page as PHP, Node.js and Java key it: a GET of one page says nothing about how
+    # fast a form on another was filled in.
+    return f"honeypot_get:{ip}" if page is None else f"honeypot_get:{ip}|{_page_key(page)}"
+
+
+def is_form_post(content_type: Optional[str]) -> bool:
+    """Only an HTML form post is timed: a JSON or other API call isn't a form someone fills in."""
+    return str(content_type or "").split(";", 1)[0].strip().lower() in FORM_CONTENT_TYPES
+
+
+def form_page(path: str, referer: Optional[str] = None) -> str:
+    """The page a form post came from: its Referer's path when sent, else the path posted to."""
+    if referer:
+        page = urlsplit(str(referer)).path
+        if page:
+            return page
+    return path
+
+
+def store_honeypot_get_timestamp(setter, ip: str, now: float, ttl_seconds: int = DEFAULT_HONEYPOT_TTL_SECONDS,
+                                 page: Optional[str] = None) -> None:
     """
     Persist GET timestamp using adapter-provided setter(key, value, ttl_seconds).
     """
-    setter(honeypot_get_key(ip), now, ttl_seconds)
+    setter(honeypot_get_key(ip, page), now, ttl_seconds)
 
 
-def load_honeypot_get_timestamp(getter, ip: str):
+def load_honeypot_get_timestamp(getter, ip: str, page: Optional[str] = None):
     """
     Load previously persisted GET timestamp using adapter-provided getter(key).
     """
-    return getter(honeypot_get_key(ip))
+    return getter(honeypot_get_key(ip, page))
 
 
-def clear_honeypot_get_timestamp(deleter, ip: str) -> None:
+def clear_honeypot_get_timestamp(deleter, ip: str, page: Optional[str] = None) -> None:
     """
     Clear persisted GET timestamp using adapter-provided deleter(key).
     """
-    deleter(honeypot_get_key(ip))
+    deleter(honeypot_get_key(ip, page))
 
 
 def is_login_path(path: str) -> bool:

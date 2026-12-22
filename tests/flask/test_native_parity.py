@@ -117,8 +117,12 @@ def test_rate_limits(tmp_path):
           AIWAF_RATE_MAX=3, AIWAF_RATE_FLOOD=6)
 
 
+# An HTML form post; only these are timed, against the page they came from.
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
 def test_honeypot_timing(tmp_path):
-    alike(tmp_path, [[("get", "/form", {}), ("post", "/form", {})], [("post", "/form", {})]], AIWAF_MIN_FORM_TIME=5)
+    alike(tmp_path, [[("get", "/form", {}), ("post", "/form", FORM)], [("post", "/form", FORM)], [("get", "/form", {}), ("post", "/form", {"Content-Type": "application/json"})], [("get", "/items", {}), ("post", "/form", FORM)]], AIWAF_MIN_FORM_TIME=5)
 
 
 def test_exempt_paths(tmp_path):

@@ -148,8 +148,19 @@ public class AiwafEndpoint extends Endpoint {
             String peer = peerAddress(request);
             if (peer != null) {
                 sec.getUserProperties().put(IP_PROPERTY, com.aiwaf.core.WebSocketHandshakeCore.clientIp(
-                        peer, first(request, "X-Forwarded-For"), first(request, "X-Real-IP"), config));
+                        peer, all(request, "X-Forwarded-For"), first(request, "X-Real-IP"), config));
             }
+        }
+
+        /** Every line of a repeated header, joined: a proxy may add its own X-Forwarded-For line after the client's. */
+        private static String all(jakarta.websocket.server.HandshakeRequest request, String name) {
+            List<String> values = new java.util.ArrayList<>();
+            for (Map.Entry<String, List<String>> header : request.getHeaders().entrySet()) {
+                if (header.getKey() != null && header.getKey().equalsIgnoreCase(name)) {
+                    values.addAll(header.getValue());
+                }
+            }
+            return values.isEmpty() ? null : String.join(", ", values);
         }
 
         private static String first(jakarta.websocket.server.HandshakeRequest request, String name) {

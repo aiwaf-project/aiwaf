@@ -60,7 +60,7 @@ def test_shared_get_post_timing_and_expiry(framework, tmp_path):
     assert not (tmp_path / 'first' / 'pipeline_state.csv').exists()
     for now, status in [(1000.1, 403), (1002, 200), (1250, 409), (1301, 200)]:
         with patch('aiwaf.core.csv_pipeline.time.time', return_value=now):
-            assert second.post('/form').status_code == status
+            assert second.post('/form', data={'x': '1'}).status_code == status
 
 
 def test_cache_failure_is_generic_503_and_exemptions_skip_io(framework, tmp_path):
@@ -68,7 +68,7 @@ def test_cache_failure_is_generic_503_and_exemptions_skip_io(framework, tmp_path
     client = make_client(framework, tmp_path / 'active', cache)
     cache.error = True
     for method in ('get', 'post'):
-        response = getattr(client, method)('/form')
+        response = getattr(client, method)('/form', **({'data': {'x': '1'}} if method == 'post' else {}))
         assert response.status_code == 503
         body = response.content if framework == 'fastapi' else response.data
         assert b'private-cache-password' not in body
@@ -83,7 +83,7 @@ def test_malformed_cache_fails_closed(framework, tmp_path, value):
     cache = Cache()
     cache.get = lambda key: value
     client = make_client(framework, tmp_path, cache)
-    assert client.post('/form').status_code == 503
+    assert client.post('/form', data={'x': '1'}).status_code == 503
 
 
 def test_false_write_and_async_result_fail_closed(framework, tmp_path):
@@ -94,7 +94,7 @@ def test_false_write_and_async_result_fail_closed(framework, tmp_path):
     async def result():
         return None
     cache.get = lambda key: result()
-    assert client.post('/form').status_code == 503
+    assert client.post('/form', data={'x': '1'}).status_code == 503
 
 
 def test_config_validation_and_bounded_namespaced_keys(tmp_path):

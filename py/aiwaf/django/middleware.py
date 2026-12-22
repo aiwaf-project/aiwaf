@@ -70,6 +70,8 @@ from ..core.honeypot import (
     clear_honeypot_get_timestamp,
     should_block_get_to_post_only_endpoint,
     evaluate_form_timing,
+    form_page,
+    is_form_post,
     ACTION_ALLOW,
     ACTION_BLOCK,
     ACTION_PAGE_EXPIRED,
@@ -1111,6 +1113,7 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                 lambda key, value, ttl: cache.set(key, value, timeout=ttl),
                 ip,
                 time.time(),
+                page=request.path,
             )
         
         elif request.method == "POST":
@@ -1134,7 +1137,9 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                     return JsonResponse({"error": "blocked", "message": decision.message}, status=decision.status_code)
             
             # Check if there was a preceding GET request for timing validation
-            get_time = load_honeypot_get_timestamp(cache.get, ip)
+            page = form_page(request.path, request.META.get("HTTP_REFERER"))
+            get_time = (load_honeypot_get_timestamp(cache.get, ip, page)
+                        if is_form_post(request.META.get("CONTENT_TYPE")) else None)
             
             if get_time is not None:
                 decision = evaluate_form_timing(
@@ -1145,7 +1150,7 @@ class HoneypotTimingMiddleware(NativeDefault, MiddlewareMixin):
                     max_page_time=self.MAX_PAGE_TIME,
                 )
                 if decision.action == ACTION_PAGE_EXPIRED:
-                    clear_honeypot_get_timestamp(cache.delete, ip)  # Force fresh GET
+                    clear_honeypot_get_timestamp(cache.delete, ip, page)  # Force fresh GET
                     return JsonResponse({
                         "error": "page_expired", 
                         "message": decision.message or "Page has expired. Please reload and try again.",

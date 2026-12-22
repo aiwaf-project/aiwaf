@@ -154,7 +154,7 @@ def test_honeypot_blocks_fast_post(tmp_path):
     headers = {'User-Agent': 'Test Browser 1.0'}
 
     assert client.get('/form', headers=headers).status_code == 200
-    assert client.post('/form', headers=headers).status_code == 403
+    assert client.post('/form', headers=headers, data={'name': 'x'}).status_code == 403
 
 
 @patch("time.time")
@@ -175,7 +175,7 @@ def test_honeypot_page_expired_returns_409(mock_time, tmp_path):
     mock_time.return_value = 1000.0
     assert client.get('/form-expired', headers=headers).status_code == 200
     mock_time.return_value = 1300.0
-    resp = client.post('/form-expired', headers=headers)
+    resp = client.post('/form-expired', headers=headers, data={'name': 'x'})
     assert resp.status_code == 409
     payload = resp.get_json() or {}
     assert payload.get("reload_required") is True
@@ -327,3 +327,31 @@ def test_ai_anomaly_burst_only_does_not_block(tmp_path, monkeypatch):
     for _ in range(20):
         response = client.get('/poll', headers=headers)
         assert response.status_code == 200
+
+
+def test_honeypot_times_only_form_posts_against_their_page(tmp_path):
+    # A web app that calls its own API right after loading must not be taken for a bot.
+    app = _create_app(tmp_path, middlewares=['honeypot'], config={'AIWAF_MIN_FORM_TIME': 5.0})
+
+    @app.route('/')
+    def home():
+        return 'app'
+
+    @app.route('/contact', methods=['GET', 'POST'])
+    def contact():
+        return 'OK'
+
+    @app.route('/api/save', methods=['POST'])
+    def save():
+        return 'saved'
+
+    client = app.test_client()
+    headers = {'User-Agent': 'Test Browser 1.0'}
+    assert client.get('/', headers=headers).status_code == 200
+    assert client.post('/api/save', headers=headers, json={'a': 1}).status_code == 200
+    # A form on a page that wasn't just loaded isn't timed either.
+    assert client.post('/contact', headers=headers, data={'name': 'x'}).status_code == 200
+    # A form posted from the page just loaded is.
+    assert client.get('/contact', headers=headers).status_code == 200
+    referer = {**headers, 'Referer': 'https://shop.example/Contact/?from=nav'}
+    assert client.post('/api/save', headers=referer, data={'name': 'x'}).status_code == 403

@@ -141,8 +141,12 @@ def test_rate_limits(tmp_path, monkeypatch):
           **{"rate_limiting.max_requests": 3, "rate_limiting.flood_threshold": 6})
 
 
+# An HTML form post; only these are timed, against the page they came from.
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
 def test_honeypot_timing(tmp_path, monkeypatch):
-    alike(tmp_path, monkeypatch, [[("get", "/form", {}), ("post", "/form", {})], [("post", "/form", {})]],
+    alike(tmp_path, monkeypatch, [[("get", "/form", {}), ("post", "/form", FORM)], [("post", "/form", FORM)], [("get", "/form", {}), ("post", "/form", {"Content-Type": "application/json"})], [("get", "/items", {}), ("post", "/form", FORM)]],
           **{"honeypot.min_form_time": 5})
 
 

@@ -39,14 +39,14 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.4.1, Node.js 1.4.2, Java 1.4.3, Rust/Python 0.2.23 and WASM 0.2.18 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.4.2, Node.js 1.4.2, Java 1.4.3 and Rust/Python 0.2.24 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
-| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.1` | Django, Flask, and FastAPI protection |
+| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.2` | Django, Flask, and FastAPI protection |
 | Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.2` | Express and Node framework middleware |
-| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.23` | Native Python acceleration and JSON model inference |
-| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.18` | Rust detection and model primitives for JavaScript |
+| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.24` | Native Python acceleration and JSON model inference |
+| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.19` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
@@ -91,7 +91,7 @@ middleware runs in monitor mode instead. Java's request body size limit still ap
 
 Blocks, exemptions, rate limits, and geo policies all depend on the client address. Python, Node.js, and Java read `X-Forwarded-For` and `X-Real-IP` only when the connecting peer is a trusted proxy. They walk `X-Forwarded-For` from the right and stop at the first untrusted address, because anything further left is client-supplied. `CF-Connecting-IP` and other vendor headers are not read for this purpose. In Python and Node.js the walk runs in `aiwaf-rust` and `aiwaf-wasm`, which also write IPv6 addresses in canonical form.
 
-By default, Python and Node.js trust loopback, RFC 1918, link-local, and IPv6 unique-local peers, so a proxy on a private network needs no configuration. Java trusts loopback only. Set `AIWAF_TRUSTED_PROXIES` to a list or comma-separated string of addresses and CIDR ranges to replace those defaults. An empty value trusts no proxy. Two names can be used alongside addresses: `default` for the runtime's built-in ranges and `cloudflare` for [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Behind Cloudflare, use `AIWAF_TRUSTED_PROXIES=default,cloudflare` to keep trusting a local proxy as well.
+By default, Python, Node.js, and Java trust loopback, RFC 1918, link-local, and IPv6 unique-local peers, so a proxy on a private network needs no configuration. Set `AIWAF_TRUSTED_PROXIES` to a list or comma-separated string of addresses and CIDR ranges to replace those defaults. An empty value trusts no proxy. Two names can be used alongside addresses: `default` for the runtime's built-in ranges and `cloudflare` for [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Behind Cloudflare, use `AIWAF_TRUSTED_PROXIES=default,cloudflare` to keep trusting a local proxy as well.
 
 When a peer that isn't trusted sends `X-Forwarded-For` or `X-Real-IP`, all three runtimes log one warning per process naming that peer. If the peer is your proxy or CDN, add it to `AIWAF_TRUSTED_PROXIES`. A client sending the header directly causes the same warning, and then no action is needed.
 
@@ -2346,10 +2346,10 @@ Release versions and tags must match the relevant manifest.
 
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
-| Python `aiwaf` | `pyproject.toml` | `python-v1.4.1` | `python-publish.yml` |
+| Python `aiwaf` | `pyproject.toml` | `python-v1.4.2` | `python-publish.yml` |
 | npm `aiwaf` | `js/package.json` | `js-v1.4.2` | `npm-publish.yml` |
-| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.23` | `rust-publish.yml` |
-| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.18` | `wasm-publish.yml` |
+| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.24` | `rust-publish.yml` |
+| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.19` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
@@ -2358,11 +2358,12 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is Python `aiwaf 1.4.1`, npm `aiwaf 1.4.2`, Java `aiwaf-java 1.4.3`,
-`aiwaf-rust 0.2.23` and `aiwaf-wasm 0.2.18`: search crawlers and AI bots are confirmed by the IP
-ranges their providers publish (see [Search crawlers and AI bots](#search-crawlers-and-ai-bots)).
-Java 1.4.3 also carries the Java changes of the releases before it. Publish `aiwaf-rust` and
-`aiwaf-wasm` first.
+The next release is Python `aiwaf 1.4.2`, npm `aiwaf 1.4.2`, Java `aiwaf-java 1.4.3` and
+`aiwaf-rust 0.2.24`: rate limits count an IPv6 client by its /64 network, and Java judges
+exemptions by the path the servlet container serves and reads every `X-Forwarded-For` line. npm
+`aiwaf 1.4.2` and Java 1.4.3 also confirm search crawlers and AI bots by the IP ranges their
+providers publish (see [Search crawlers and AI bots](#search-crawlers-and-ai-bots)). Java 1.4.3
+also carries the Java changes of the releases before it. Publish `aiwaf-rust` first.
 
 Before it came Python `aiwaf 1.4.0`, npm `aiwaf 1.4.1`, `aiwaf-rust 0.2.22` and `aiwaf-wasm 0.2.17`:
 search crawlers are confirmed by DNS, and a User-Agent alone never blocklists an address.

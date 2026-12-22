@@ -306,8 +306,9 @@ public final class AiwafConfig {
         if (path == null || path.isBlank()) {
             return false;
         }
+        String served = ExemptionsCore.canonicalPath(path);
         for (String prefix : autoExemptPathPrefixes) {
-            if (path.startsWith(prefix)) {
+            if (served.startsWith(prefix)) {
                 return true;
             }
         }

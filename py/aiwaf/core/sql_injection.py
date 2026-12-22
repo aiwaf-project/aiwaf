@@ -107,6 +107,25 @@ def _read_body(content_type):
 _READABLE_ENCODINGS = ("", "identity", "gzip", "x-gzip", "deflate")
 
 
+_SNIFFED_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+
+def _sniffed(content_type, encoding, method):
+    """A body of another or missing type that is read anyway, as PHP's adapter reads it: many
+    apps decode JSON whatever the header says (json.loads(request.body), get_json(force=True)),
+    so a text/plain body would otherwise reach them unchecked. Only a body that fits the budget
+    and starts with {, [ or < is checked (see _sniffed_body); binary uploads pass as before."""
+    return (not _read_body(content_type) and str(method or "").upper() in _SNIFFED_METHODS
+            and (encoding or "").strip().lower() in ("", "identity"))
+
+
+def _sniffed_body(body, policy):
+    if not body or len(body) > policy.max_bytes:
+        return None
+    start = body[:64].lstrip()[:1]
+    return body if start in (b"{", b"[", b"<") else None
+
+
 def _unreadable(content_type, encoding):
     return _read_body(content_type) and (encoding or "").strip().lower() not in _READABLE_ENCODINGS
 
@@ -192,7 +211,9 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
     if _unreadable(content_type, encoding):
         return policy.enforce(Finding("payload_inspection_limit", 413))
     body = None
-    if _read_body(content_type):
+    method = request.META.get("REQUEST_METHOD", "") if django else getattr(request, "method", "")
+    sniffed = _sniffed(content_type, encoding, method)
+    if _read_body(content_type) or sniffed:
         if cached is not None:
             body = cached
         elif django:
@@ -203,6 +224,8 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
             stream = request.stream
             body = stream.read(policy.max_bytes + 1)
             request.stream = io.BufferedReader(_PrefixStream(body, stream))
+        if sniffed:
+            body = _sniffed_body(body, policy)
     body = _checked_body(body, query, policy, content_type)
     if observer is not None:
         finding = observer(query, body)
@@ -229,7 +252,9 @@ async def inspect_asgi_request(request, policy, *, evaluator=None, observer=None
     if _unreadable(content_type, request.headers.get("content-encoding")):
         return policy.enforce(Finding("payload_inspection_limit", 413))
     body = None
-    if _read_body(content_type):
+    sniffed = _sniffed(content_type, request.headers.get("content-encoding"), request.scope.get("method"))
+    exhausted = False
+    if _read_body(content_type) or sniffed:
         if hasattr(request, "_body"):
             body = request._body
         else:
@@ -256,8 +281,10 @@ async def inspect_asgi_request(request, policy, *, evaluator=None, observer=None
 
             request._receive = replay
             body = b"".join(chunks)
-            if exhausted and not _multipart(content_type):
+            if exhausted and not _multipart(content_type) and not sniffed:
                 return policy.enforce(Finding("payload_inspection_limit", 413))
+        if sniffed:
+            body = None if exhausted else _sniffed_body(body, policy)
     query = request.scope.get("query_string", b"")
     body = _checked_body(body, query, policy, content_type)
     if observer is not None:

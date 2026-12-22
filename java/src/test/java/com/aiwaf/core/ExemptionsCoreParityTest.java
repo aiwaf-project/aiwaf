@@ -158,4 +158,29 @@ class ExemptionsCoreParityTest {
 
         return cleaned.toLowerCase(java.util.Locale.ROOT);
     }
+
+    @Test
+    void paths_are_judged_as_the_container_serves_them() {
+        // Tomcat serves /admin for each of these while getRequestURI() keeps them as sent.
+        Set<String> defaults = new AiwafConfig().exemptPaths;
+        for (String path : List.of("/admin;.js", "/static/../admin", "/health/..;/admin", "/health/%2e%2e/admin", "/css/.%2E/admin")) {
+            assertFalse(ExemptionsCore.isPathExempt(path, defaults, true, true), path);
+            assertEquals("/admin", ExemptionsCore.canonicalPath(path), path);
+        }
+        assertEquals("/health/", ExemptionsCore.canonicalPath("/health/x/.."));
+        assertEquals("/health", ExemptionsCore.canonicalPath("/../health"));
+        assertEquals("/a.b/c..d", ExemptionsCore.canonicalPath("/a.b/c..d"));
+        assertEquals("/plain", ExemptionsCore.canonicalPath("/plain"));
+        assertTrue(ExemptionsCore.isPathExempt("/static/app.js", defaults, true, true));
+        assertTrue(ExemptionsCore.isPathExempt("/health/./x", defaults, true, true));
+    }
+
+    @Test
+    void ipv6_rate_limits_count_by_network() {
+        assertEquals("2001:db8:1:2:0:0:0:0/64", AiwafEngine.rateLimitAddress("2001:db8:1:2:aaaa:bbbb:cccc:dddd"));
+        assertEquals(AiwafEngine.rateLimitAddress("2001:db8:1:2::1"), AiwafEngine.rateLimitAddress("2001:db8:1:2::ffff"));
+        assertEquals("203.0.113.5", AiwafEngine.rateLimitAddress("203.0.113.5"));
+        assertEquals("::ffff:203.0.113.5", AiwafEngine.rateLimitAddress("::ffff:203.0.113.5"));
+        assertEquals("not-an-ip", AiwafEngine.rateLimitAddress("not-an-ip"));
+    }
 }

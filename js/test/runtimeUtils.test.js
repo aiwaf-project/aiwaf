@@ -53,4 +53,15 @@ describe('runtime utils parity helpers', () => {
     expect(limiter.isRateLimited('1.2.3.4', '/b', 2, 60)).toBe(false);
     expect(limiter.isRateLimited('1.2.3.4', '/c', 2, 60)).toBe(true);
   });
+
+  test('counts IPv6 addresses by their /64 network for rate limits', () => {
+    const { rateLimitAddress } = runtimeUtils;
+    expect(rateLimitAddress('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64');
+    expect(rateLimitAddress('2001:DB8:1:2::1')).toBe(rateLimitAddress('2001:db8:1:2::ffff'));
+    expect(rateLimitAddress('2001:db8:1:2::1.2.3.4')).toBe('2001:db8:1:2::/64');
+    expect(rateLimitAddress('2001:db8:1:3::1')).not.toBe(rateLimitAddress('2001:db8:1:2::1'));
+    expect(rateLimitAddress('203.0.113.5')).toBe('203.0.113.5');
+    expect(rateLimitAddress('::ffff:203.0.113.5')).toBe('::ffff:203.0.113.5');
+    expect(rateLimitAddress('unknown')).toBe('unknown');
+  });
 });

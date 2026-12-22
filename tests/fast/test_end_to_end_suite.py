@@ -150,4 +150,4 @@ def test_honeypot_authenticated_bypass_can_be_disabled():
         client = TestClient(app)
         assert client.get("/form").status_code == 200
         # POST immediately after GET should still be blocked when bypass disabled.
-        assert client.post("/form").status_code == 403
+        assert client.post("/form", data={"name": "x"}).status_code == 403

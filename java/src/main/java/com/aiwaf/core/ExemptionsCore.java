@@ -6,12 +6,53 @@ import java.util.Locale;
 public final class ExemptionsCore {
     private ExemptionsCore() {}
 
+    /**
+     * The path the servlet container serves for {@code rawPath} (getRequestURI()): ";" parameters
+     * dropped from each segment, %2e read as a dot, and "." and ".." segments resolved. The container
+     * does all three before choosing a servlet, so "/admin;.js", "/static/../admin" and
+     * "/health/..;/admin" all reach /admin, and exemptions and path rules must judge them as /admin.
+     */
+    public static String canonicalPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            return rawPath;
+        }
+        if (rawPath.indexOf(';') < 0 && rawPath.indexOf('.') < 0 && !rawPath.toLowerCase(Locale.ROOT).contains("%2e")) {
+            return rawPath;
+        }
+        if (!rawPath.startsWith("/")) {
+            return canonicalPath("/" + rawPath).substring(1);
+        }
+        String[] parts = rawPath.split("/", -1);
+        java.util.ArrayList<String> segments = new java.util.ArrayList<>();
+        for (int i = 0; i < parts.length; i++) {
+            String segment = parts[i];
+            int parameters = segment.indexOf(';');
+            if (parameters >= 0) {
+                segment = segment.substring(0, parameters);
+            }
+            String dots = segment.replace("%2e", ".").replace("%2E", ".");
+            boolean last = i == parts.length - 1;
+            if (dots.equals(".") || dots.equals("..")) {
+                if (dots.equals("..") && segments.size() > 1) {
+                    segments.remove(segments.size() - 1);
+                }
+                if (last) {
+                    segments.add("");
+                }
+                continue;
+            }
+            segments.add(segment);
+        }
+        String joined = String.join("/", segments);
+        return joined.isEmpty() ? "/" : joined;
+    }
+
     public static String normalizePath(String path, Boolean trailingSlash) {
         if (path == null || path.isBlank()) {
             return "/";
         }
 
-        String input = path.trim();
+        String input = canonicalPath(path.trim());
         if (input.isEmpty()) {
             return "/";
         }

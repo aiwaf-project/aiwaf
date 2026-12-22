@@ -79,7 +79,7 @@ class ViewMethodDetectionTestCase(AIWAFMiddlewareTestCase):
              patch("aiwaf.django.middleware.is_ip_exempted", return_value=False):
             response = middleware.process_request(request)
         self.assertIsNone(response)
-        self.assertIsNotNone(cache.get("honeypot_get:203.0.113.166"))
+        self.assertIsNotNone(cache.get("honeypot_get:203.0.113.166|/web/form"))
         
         # Example patterns:
         # request = self.create_request('/test/path/')

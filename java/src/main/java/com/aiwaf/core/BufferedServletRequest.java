@@ -31,9 +31,12 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
             // The container parses the form, and the payload check reads its parts.
             return new Result(request, MultipartPreview.of(request, config.requestBodyInspectionBytes), false);
         }
-        if (!config.requestBodyInspectionEnabled || contentType.startsWith("multipart/")
+        // Only a form the container parses into parameters is left to it. Any other body, other
+        // multipart types included, is read and checked here: an endpoint taking the raw body
+        // (@RequestBody String) accepts it whatever its type says.
+        if (!config.requestBodyInspectionEnabled || contentType.startsWith("multipart/form-data")
                 || contentType.startsWith("application/x-www-form-urlencoded")) {
-            if (declared < 0 && (contentType.startsWith("multipart/")
+            if (declared < 0 && (contentType.startsWith("multipart/form-data")
                     || contentType.startsWith("application/x-www-form-urlencoded"))) {
                 return new Result(request, "", true);
             }

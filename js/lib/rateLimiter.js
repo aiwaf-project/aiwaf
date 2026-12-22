@@ -1,5 +1,6 @@
 const NodeCache = require('node-cache');
 const blocklistManager = require('./blocklistManager');
+const { rateLimitAddress } = require('./runtimeUtils');
 
 let cacheBackend;
 let opts;
@@ -114,7 +115,7 @@ module.exports = {
     const effective = getEffectiveOpts(overrides);
 
     try {
-      const key = `ratelimit:${ip}`;
+      const key = `ratelimit:${rateLimitAddress(ip)}`;
       await cacheBackend.lPush(key, now);
       await cacheBackend.expire(key, effective.WINDOW_SEC * 2); // Extended TTL
       const count = await cacheBackend.lLen(key);
@@ -137,7 +138,7 @@ module.exports = {
     }
 
     try {
-      const key = `ratelimit:${ip}`;
+      const key = `ratelimit:${rateLimitAddress(ip)}`;
       const now = Date.now();
       const timestamps = (await cacheBackend.lRange(key, 0, -1)).map(Number);
       const within = timestamps.filter(t => now - t < effective.WINDOW_SEC * 1000);

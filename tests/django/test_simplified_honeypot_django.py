@@ -55,7 +55,7 @@ class SimplifiedHoneypotTestCase(AIWAFMiddlewareTestCase):
 
         # Timing validation still works when a GET was recorded.
         ip = "203.0.113.176"
-        cache.set(f"honeypot_get:{ip}", 1000.0, timeout=300)
+        cache.set(f"honeypot_get:{ip}|/web/form", 1000.0, timeout=300)
         fast_post = self.factory.post("/web/form/", data={"x": "1"}, REMOTE_ADDR=ip)
 
         ticks = iter([1000.05, 1000.05])  # time.time() and get_time check

@@ -10,7 +10,65 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.1 / Node.js 1.4.2 / Java 1.4.3 / aiwaf-rust 0.2.23 / WASM 0.2.18 — prepared
+## Python 1.4.2 / Node.js 1.4.2 / Java 1.4.3 / aiwaf-rust 0.2.24 / WASM 0.2.19 — prepared
+
+- **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.2` and `java-v1.4.3`.
+  Node.js 1.4.2 and Java 1.4.3 also carry the changes of the next section, which Python 1.4.1,
+  aiwaf-rust 0.2.23 and WASM 0.2.18 already published.
+- **Security (Java): exempt paths could be reached with a disguised path.** Exemptions and path
+  rules were matched against the URI as sent, but the servlet container drops `;` parameters and
+  resolves `.` and `..` (also written `%2e`) before choosing a servlet. With the default exemptions,
+  `/admin;.js`, `/static/../admin` and `/health/..;/admin` all reached `/admin` with every check
+  but the blocklist skipped. They are now judged as the path the container serves. Java 1.4.2 and
+  earlier are affected.
+- **Security (Java): a forged `X-Forwarded-For` was believed behind some proxies.** Only the first
+  `X-Forwarded-For` line was read, so behind a proxy that adds its own line instead of extending the
+  client's (HAProxy, for example), the client's made-up address was taken as its own: it could slip
+  past blocks and rate limits or get another address blocked. Every line is read now, in the HTTP
+  filter and both WebSocket handlers. Java 1.4.2 and earlier are affected.
+- **Security (Node.js): geo rules followed the country a client claimed.** The bundled IP
+  database was never read: it was opened with maxmind's `openSync`, which maxmind 4 replaced and
+  which only throws, and its records were read as `country.iso_code` while IPinfo's name
+  `country_code`. Every lookup fell back to the request's `x-country-code` header, read from
+  anyone, so a client chose its own side of a country block or allow list. The database is now
+  opened with `new Reader(...)` and read by either field, and the header is believed only from a
+  trusted proxy, as Java reads `X-Country`. The regular geo check also now finds the client address
+  with `AIWAF_TRUSTED_PROXIES` and `AIWAF_PROXY_HEADER`, as the rest of the middleware does.
+  Node.js 1.4.1 and earlier are affected, regular and native mode.
+- **Security (Java): behind a proxy on a private network, no request was checked.** Java trusted
+  only loopback proxies by default, so a container or Kubernetes ingress at a private address was
+  taken for the client, and private addresses are exempt by default: every request behind it,
+  attacks included, was let through. Java now trusts loopback, RFC 1918, link-local and IPv6
+  unique-local proxies by default, as Python, Node.js and PHP do. Set `aiwaf.trusted-proxies` to
+  keep the old default. Java 1.4.2 and earlier are affected.
+- **Form timing no longer blocks visitors for an API call after a page load.** Python, Node.js and
+  both native pipelines (aiwaf-rust and aiwaf-wasm) remembered one page load per address and timed
+  any POST to any path against it, so a web app that loaded and then called its own API within
+  `AIWAF_MIN_FORM_TIME` had its address blocklisted, as did everyone sharing that address. Only
+  HTML form posts (`application/x-www-form-urlencoded`, `multipart/form-data`) are now timed, as
+  PHP times them, against the page they came from: its `Referer`, else the path posted to. A POST
+  long after a page load gets `page_expired` only if it is a form from that page. Node.js's regular
+  middleware also forgets the oldest of its remembered page loads past 100,000.
+- **Security: a request body could skip the injection check by its content type.** Python and
+  Node.js native mode read only JSON, form, XML and multipart-form bodies, so a JSON body sent as
+  `text/plain`, `application/octet-stream` or with no type reached apps that decode it anyway
+  (`json.loads(request.body)`, `get_json(force=True)`) unchecked. Java skipped every `multipart/*`
+  type but form data, so a body labelled `multipart/mixed` reached a `@RequestBody String` endpoint.
+  Python and Node.js now read a POST, PUT, PATCH or DELETE body of any other type, as PHP does,
+  and check it when it fits the inspection budget and starts with `{`, `[` or `<`; binary uploads
+  pass as before. Java reads every body but forms the container parses, with the size limits any
+  raw body has. Python 1.4.1, Node.js 1.4.1 and Java 1.4.2 and earlier are affected.
+- **Security: Flask and FastAPI rate-limit memory no longer grows without limit.** Their default
+  in-process store ignored expiry, and the `memory` backend dropped an entry only when its key came
+  back. Rate limits count by address and path, so a client requesting distinct URLs left an entry
+  for each one, until the process ran out of memory. Expired entries are now swept at most once a
+  minute, and a store keeps at most 100,000 entries, dropping those closest to expiring.
+- **Rate limits count an IPv6 client by its /64 network.** A machine is usually given a whole /64,
+  so counting each IPv6 address separately let one client use a fresh address for every request
+  and never be limited. IPv4 addresses, and IPv6 addresses carrying one, are counted as before.
+  Python, Node.js, Java and aiwaf-rust (Python's native mode) all changed.
+
+## Python 1.4.1 / aiwaf-rust 0.2.23 / WASM 0.2.18 — published; Node.js 1.4.2 / Java 1.4.3 — carried into the release above
 
 - **Release note:** tag `rust-v0.2.23` and `wasm-v0.2.18` first, then `python-v1.4.1`, `js-v1.4.2`
   and `java-v1.4.3`. Python and Node.js also run with the older native packages, matching bots in

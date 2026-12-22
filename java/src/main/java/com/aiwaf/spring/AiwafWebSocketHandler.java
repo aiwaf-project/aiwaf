@@ -136,7 +136,7 @@ public class AiwafWebSocketHandler extends WebSocketHandlerDecorator {
     private String clientIp(java.net.InetSocketAddress remote, org.springframework.http.HttpHeaders headers) {
         String peer = remote == null || remote.getAddress() == null ? null : remote.getAddress().getHostAddress();
         return com.aiwaf.core.WebSocketHandshakeCore.clientIp(peer,
-                headers == null ? null : headers.getFirst("X-Forwarded-For"), headers == null ? null : headers.getFirst("X-Real-IP"), config);
+                headers == null || headers.get("X-Forwarded-For") == null ? null : String.join(", ", headers.get("X-Forwarded-For")), headers == null ? null : headers.getFirst("X-Real-IP"), config);
     }
 
     @Override

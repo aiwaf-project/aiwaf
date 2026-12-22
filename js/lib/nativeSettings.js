@@ -310,7 +310,7 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   }
   if (profile.enabled.includes('geo_block')) {
     // Countries come from where the regular geo check finds them: its geoResolver, which the
-    // request waits for, or else the MMDB database, then the x-country-code header.
+    // request waits for, or else the MMDB database, then the x-country-code header from a trusted proxy.
     options.countryLookup = require('./geoBlocker').createCountryLookup(opts, options.trustedProxies, rawOpts.geoResolver);
     if (typeof rawOpts.geoResolver === 'function') note('geoResolver', 'carried');
   }

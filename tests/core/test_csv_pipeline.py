@@ -165,16 +165,20 @@ def test_geo_first_and_header_policy_parity(tmp_path):
         assert bool(begin(h, headers=headers, ip=str(len(headers)))[1]) == bool(expected)
 
 
+# An HTML form post: only these are timed.
+FORM = {"CONTENT_TYPE": "application/x-www-form-urlencoded"}
+
+
 @pytest.mark.parametrize('backend', ['csv', 'memory'])
 def test_honeypot_expiry_auth_and_method(tmp_path, backend):
     e = engine(tmp_path, enabled=["honeypot"], honeypot_backend=backend)
     assert begin(e, now=100)[1] == 0
-    assert begin(e, method="POST", now=100.05)[1] == 403
-    assert begin(e, method="POST", now=102)[1] == 0
-    assert begin(e, method="POST", now=341)[1] == 409
-    assert begin(e, method="POST", now=342)[1] == 0
-    assert begin(e, authenticated=True, method="POST", methods=["GET"])[1] == 0
-    assert begin(e, method="POST", methods=["GET"])[1] == 405
+    assert begin(e, method="POST", headers=FORM, now=100.05)[1] == 403
+    assert begin(e, method="POST", headers=FORM, now=102)[1] == 0
+    assert begin(e, method="POST", headers=FORM, now=341)[1] == 409
+    assert begin(e, method="POST", headers=FORM, now=342)[1] == 0
+    assert begin(e, authenticated=True, method="POST", headers=FORM, methods=["GET"])[1] == 0
+    assert begin(e, method="POST", headers=FORM, methods=["GET"])[1] == 405
 
 
 @pytest.mark.parametrize('backend', ['csv', 'memory'])
@@ -182,10 +186,10 @@ def test_honeypot_ttl_and_worker_state(tmp_path, backend):
     e = engine(tmp_path, enabled=['honeypot'], honeypot_backend=backend)
     assert begin(e, now=100)[1] == 0
     second = engine(tmp_path, enabled=['honeypot'], honeypot_backend=backend)
-    assert begin(second, method='POST', now=100.05)[1] == (403 if backend == 'csv' else 0)
-    assert begin(e, method='POST', now=400)[1] == 409  # inclusive TTL edge
+    assert begin(second, method="POST", headers=FORM, now=100.05)[1] == (403 if backend == 'csv' else 0)
+    assert begin(e, method="POST", headers=FORM, now=400)[1] == 409  # inclusive TTL edge
     assert begin(e, now=500)[1] == 0
-    assert begin(e, method='POST', now=801)[1] == 0  # expired timestamp
+    assert begin(e, method="POST", headers=FORM, now=801)[1] == 0  # expired timestamp
     if backend == 'memory':
         assert not (tmp_path / 'pipeline_state.csv').exists()
 
@@ -194,12 +198,12 @@ def test_memory_honeypot_concurrent_refresh_and_expiry(tmp_path):
     e = engine(tmp_path, enabled=['honeypot'], honeypot_backend='memory')
     begin(e, now=100)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        statuses = list(pool.map(lambda _: begin(e, method='POST', now=341)[1], range(32)))
+        statuses = list(pool.map(lambda _: begin(e, method="POST", headers=FORM, now=341)[1], range(32)))
     assert statuses.count(409) == 1
     assert statuses.count(0) == 31
     # A later GET survives expiration of the old timestamp and governs POST.
     begin(e, now=342)
-    assert begin(e, method='POST', now=342.05)[1] == 403
+    assert begin(e, method="POST", headers=FORM, now=342.05)[1] == 403
 
 
 def test_uuid_response_scoring_and_context_ownership(tmp_path):
@@ -1051,12 +1055,13 @@ def test_native_monitor_replay_parity_and_shadow_isolation(tmp_path, monkeypatch
     mon_out, enf_out = [], []
     with caplog.at_level(logging.WARNING, "aiwaf.monitor"):
         for ip, method, path, query, resp_status, exists in seq:
-            ctx_m, st_m, _ = mon.begin(ip=ip, path=path, method=method, headers={}, query=query, body=b"",
+            headers = FORM if method == "POST" else {}
+            ctx_m, st_m, _ = mon.begin(ip=ip, path=path, method=method, headers=headers, query=query, body=b"",
                                        exists=exists, methods={"GET", "POST"})
             f_st_m, f_pl_m = mon.finish(ctx_m, st_m or resp_status)
             mon_out.append((st_m, f_st_m if f_pl_m != "null" else 0))
 
-            ctx_e, st_e, _ = enf.begin(ip=ip, path=path, method=method, headers={}, query=query, body=b"",
+            ctx_e, st_e, _ = enf.begin(ip=ip, path=path, method=method, headers=headers, query=query, body=b"",
                                        exists=exists, methods={"GET", "POST"})
             f_st_e, f_pl_e = enf.finish(ctx_e, st_e or resp_status)
             enf_out.append((st_e, f_st_e if f_pl_e != "null" else 0))

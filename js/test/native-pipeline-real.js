@@ -47,9 +47,11 @@ async function run() {
   assert.equal(middleware.diagnostics().pending,0);
   const timing = await appWith({min_form_time:10});
   assert.equal((await browser(request(timing.app).get('/api/ok'))).status,200);
-  assert.equal((await browser(request(timing.app).post('/api/ok')).send({})).status,403);
+  // An API call right after a page load isn't a form filled in; a form posted from that page is.
+  assert.equal((await browser(request(timing.app).post('/api/ok')).send({})).status,200);
+  assert.equal((await browser(request(timing.app).post('/api/ok')).type('form').send({a:'1'})).status,403);
   const isolated = await appWith({min_form_time:10});
-  assert.equal((await browser(request(isolated.app).post('/api/ok')).send({})).status,200);
+  assert.equal((await browser(request(isolated.app).post('/api/ok')).type('form').send({a:'1'})).status,200);
   const rate = await appWith({rate_max:2,rate_flood:3,min_form_time:0});
   for (const status of [200,200,429,403,403]) assert.equal((await browser(request(rate.app).get('/api/ok'))).status,status);
   const capped = await appWith({max_bytes:32,min_form_time:0});

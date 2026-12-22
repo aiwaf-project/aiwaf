@@ -17,8 +17,15 @@ import java.util.logging.Logger;
 public final class TrustedProxies {
     private static final Logger LOGGER = Logger.getLogger(TrustedProxies.class.getName());
 
-    /** Java's built-in trusted proxies, used when none are configured: loopback only. */
-    public static final List<String> DEFAULT = List.of("127.0.0.0/8", "::1/128");
+    /**
+     * The built-in trusted proxies, used when none are configured: loopback, RFC 1918, link-local
+     * and IPv6 unique-local peers, as in Python, Node.js and PHP. A proxy on a private network (a
+     * container or Kubernetes ingress) then needs no setting: with loopback only, its private
+     * address was taken for the client's, and private addresses are exempt by default, so no
+     * request behind it was checked.
+     */
+    public static final List<String> DEFAULT = List.of("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12",
+            "192.168.0.0/16", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10");
 
     /**
      * Published at https://www.cloudflare.com/ips/ (retrieved 2026-11-15). Keep in step with

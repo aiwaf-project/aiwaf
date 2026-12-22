@@ -1,6 +1,8 @@
 const { normalizeSettings } = require('../lib/settingsCompat');
 const { nativeOptionsFromSettings } = require('../lib/nativeSettings');
 const detector = require('../lib/honeypotDetector');
+// A form posted from the /form page.
+const formPost = { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', referer: 'https://shop.example/form' } };
 
 describe('login timing defaults shared by regular and native', () => {
   const previous = process.env.AIWAF_LOGIN_PATH_PREFIXES;
@@ -23,9 +25,9 @@ describe('login timing defaults shared by regular and native', () => {
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     detector.evaluate({ method: 'GET' }, '198.51.100.10', '/form');
     now += 200;
-    expect(detector.evaluate({ method: 'POST' }, '198.51.100.10', '/login/').triggered)
+    expect(detector.evaluate(formPost, '198.51.100.10', '/login/').triggered)
       .toBe(prefixes !== undefined);
-    expect(detector.evaluate({ method: 'POST' }, '198.51.100.10', '/ordinary/').triggered).toBe(true);
+    expect(detector.evaluate(formPost, '198.51.100.10', '/ordinary/').triggered).toBe(true);
   });
 
   test('direct detector initialization restores defaults after an explicit override', () => {
@@ -35,6 +37,6 @@ describe('login timing defaults shared by regular and native', () => {
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     detector.evaluate({ method: 'GET' }, '198.51.100.11', '/form');
     now += 200;
-    expect(detector.evaluate({ method: 'POST' }, '198.51.100.11', '/login/').triggered).toBe(false);
+    expect(detector.evaluate(formPost, '198.51.100.11', '/login/').triggered).toBe(false);
   });
 });

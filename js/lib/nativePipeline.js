@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { performance } = require('perf_hooks');
 const { createRequestPipeline } = require('./wasmAdapter');
+const { rateLimitAddress } = require('./runtimeUtils');
 const crawlerVerification = require('./crawlerVerification');
 const wasmChecks = require('./wasmChecks');
 // Monitor mode's would-be blocks the pipeline remembers, as the engines bound theirs.
@@ -86,13 +87,21 @@ function inspectable(req) {
   return ['application/json', 'application/x-www-form-urlencoded', 'application/xml', 'text/xml', 'multipart/form-data'].includes(media)
     || media.endsWith('+json') || media.endsWith('+xml');
 }
+// A body of another or missing type, read anyway as Python's and PHP's adapters read it: many apps
+// decode JSON whatever the header says, so a text/plain body would otherwise reach them unchecked.
+// Only one that fits the budget and starts with {, [ or < is checked (see safeBody); binary
+// uploads pass unread as before.
+const SNIFFED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+function sniffed(req) {
+  return !inspectable(req) && SNIFFED_METHODS.has(String(req.method || '').toUpperCase());
+}
 function declaredBody(req) {
   return Number(req.headers?.['content-length'] || 0) > 0 || !!req.headers?.['transfer-encoding'];
 }
 // An unparsed inspectable body this adapter can read itself: identity-encoded and unread.
 function readable(req) {
   const encoding = String(req.headers?.['content-encoding'] || 'identity').trim().toLowerCase();
-  return req.body === undefined && declaredBody(req) && inspectable(req) && encoding === 'identity'
+  return req.body === undefined && declaredBody(req) && (inspectable(req) || sniffed(req)) && encoding === 'identity'
     && typeof req.read === 'function' && typeof req.unshift === 'function' && !req.readableEnded;
 }
 const PEEKED = Symbol('aiwaf.native.peeked-body');
@@ -106,10 +115,14 @@ function safeBody(req, limit) {
       const query = Buffer.byteLength(String(req.originalUrl || req.url || '').split('?').slice(1).join('?'));
       return { body: peeked.subarray(0, Math.max(0, limit - 2 * query)).toString('utf8'), exhausted: false };
     }
+    if (sniffed(req)) {
+      const start = peeked.subarray(0, 64).toString('latin1').trimStart().charAt(0);
+      if (peeked.length > limit || !'{[<'.includes(start) || start === '') return { body: null, exhausted: false };
+    }
     if (peeked.length > limit) return { body: null, exhausted: true };
     const text = peeked.toString('utf8');
     // JSON is parsed here, as a body parser would, so it's checked exactly like a parsed body.
-    if (/json/.test(String(req.headers?.['content-type']))) {
+    if (/json/.test(String(req.headers?.['content-type'])) || (sniffed(req) && /^\s*[[{]/.test(text))) {
       try { return { body: JSON.parse(text), exhausted: false }; } catch (_) { /* checked as text */ }
     }
     return { body: text, exhausted: false };
@@ -605,7 +618,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
     const ip = clientIp(req);
     const rawPath = String(req.path || req.url || '/').split('?')[0];
     if (exempt || exemptIps.has(ip) || exemptPaths.some(p => rawPath.toLowerCase().startsWith(p))) return undefined;
-    const key = profile.rate_key_mode === 'ip' ? `ratelimit:${ip}` : `ratelimit:${ip}:${rawPath}`;
+    const address = rateLimitAddress(ip);
+    const key = profile.rate_key_mode === 'ip' ? `ratelimit:${address}` : `ratelimit:${address}:${rawPath}`;
     const window = Math.max(route.rate.window ?? profile.rate_window ?? 10, 1);
     return rateCounter.count(key, Date.now() / 1000, window);
   };

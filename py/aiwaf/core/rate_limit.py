@@ -1,6 +1,7 @@
 """Shared rate-limiting helpers for framework adapters."""
 
 from dataclasses import dataclass
+import ipaddress
 from typing import Iterable, List
 import threading
 from .native_runtime import function as native_function
@@ -32,10 +33,24 @@ def normalize_rate_key_mode(mode: str) -> str:
     return "ip_path"
 
 
+def rate_limit_address(ip: str) -> str:
+    """The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address.
+
+    A single machine is usually given a whole /64, so counting each IPv6 address on its own would
+    let one client take a fresh address for every request."""
+    try:
+        address = ipaddress.ip_address(str(ip or "").split("%", 1)[0])
+    except ValueError:
+        return ip
+    if address.version == 6 and address.ipv4_mapped is None:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return ip
+
+
 def build_rate_limit_key(prefix: str, ip: str, path: str, key_mode: str = "ip_path", app_key: str = "") -> str:
     """Build a consistent cache key for rate limiting."""
     mode = normalize_rate_key_mode(key_mode)
-    ip_value = ip or "unknown"
+    ip_value = rate_limit_address(ip) if ip else "unknown"
     path_value = path or "unknown"
     app_part = f"{app_key}:" if app_key else ""
     if mode == "ip":

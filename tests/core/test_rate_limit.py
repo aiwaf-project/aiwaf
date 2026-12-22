@@ -6,7 +6,7 @@ import multiprocessing as mp
 import pytest
 
 from aiwaf.core.cache_backend import CacheBackendConfig, make_cache_backend
-from aiwaf.core.rate_limit import build_rate_limit_key, evaluate_rate_limit, THROTTLE
+from aiwaf.core.rate_limit import build_rate_limit_key, evaluate_rate_limit, rate_limit_address, THROTTLE
 
 
 def _worker(redis_url: str, key: str, window: int, max_requests: int, flood: int, conn):
@@ -74,3 +74,12 @@ def test_rate_limit_redis_backend_shared_across_processes():
 
     # Second process sees the first process's timestamp and hits soft limit.
     assert action2 == THROTTLE
+
+
+def test_ipv6_addresses_are_counted_by_their_network():
+    assert rate_limit_address("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64"
+    assert build_rate_limit_key("ratelimit", "2001:db8:1:2::1", "/x") == build_rate_limit_key("ratelimit", "2001:db8:1:2::ffff", "/x")
+    assert build_rate_limit_key("ratelimit", "2001:db8:1:2::1", "/x", key_mode="ip") != build_rate_limit_key("ratelimit", "2001:db8:1:3::1", "/x", key_mode="ip")
+    assert rate_limit_address("203.0.113.5") == "203.0.113.5"
+    assert rate_limit_address("::ffff:203.0.113.5") == "::ffff:203.0.113.5"
+    assert rate_limit_address("unknown") == "unknown"

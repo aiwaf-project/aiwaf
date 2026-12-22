@@ -60,7 +60,7 @@ class HoneypotEnhancementsTestCase(AIWAFMiddlewareTestCase):
     def test_page_timeout_logic(self):
         """POST after MAX_PAGE_TIME returns 409 and clears the cached GET timestamp."""
         ip = "203.0.113.171"
-        cache.set(f"honeypot_get:{ip}", 0.0, timeout=300)
+        cache.set(f"honeypot_get:{ip}|/web/post", 0.0, timeout=300)
         request = self._mk_request("POST", "/web/post/", ip=ip)
         middleware = HoneypotTimingMiddleware(self.mock_get_response)
         middleware._view_accepts_method = MagicMock(return_value=True)
@@ -74,7 +74,7 @@ class HoneypotEnhancementsTestCase(AIWAFMiddlewareTestCase):
 
         self.assertIsNotNone(response)
         self.assertEqual(response.status_code, 409)
-        self.assertIsNone(cache.get(f"honeypot_get:{ip}"))
+        self.assertIsNone(cache.get(f"honeypot_get:{ip}|/web/post"))
     
     def test_middleware_configuration(self):
         """Uses MIN_FORM_TIME to block fast POSTs after a GET."""

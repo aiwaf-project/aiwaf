@@ -17,9 +17,26 @@ let config = {
 };
 
 const lastGetByKey = new Map();
+// Page loads remembered at once; past this, the oldest are forgotten (that page goes untimed).
+const MAX_TRACKED_PAGES = 100000;
 
+// Keyed by address and page: a page load says nothing about how fast a form on another page was
+// filled in, so an API call after it isn't a form submitted too quickly.
 function getKey(ip, path) {
-  return `${ip || 'unknown'}`;
+  const page = String(path || '').split(/[?#]/, 1)[0].replace(/\/+$/, '').toLowerCase() || '/';
+  return `${ip || 'unknown'}|${page}`;
+}
+
+// Only an HTML form post is timed, as PHP and Python time it: a JSON or other API call isn't a
+// form someone fills in. It's timed against the page it came from: its Referer, else its path.
+function isFormPost(req) {
+  const media = String(req.headers?.['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+  return media === 'application/x-www-form-urlencoded' || media === 'multipart/form-data';
+}
+function formPage(req, path) {
+  const referer = String(req.headers?.referer || '');
+  if (!referer) return path;
+  try { return new URL(referer, 'http://referer.invalid').pathname || path; } catch (_) { return path; }
 }
 
 function isLoginPath(path) {
@@ -47,7 +64,7 @@ module.exports = {
 
   evaluate(req, ip, path) {
     const method = String(req.method || 'GET').toUpperCase();
-    const key = getKey(ip, path);
+    let key = getKey(ip, path);
 
     if (config.methodPolicyEnabled && !config.allowedMethods.includes(method)) {
       return { triggered: true, reason: `method_not_allowed:${method}`, statusCode: 405, errorCode: 'blocked' };
@@ -57,7 +74,10 @@ module.exports = {
       if (config.methodPolicyEnabled && isObviousPostOnly(path)) {
         return { triggered: true, reason: `get_post_only:${path}`, statusCode: 405, errorCode: 'blocked' };
       }
+      // Moved to the end, so the map stays in load order and the oldest page goes first.
+      lastGetByKey.delete(key);
       lastGetByKey.set(key, Date.now());
+      while (lastGetByKey.size > MAX_TRACKED_PAGES) lastGetByKey.delete(lastGetByKey.keys().next().value);
       return { triggered: false };
     }
 
@@ -65,7 +85,8 @@ module.exports = {
       return { triggered: true, reason: 'honeypot_field' };
     }
 
-    if (method === 'POST' && (config.minFormTimeMs > 0 || config.maxPageTimeMs > 0)) {
+    if (method === 'POST' && isFormPost(req) && (config.minFormTimeMs > 0 || config.maxPageTimeMs > 0)) {
+      key = getKey(ip, formPage(req, path));
       const lastGet = lastGetByKey.get(key);
       if (lastGet) {
         const elapsed = Date.now() - lastGet;

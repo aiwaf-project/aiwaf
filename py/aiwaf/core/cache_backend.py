@@ -33,11 +33,54 @@ class CacheBackendConfig:
     key_prefix: str = "aiwaf:"
 
 
+# How many entries a process-local cache keeps, and how often expired ones are swept out. Rate
+# limits count by address and path by default, so every new URL makes an entry: without these, a
+# client requesting distinct paths would grow the cache until the process runs out of memory.
+LOCAL_CACHE_MAX_ENTRIES = 100_000
+LOCAL_CACHE_SWEEP_SECONDS = 60.0
+
+
+class _Expiries:
+    """When each key of a process-local cache expires, and the sweep that drops the expired ones
+    (and, past the cap, those closest to expiring). Callers hold their own lock."""
+
+    def __init__(self):
+        self.at: dict[str, float] = {}
+        self._next_sweep = 0.0
+
+    def set(self, key: str, ttl_seconds: Optional[float], now: float) -> None:
+        if ttl_seconds is None:
+            self.at.pop(key, None)
+        else:
+            self.at[key] = now + max(float(ttl_seconds), 0.0)
+
+    def expired(self, key: str, now: float) -> bool:
+        expires_at = self.at.get(key)
+        return expires_at is not None and now >= expires_at
+
+    def sweep(self, mapping, now: float) -> None:
+        if now < self._next_sweep and len(mapping) <= LOCAL_CACHE_MAX_ENTRIES:
+            return
+        self._next_sweep = now + LOCAL_CACHE_SWEEP_SECONDS
+        for key, expires_at in list(self.at.items()):
+            if now >= expires_at or key not in mapping:
+                mapping.pop(key, None)
+                del self.at[key]
+        if len(mapping) > LOCAL_CACHE_MAX_ENTRIES:
+            # Down to 90% of the cap, so the sort runs once per many new entries, not on each.
+            # Entries without an expiry are never chosen: rate limits always set one.
+            excess = len(mapping) - LOCAL_CACHE_MAX_ENTRIES * 9 // 10
+            for key in sorted(self.at, key=self.at.__getitem__)[:excess]:
+                mapping.pop(key, None)
+                del self.at[key]
+
+
 class InMemoryTTLCache(CacheBackend):
     def __init__(self, *, key_prefix: str = "aiwaf:"):
         self._key_prefix = key_prefix or ""
         self._lock = threading.Lock()
         self._items: dict[str, tuple[Optional[float], Any]] = {}
+        self._expiries = _Expiries()
 
     def _k(self, key: str) -> str:
         return f"{self._key_prefix}{key}" if self._key_prefix else key
@@ -60,12 +103,19 @@ class InMemoryTTLCache(CacheBackend):
         if ttl_seconds is not None:
             expires_at = time.time() + max(float(ttl_seconds), 0.0)
         cache_key = self._k(key)
+        now = time.time()
         with self._lock:
             self._items[cache_key] = (expires_at, value)
+            if expires_at is not None:
+                self._expiries.at[cache_key] = expires_at
+            else:
+                self._expiries.at.pop(cache_key, None)
+            self._expiries.sweep(self._items, now)
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+            self._expiries.at.clear()
 
     @property
     def is_shared(self) -> bool:
@@ -82,18 +132,33 @@ class DictCacheBackend(CacheBackend):
     def __init__(self, mapping: dict, *, key_prefix: str = ""):
         self._mapping = mapping
         self._key_prefix = key_prefix or ""
+        self._lock = threading.Lock()
+        # Values stay in the mapping as given (tests read and clear it); their expiries are kept here.
+        self._expiries = _Expiries()
 
     def _k(self, key: str) -> str:
         return f"{self._key_prefix}{key}" if self._key_prefix else key
 
     def get(self, key: str) -> Any:
-        return self._mapping.get(self._k(key))
+        cache_key = self._k(key)
+        with self._lock:
+            if self._expiries.expired(cache_key, time.time()):
+                self._mapping.pop(cache_key, None)
+                self._expiries.at.pop(cache_key, None)
+                return None
+            return self._mapping.get(cache_key)
 
     def set(self, key: str, value: Any, ttl_seconds: Optional[float] = None) -> None:
-        # TTL is ignored for this legacy backend.
-        self._mapping[self._k(key)] = value
+        cache_key = self._k(key)
+        now = time.time()
+        with self._lock:
+            self._mapping[cache_key] = value
+            self._expiries.set(cache_key, ttl_seconds, now)
+            self._expiries.sweep(self._mapping, now)
 
     def clear(self) -> None:
+        with self._lock:
+            self._expiries.at.clear()
         try:
             self._mapping.clear()
         except Exception:

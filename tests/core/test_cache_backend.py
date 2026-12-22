@@ -213,3 +213,27 @@ def test_tls_redis_url_reaches_installed_driver(monkeypatch):
     monkeypatch.setitem(sys.modules, 'redis', driver)
     assert isinstance(cache._redis_from_url('rediss://redis.local:6380/4'), FakeRedis)
     assert calls == ['rediss://redis.local:6380/4']
+
+
+@pytest.mark.parametrize("make", [lambda: cache.DictCacheBackend({}), lambda: cache.InMemoryTTLCache(key_prefix="")])
+def test_local_caches_drop_expired_entries_and_stay_under_the_cap(monkeypatch, make):
+    # Rate limits count by address and path, so each new URL makes an entry; none may stay forever.
+    clock = [1000.0]
+    monkeypatch.setattr(cache.time, "time", lambda: clock[0])
+    monkeypatch.setattr(cache, "LOCAL_CACHE_MAX_ENTRIES", 100)
+    backend = make()
+    mapping = backend._mapping if isinstance(backend, cache.DictCacheBackend) else backend._items
+    for i in range(50):
+        backend.set(f"ratelimit:203.0.113.7:/item/{i}", [clock[0]], ttl_seconds=10)
+    assert backend.get("ratelimit:203.0.113.7:/item/1") == [1000.0]
+    clock[0] += 11
+    assert backend.get("ratelimit:203.0.113.7:/item/1") is None
+    clock[0] += cache.LOCAL_CACHE_SWEEP_SECONDS
+    backend.set("ratelimit:203.0.113.8:/", [clock[0]], ttl_seconds=10)
+    assert len(mapping) == 1
+    # Past the cap, the entries closest to expiring go first, down to 90% of it.
+    for i in range(150):
+        clock[0] += 0.001
+        backend.set(f"k{i}", i, ttl_seconds=10)
+    assert len(mapping) <= 100
+    assert backend.get("k149") == 149

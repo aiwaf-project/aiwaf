@@ -153,7 +153,8 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
             return disabled;
         }
         String method = normalizeMethod(request.getMethod());
-        String path = request.getRequestURI() == null ? "/" : request.getRequestURI();
+        // The path the container serves, so "/public/../admin" isn't judged by /public's policy.
+        String path = request.getRequestURI() == null ? "/" : com.aiwaf.core.ExemptionsCore.canonicalPath(request.getRequestURI());
         for (RoutePolicy policy : routePolicies()) {
             if (policy.matches(method, path)) {
                 Set<String> disabled = new HashSet<>();

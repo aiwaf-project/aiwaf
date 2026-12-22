@@ -145,6 +145,12 @@ function isTrustedProxy(ip, list) {
   }
 }
 
+/** Whether the connecting peer is a trusted proxy, so a header it sets can be believed. */
+function fromTrustedProxy(req = {}, trustedProxies) {
+  const peer = normalizeIp(req.socket?.remoteAddress || req.connection?.remoteAddress || '');
+  return !!peer && isTrustedProxy(peer, getTrustedProxies(trustedProxies));
+}
+
 const PROXY_HEADER_MODES = ['auto', 'x-forwarded-for', 'x-real-ip'];
 let proxyHeaderWarned = false;
 
@@ -365,10 +371,33 @@ class RateLimiter {
   }
 }
 
+// The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address. A single
+// machine is usually given a whole /64, so counting each IPv6 address on its own would let one
+// client take a fresh address for every request.
+function rateLimitAddress(ip) {
+  const bare = String(ip ?? '').split('%')[0];
+  if (!net.isIPv6(bare)) return ip;
+  let text = bare.toLowerCase();
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    text = text.slice(0, v4.index) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16);
+  }
+  const [head, tail] = text.includes('::') ? text.split('::') : [text, null];
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === null ? left : [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+  const words = groups.map(g => parseInt(g, 16));
+  if (words.slice(0, 5).every(w => w === 0) && words[5] === 0xffff) return ip;
+  return `${words.slice(0, 4).map(w => w.toString(16)).join(':')}::/64`;
+}
+
 module.exports = {
+  rateLimitAddress,
   STATIC_EXTENSIONS,
   CLOUDFLARE_PROXIES,
   getRequestIp,
+  fromTrustedProxy,
   resetUntrustedPeerWarning,
   // For parity tests: the JavaScript walk used until aiwaf-wasm has loaded.
   _resolveRequestIpInJavaScript: (req, trustedProxies, proxyHeader) => {
