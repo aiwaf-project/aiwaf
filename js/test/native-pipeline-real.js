@@ -30,7 +30,7 @@ async function run() {
   await assert.rejects(createNative({ dataDir:temp(), authenticated:async()=>false }));
   const invalidLog=path.join(temp(),'invalid.csv');fs.writeFileSync(invalidLog,'bad header\n');
   await assert.rejects(createNative({dataDir:temp(),logPath:invalidLog}),/schema/);
-  const { app, middleware } = await appWith({min_form_time:0, rate_max:1000,rate_flood:2000});
+  const { app, middleware } = await appWith({min_form_time:0, rate_max:1000,rate_flood:2000, uuid_prefix:'/user/'});
   assert.equal(middleware.diagnostics().native,true);
   assert.equal(middleware.inspectPayload({url:'/api/ok',headers:{},body:{name:"O'Reilly"}}),null);
   assert.equal(middleware.inspectPayload({url:'/api/ok',headers:{},body:Buffer.from('{"q":"\u0027 OR 1=1--"}')}).status,403);

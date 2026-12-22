@@ -50,13 +50,21 @@ module.exports = {
   register: async (server, opts = {}) => {
     require('./telemetryHook').runtimeClient('hapi');
     const middleware = createExpressMiddleware(opts);
+    // The route paths, for the words keyword learning leaves alone; read once routes are served.
+    let routePathList = null;
+    const routePaths = () => {
+      if (!routePathList) {
+        try { routePathList = server.table().map(route => route.path).filter(Boolean); } catch (_) { return []; }
+      }
+      return routePathList;
+    };
 
     if (middleware.ready) {
       const native = await middleware.ready;
       const { DEFER_BODY } = require('./nativePipeline');
       server.ext('onRequest', async (request, h) => {
         const req = request.raw.req;
-        req.ip = request.info.remoteAddress; req.path = request.path;
+        req.ip = request.info.remoteAddress; req.path = request.path; req.aiwafRoutePaths = routePaths();
         req.url = request.url.pathname + request.url.search;
         req[DEFER_BODY] = true;
         req.body = undefined; req.query = undefined;
@@ -110,6 +118,7 @@ module.exports = {
       }
       
       req.ip = request.info?.remoteAddress || req.ip;
+      req.aiwafRoutePaths = routePaths();
 
       return new Promise(resolve => {
         let resolved = false;

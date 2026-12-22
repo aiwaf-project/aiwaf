@@ -43,6 +43,30 @@ function knownRoutes(app) {
     .map(layer => layer.route.path);
 }
 
+// The words in the app's route paths, which keyword learning leaves alone: Express's routes, and
+// the route paths an adapter for another framework puts on req.aiwafRoutePaths (Fastify, hapi).
+// Cached per app, or per adapter list, until the route count changes.
+const routeWordCache = new WeakMap();
+function appRouteWords(app, req) {
+  const own = knownRoutes(app);
+  const given = Array.isArray(req?.aiwafRoutePaths) ? req.aiwafRoutePaths : [];
+  const key = own.length ? app : (given.length ? given : null);
+  if (!key) return new Set();
+  const routes = own.length ? own.concat(given) : given;
+  const cached = routeWordCache.get(key);
+  if (cached && cached.count === routes.length) return cached.words;
+  const words = new Set();
+  const add = route => {
+    if (Array.isArray(route)) return route.forEach(add);
+    if (route instanceof RegExp) return undefined;
+    String(route).toLowerCase().split(/\W+/).forEach(word => { if (word.length > 3) words.add(word); });
+    return undefined;
+  };
+  routes.forEach(add);
+  routeWordCache.set(key, { count: routes.length, words });
+  return words;
+}
+
 // An Express route path (a string, an array of them, or a RegExp) matched against a request
 // path: :name is one segment (:name? optional) and * is anything. Other characters are literal.
 const compiledRoutes = new Map();
@@ -99,6 +123,16 @@ function matchesKnownRoute(app, path) {
   }
   
   return result;
+}
+
+// For the UUID check: whether the routes this path matches take a uuid parameter; matching none,
+// whether the app has UUID routes; null when the app's routes can't be listed.
+function uuidRouteState(app, path) {
+  const routes = knownRoutes(app);
+  if (!routes.length) return null;
+  const matching = routes.filter(route => routeMatches(route, path));
+  if (matching.length) return matching.some(route => /(^|[/:{_-])uuid([}/_-]|$)/i.test(String(route)));
+  return hasUuidRoutes(app);
 }
 
 function hasUuidRoutes(app) {
@@ -403,7 +437,7 @@ module.exports = function aiwaf(rawOpts = {}) {
     
     // Debug: Log first character of path to ensure it's being captured
     if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
-      console.error(`[AIWAF-DEBUG] method=${method} path=${path} req.path=${req.path} req.url=${req.url} ip=${ip} req.ip=${req.ip} x-forwarded-for=${ipHdr}`);
+      console.error(`[AIWAF-DEBUG] method=${method} path=${path} req.path=${req.path} req.url=${req.url} ip=${ip} req.ip=${req.ip} x-forwarded-for=${req.headers?.['x-forwarded-for']}`);
     }
 
     if (shouldApply('logging')) {
@@ -624,7 +658,9 @@ module.exports = function aiwaf(rawOpts = {}) {
         return deny(403, 'blocked', `static:${staticMatch}`);
       }
 
-      const dynamicMatch = await dynamicKeyword.checkAccelerated(path);
+      // A learned word from the app's own routes never blocks (learned by an older version, or
+      // by training on logs where the route had no successful hits).
+      const dynamicMatch = await dynamicKeyword.checkAccelerated(path, appRouteWords(req.app, req));
       if (dynamicMatch && !exemptions.shouldSkipKeyword(dynamicMatch, path)) {
         if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
           console.error(`[AIWAF-BLOCK-DYNAMIC-KW] match=${dynamicMatch}`);
@@ -634,7 +670,8 @@ module.exports = function aiwaf(rawOpts = {}) {
       }
     }
 
-    if (shouldApply('uuid_tamper') && await uuidDetector.isSuspicious(req)) {
+    if (shouldApply('uuid_tamper') && uuidDetector.applies(req, uuidRouteState(req.app, req.path || path))
+      && await uuidDetector.isSuspicious(req)) {
       if (process.env.AIWAF_DEBUG_MIDDLEWARE) {
         console.error(`[AIWAF-BLOCK-UUID]`);
       }
@@ -687,7 +724,7 @@ module.exports = function aiwaf(rawOpts = {}) {
 
     res.on('finish', () => {
       const statusCode = Number(res.statusCode || 0);
-      anomalyDetector.maybeLearnKeyword(req.path || req.url || '', statusCode, opts);
+      anomalyDetector.maybeLearnKeyword(req.path || req.url || '', statusCode, opts, appRouteWords(req.app, req));
     });
 
     next();
@@ -705,3 +742,5 @@ module.exports = function aiwaf(rawOpts = {}) {
 
 module.exports.NATIVE_DEFAULT_WASM = NATIVE_DEFAULT_WASM;
 module.exports.matchesKnownRoute = matchesKnownRoute;
+module.exports.appRouteWords = appRouteWords;
+module.exports.uuidRouteState = uuidRouteState;

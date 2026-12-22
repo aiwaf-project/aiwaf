@@ -274,6 +274,9 @@ function getLegitimateKeywords() {
   return defaults;
 }
 
+// The scan patterns that can be whole path segments.
+const SCAN_WORDS = new Set(require('./lib/trainingLogic').SCANNING_PATTERNS.filter(pattern => /^\w+$/.test(pattern)));
+
 function isMaliciousContext(path, keyword, status = '404') {
   if (!path || !keyword) return false;
   const pathLower = String(path).toLowerCase();
@@ -552,6 +555,9 @@ async function train() {
           if (STATIC_KW.includes(seg)) continue;
           if (legitimate.has(seg)) continue;
           if (!isMaliciousContext(pathLower, seg, status)) continue;
+          // Only scan words themselves: a learned keyword blocks every path containing it, so a
+          // word from a route with no successful hits in these logs would block that route.
+          if (!SCAN_WORDS.has(seg)) continue;
           tokens.set(seg, (tokens.get(seg) || 0) + 1);
         }
       }

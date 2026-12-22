@@ -84,7 +84,8 @@ describe('trainer parity', () => {
   it('learns keywords when AI training is skipped', async () => {
     const logPath = writeLog([
       makeLine('203.0.113.1', '/wp-admin/secret'),
-      makeLine('203.0.113.1', '/wp-admin/secret'),
+      makeLine('203.0.113.1', '/invoices/backup/../x'),
+      makeLine('203.0.113.1', '/invoices/backup/../y'),
       makeLine('203.0.113.1', '/.env')
     ]);
 
@@ -113,7 +114,9 @@ describe('trainer parity', () => {
 
     await runIsolatedTraining();
 
-    expect(add).toHaveBeenCalled();
+    expect(add).toHaveBeenCalledWith('backup', 2);
+    // Only scan words are learned: never a route word such as invoices, or other words.
+    expect(add.mock.calls.map(([keyword]) => keyword)).toEqual(['backup']);
     expect(remove).toHaveBeenCalledWith('admin');
   });
 

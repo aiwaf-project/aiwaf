@@ -1,4 +1,5 @@
 const exemptionStore = require('./exemptionStore');
+const { underPrefix } = exemptionStore;
 
 let config = {
   exemptPaths: [],
@@ -31,7 +32,7 @@ module.exports = {
     const pathLower = String(path || '').toLowerCase();
 
     if (config.exemptIps.includes(ipLower)) return true;
-    if (config.exemptPaths.some(prefix => pathLower.startsWith(prefix))) return true;
+    if (config.exemptPaths.some(prefix => underPrefix(pathLower, prefix))) return true;
 
     if (config.useDb) {
       try {

@@ -36,6 +36,15 @@ function fastifyPlugin(fastify, opts = {}, done) {
   if (!fastify.hasDecorator || !fastify.hasDecorator('aiwafRoutes')) {
     if (fastify.decorate) fastify.decorate('aiwafRoutes', []);
   }
+  // The route paths, for the words keyword learning leaves alone; rebuilt when routes are added.
+  let routePathCache = { count: -1, paths: [] };
+  const routePaths = () => {
+    const list = Array.isArray(fastify.aiwafRoutes) ? fastify.aiwafRoutes : [];
+    if (list.length !== routePathCache.count) {
+      routePathCache = { count: list.length, paths: list.map(route => route.url || route.path).filter(Boolean) };
+    }
+    return routePathCache.paths;
+  };
   // With the plugin scope each route is registered in, whose schemas its $refs name.
   fastify.addHook('onRoute', function recordRoute(route) {
     if (Array.isArray(fastify.aiwafRoutes)) fastify.aiwafRoutes.push({ ...route, [Symbol.for('aiwaf.fastify.routeOwner')]: this });
@@ -47,7 +56,7 @@ function fastifyPlugin(fastify, opts = {}, done) {
       const native = await middleware.ready;
       const req = request.raw;
       req.ip = request.ip; req.body = request.body; req.query = request.query;
-      req.path = String(req.url || '/').split('?')[0];
+      req.path = String(req.url || '/').split('?')[0]; req.params = request.params; req.aiwafRoutePaths = routePaths();
       await native(req, createExpressLikeResponse(reply), error => { if (error) throw error; });
       if (reply.sent) return reply;
     });
@@ -58,6 +67,8 @@ function fastifyPlugin(fastify, opts = {}, done) {
 
   fastify.addHook('onRequest', async (request, reply) => {
     const res = createExpressLikeResponse(reply);
+    request.raw.params = request.params;
+    request.raw.aiwafRoutePaths = routePaths();
     await middleware(request.raw, res, () => {});
 
     if (reply.sent) {

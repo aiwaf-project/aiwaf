@@ -45,14 +45,16 @@ module.exports = {
     module.exports.learnSegments(segments);
   },
 
-  check(path) {
+  // skip: keywords that don't apply here, such as the app's route words.
+  check(path, skip = null) {
     // only block segments whose count exceeds the threshold
     const pathLower = String(path || '').toLowerCase();
-    return activeKeywords.find(keyword => pathLower.includes(keyword)) || null;
+    return activeKeywords.find(keyword => !(skip && skip.has(keyword)) && pathLower.includes(keyword)) || null;
   },
 
-  async checkAccelerated(path) {
+  async checkAccelerated(path, skip = null) {
     if (!activeKeywords.length) return null;
+    if (skip && skip.size && activeKeywords.some(keyword => skip.has(keyword))) return module.exports.check(path, skip);
     const pathLower = String(path || '').toLowerCase();
     if (!matcherPromise) matcherPromise = createKeywordMatcher(activeKeywords);
     const pending = matcherPromise;

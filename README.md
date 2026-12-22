@@ -1696,7 +1696,11 @@ or already-consumed inspectable body can't be read, and is refused with 413 as
 before. `uuidResolver(uid, req)`, as in the regular middleware, is asked
 whether the record named by a well-formed UUID under `uuid_prefix` exists. It can be
 async; only those requests wait for it, `false` blocks with `uuid_not_found`, and a
-failing resolver lets the request through. `countryLookup(req)`, `authenticated(req)` and `routeExists(req)`
+failing resolver lets the request through. A path under the built-in `/user/` prefix is
+checked only when the route it matches has a `uuid` parameter, or when it matches no route
+and the app has UUID routes; set `uuid_prefix` or `uuidResolver` (`uuidRoutePrefix` in the
+regular options) to check every path under the prefix, as on frameworks whose routes AIWAF
+can't list, such as Fastify. `countryLookup(req)`, `authenticated(req)` and `routeExists(req)`
 are optional synchronous fact callbacks; country defaults to unknown and route
 existence to `Boolean(req.route)`. Supply accurate facts when the firewall runs
 before Express resolves routes. Country headers are not implicitly trusted.

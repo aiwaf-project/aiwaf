@@ -6,8 +6,22 @@ function isUuid(value) {
 
 let config = {
   prefix: '/user',
-  uuidResolver: null
+  uuidResolver: null,
+  explicit: false
 };
+
+// Whether the UUID check applies to this request. A uuidRoutePrefix or uuidResolver set by the app
+// applies it to every path under the prefix. The built-in /user prefix applies only where routes
+// say so: routes is whether the route this path matches takes a uuid parameter (matching none,
+// whether the app has UUID routes), or null when the app's routes can't be listed, which doesn't
+// apply it. A route matched with parameters but no uuid one (Fastify's /user/:name) never does.
+function applies(req, routes, explicit = config.explicit) {
+  if (explicit) return true;
+  const params = req?.params;
+  if (params && typeof params === 'object' && Object.keys(params).length && !('uuid' in params)) return false;
+  if (routes === null || routes === undefined) return !!explicit;
+  return !!routes;
+}
 
 // The prefix is literal text: escaped, and compiled once per prefix.
 let prefixPattern = { prefix: null, regex: null };
@@ -29,9 +43,12 @@ module.exports = {
       prefix: opts.uuidRoutePrefix || '/user',
       uuidResolver: typeof opts.uuidResolver === 'function'
         ? opts.uuidResolver
-        : null
+        : null,
+      explicit: !!opts.uuidRoutePrefix || typeof opts.uuidResolver === 'function'
     };
   },
+
+  applies,
 
   async isSuspicious(req) {
     const uid = extractUuid(req);

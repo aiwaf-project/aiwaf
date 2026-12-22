@@ -105,6 +105,7 @@ function readable(req) {
     && typeof req.read === 'function' && typeof req.unshift === 'function' && !req.readableEnded;
 }
 const PEEKED = Symbol('aiwaf.native.peeked-body');
+const { underPrefix } = require('./exemptionStore');
 const { peekBody, isMultipart } = require('./bodyPeek');
 function safeBody(req, limit) {
   const peeked = req[PEEKED];
@@ -274,7 +275,7 @@ function synchronous(callback, req, fallback) {
 module.exports = async function createNativeMiddleware(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Native adapter options must be an object');
   if (options.profile !== undefined && (!options.profile || typeof options.profile !== 'object' || Array.isArray(options.profile))) throw new TypeError('Native profile must be an object');
-  const allowed = new Set(['profile', 'dataDir', 'logPath', 'logFsync', 'persistBlocks', 'model', 'countryLookup', 'authenticated', 'routeExists', 'onError', 'pathRules', 'manifestPath', 'injectionRiskMode', 'routeSchemaMode', 'strictInputs', 'strictInputsAllow', 'strictInputsExempt', 'logger', 'uuidResolver', 'stores', 'storeCacheSeconds', 'storesFallback',
+  const allowed = new Set(['profile', 'dataDir', 'logPath', 'logFsync', 'persistBlocks', 'model', 'countryLookup', 'authenticated', 'routeExists', 'onError', 'pathRules', 'manifestPath', 'injectionRiskMode', 'routeSchemaMode', 'strictInputs', 'strictInputsAllow', 'strictInputsExempt', 'logger', 'uuidResolver', 'uuidRoutes', 'stores', 'storeCacheSeconds', 'storesFallback',
     'rateCounter', 'rateCounterFallback', 'rateFailureMode', 'trustedProxies', 'proxyHeader', 'modelFile', 'modelLoader', 'regularLog', 'modelGate', 'exact', 'regularAnomaly', 'userAgentVerdict', 'verifyCrawlers', 'allowedBots', 'userAgentBlocked', 'botListFile']);
   for (const key of Object.keys(options)) if (!allowed.has(key)) throw new Error(`Unknown native adapter option: ${key}`);
   if (options.uuidResolver != null && typeof options.uuidResolver !== 'function') throw new TypeError('uuidResolver must be a function');
@@ -521,6 +522,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
     throw new Error('uuidResolver needs a newer aiwaf-wasm. Run: npm install aiwaf-wasm@latest');
   }
   const uuidPrefix = String(profile.uuid_prefix ?? '/user/').toLowerCase();
+  // Without listable routes, the UUID check runs only when the app chose its prefix or resolver.
+  const uuidExplicit = options.uuidRoutes ?? (!!options.uuidResolver || profile.uuid_prefix !== undefined);
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // The UUID the engine checks, as it finds it: one path segment under uuid_prefix.
   const pathUuid = rawPath => {
@@ -617,7 +620,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
   const rateCount = async (req, route, exempt) => {
     const ip = clientIp(req);
     const rawPath = String(req.path || req.url || '/').split('?')[0];
-    if (exempt || exemptIps.has(ip) || exemptPaths.some(p => rawPath.toLowerCase().startsWith(p))) return undefined;
+    if (exempt || exemptIps.has(ip) || exemptPaths.some(p => underPrefix(rawPath.toLowerCase(), p))) return undefined;
     const address = rateLimitAddress(ip);
     const key = profile.rate_key_mode === 'ip' ? `ratelimit:${address}` : `ratelimit:${address}:${rawPath}`;
     const window = Math.max(route.rate.window ?? profile.rate_window ?? 10, 1);
@@ -657,7 +660,12 @@ module.exports = async function createNativeMiddleware(options = {}) {
     const start = performance.now();
     let route;
     try { route = routePlan(req); } catch (error) { return next(error); }
-    const uid = options.uuidResolver && route.plan.shouldApply('uuid_tamper')
+    // The UUID check runs only where it applies, as in the regular middleware.
+    if (!route.disabled.includes('uuid_tamper') && !require('./uuidDetector').applies(req,
+      require('./wafMiddleware').uuidRouteState(req.app, String(req.path || req.url || '/').split('?')[0]), uuidExplicit)) {
+      route = { ...route, disabled: [...route.disabled, 'uuid_tamper'] };
+    }
+    const uid = options.uuidResolver && !route.disabled.includes('uuid_tamper')
       && (!profile.enabled || profile.enabled.includes('uuid_tamper'))
       ? pathUuid(String(req.path || req.url || '/').split('?')[0]) : null;
     let found = null;
@@ -715,6 +723,9 @@ module.exports = async function createNativeMiddleware(options = {}) {
   const requestHeaders = profile.header_policy === 'node'
     ? req => (req.httpVersion ? { ...headers(req.headers), SERVER_PROTOCOL: `HTTP/${req.httpVersion}` } : headers(req.headers))
     : req => headers(req.headers);
+  // Learned keywords never block, and Node.js learning never takes, the app's route words; the
+  // engine gets them per request.
+  const routeWords = profile.learn_context === 'node' && profile.learn_legitimate_keywords !== undefined;
   const handle = (req, res, next, route, start, uuidExists, facts) => {
     if (closed) return next(new Error('Native pipeline is closed'));
     let decision;
@@ -746,6 +757,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
         ...(options.userAgentVerdict ? { user_agent_verdict: options.userAgentVerdict(req.headers?.['user-agent']) } : {}),
         ...(Object.keys(rate).length ? { rate } : {}),
         ...(uuidExists === null ? {} : { uuid_exists: uuidExists }),
+        ...(routeWords ? { route_words: [...require('./wafMiddleware').appRouteWords(req.app, req)] } : {}),
         ...(facts || {})
       })));
     } catch (error) { report(error); return next(error); }

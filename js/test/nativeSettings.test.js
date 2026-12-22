@@ -32,7 +32,7 @@ describe('nativeOptionsFromSettings', () => {
     expect(profile.enabled).not.toContain('logging');
     expect(options).toEqual({ pathRules: [], manifestPath: '.aiwaf/paths.json', injectionRiskMode: 'block',
       stores: expect.any(Object), storesFallback: 'csv', rateFailureMode: 'closed', trustedProxies: 'default',
-      countryLookup: expect.any(Function), regularAnomaly: expect.any(Object) });
+      countryLookup: expect.any(Function), regularAnomaly: expect.any(Object), uuidRoutes: false });
   });
 
   test('carries the regular options over', () => {

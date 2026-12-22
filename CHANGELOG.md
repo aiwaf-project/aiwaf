@@ -26,6 +26,32 @@
   client's (HAProxy, for example), the client's made-up address was taken as its own: it could slip
   past blocks and rate limits or get another address blocked. Every line is read now, in the HTTP
   filter and both WebSocket handlers. Java 1.4.2 and earlier are affected.
+- **Security (Node.js): keyword learning could be made to block a real route.** On a 404 that
+  looked like a scan, every segment of the path was learned, the app's own route words included,
+  so about ten requests to `/invoices/db/...` made `invoices` a keyword that blocked every visitor
+  to `/invoices/...`. Only segments that are scan words themselves are learned now, never the
+  app's route words, the built-in list of normal words or exempt keywords, in regular and native
+  mode, and in training on saved logs (`train.js`), which learned any word from a route with no
+  successful hits in the logs. A learned keyword that is a word in the app's routes no longer
+  blocks, so keywords learned this way before the upgrade stop blocking too. Route words come from
+  Express's router and, through the Fastify and hapi plugins, from their route tables; other
+  frameworks' routes aren't known. An older aiwaf-wasm,
+  which can't skip route words, runs native mode without learning.
+  Node.js 1.4.1 and aiwaf-wasm 0.2.18 and earlier are affected.
+- **Fix (Node.js): the UUID check blocked visitors to `/user/<name>` routes.** It refuses any
+  path under `/user/` that isn't a UUID, and where AIWAF can't list the app's routes (Fastify,
+  for one) it ran even with no UUID routes, so every visitor to a route such as `/user/:name`
+  was refused and blocklisted. On Express it did the same once any route mentioned `uuid`. The
+  built-in prefix is now checked only for routes with a `uuid` parameter, or for unmatched paths
+  when the app has UUID routes; a `uuidRoutePrefix` or `uuidResolver` the app sets (`uuid_prefix`
+  natively) still checks every path under it. The Fastify plugin now passes route parameters.
+- **Security (Node.js): an exempt path also exempted look-alike paths.** Exempt paths were matched
+  as text prefixes, so exempting `/health` also exempted `/healthz`, `/healthcare/...` and
+  `/health-admin`, which then skipped every check. Native mode set up on its own exempts `/health`,
+  `/robots.txt` and `/sitemap.xml` by default, so an injection to `/healthcare/records` passed.
+  A path is now exempt when it is the exempt path or below it, as in Python, Java and PHP: in
+  regular mode, the exemption store, aiwaf-wasm and native mode's rate count. Node.js 1.4.1 and
+  aiwaf-wasm 0.2.18 and earlier are affected.
 - **Security (Node.js): geo rules followed the country a client claimed.** The bundled IP
   database was never read: it was opened with maxmind's `openSync`, which maxmind 4 replaced and
   which only throws, and its records were read as `country.iso_code` while IPinfo's name

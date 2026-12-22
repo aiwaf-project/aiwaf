@@ -2,6 +2,13 @@ const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
 
+// A path is under an exempt prefix when it is that path or below it: /health covers /health and
+// /health/live, not /healthcare. A prefix ending in / is matched the same way.
+function underPrefix(pathValue, prefix) {
+  const base = String(prefix || '').replace(/\/+$/, '');
+  return base === '' ? String(prefix || '') !== '' : pathValue === base || pathValue.startsWith(`${base}/`);
+}
+
 const ipHeaders = ['id', 'ip_address', 'reason', 'created_at'];
 const pathHeaders = ['id', 'path_prefix', 'reason', 'created_at'];
 
@@ -58,6 +65,7 @@ function pathRows() {
 }
 
 module.exports = {
+  underPrefix,
   async initialize() {
     await initialize();
   },
@@ -181,13 +189,13 @@ module.exports = {
     if (await initialize()) {
       try {
         const rows = await db('path_exemptions').select('path_prefix');
-        return rows.some(row => normalizedPath.startsWith(String(row.path_prefix || '').toLowerCase()));
+        return rows.some(row => underPrefix(normalizedPath, String(row.path_prefix || '').toLowerCase()));
       } catch (err) {
         dbAvailable = false;
       }
     }
 
-    return pathRows().some(row => normalizedPath.startsWith(String(row.path_prefix || '').toLowerCase()));
+    return pathRows().some(row => underPrefix(normalizedPath, String(row.path_prefix || '').toLowerCase()));
   },
 
   async clear() {

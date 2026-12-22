@@ -24,7 +24,7 @@ pub const STAGES: [&str; 8] = [
 ];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
-pub const FEATURES: [&str; 22] = [
+pub const FEATURES: [&str; 23] = [
     "rate_overrides",
     "route_schema",
     "strict_inputs",
@@ -41,6 +41,7 @@ pub const FEATURES: [&str; 22] = [
     "header_policy",
     "user_agent_lists",
     "learn_context",
+    "learn_scan_words",
     "user_agent_verdict",
     "crawler_fact",
     "monitor",
@@ -87,6 +88,8 @@ struct Profile {
     learn_context: String,
     learn_scan_patterns: Vec<String>,
     learn_static_keywords: Vec<String>,
+    /// With learn_context "node": words never learned (lowercased).
+    learn_legitimate_keywords: Vec<String>,
     /// With a method policy: a GET to a path ending in one of these is refused (lowercased).
     post_only_suffixes: Vec<String>,
     allowed_methods: Vec<String>,
@@ -180,6 +183,7 @@ impl Default for Profile {
             learn_context: String::new(),
             learn_scan_patterns: vec![],
             learn_static_keywords: vec![],
+            learn_legitimate_keywords: vec![],
             post_only_suffixes: vec![],
             allowed_methods: vec![],
             uuid_prefix: "/user/".into(),
@@ -241,6 +245,9 @@ struct Request {
     /// Whether the record named by a well-formed path UUID exists, from the adapter's resolver.
     #[serde(default)]
     uuid_exists: Option<bool>,
+    /// With learn_context "node": the words in the app's routes, which are never learned.
+    #[serde(default)]
+    route_words: HashSet<String>,
     /// With policy_store "host": the host's blocklist and exemptions for this request, and its
     /// learned keywords and blocked countries.
     #[serde(default)]
@@ -407,9 +414,11 @@ fn keyword_hit(p: &Profile, path: &str, learned: &[&String]) -> bool {
 }
 
 /// The segments Node.js's regular middleware learns from a 404 (anomalyDetector
-/// maybeLearnKeyword): none on a path with an allowed fragment; otherwise all of them, when the
-/// path looks like a scan and has a segment that isn't a static keyword.
-fn node_segments(p: &Profile, path: &str) -> Vec<String> {
+/// maybeLearnKeyword): none on a path with an allowed fragment; otherwise, when the path looks
+/// like a scan, the segments that are scan words themselves and not static, legitimate, exempt or
+/// route words. A learned keyword blocks every path containing it, so a route word would block
+/// that route for everyone.
+fn node_segments(p: &Profile, path: &str, route_words: &HashSet<String>) -> Vec<String> {
     static SEGMENTS: OnceLock<Regex> = OnceLock::new();
     let lower = path.to_lowercase();
     if lower.is_empty()
@@ -425,11 +434,20 @@ fn node_segments(p: &Profile, path: &str) -> Vec<String> {
         || lower.contains("../")
         || lower.contains("..\\")
         || ["%2e%2e", "%252e", "%c0%ae"].iter().any(|s| lower.contains(s));
-    if scanning && segments.iter().any(|s| !p.learn_static_keywords.iter().any(|k| k == s)) {
-        segments.into_iter().map(str::to_owned).collect()
-    } else {
-        Vec::new()
+    if !scanning {
+        return Vec::new();
     }
+    segments
+        .into_iter()
+        .filter(|s| {
+            p.learn_scan_patterns.iter().any(|k| k == s)
+                && !p.learn_static_keywords.iter().any(|k| k == s)
+                && !p.learn_legitimate_keywords.iter().any(|k| k == s)
+                && !p.exempt_keywords.iter().any(|k| k == s)
+                && !route_words.contains(*s)
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 fn is_post_only(p: &Profile, path: &str) -> bool {
@@ -802,7 +820,13 @@ impl Engine {
                 .profile
                 .exempt_paths
                 .iter()
-                .any(|p| r.path.starts_with(p));
+                .any(|p| {
+                    // Whole segments: /health covers /health and /health/live, not /healthcare.
+                    let base = p.trim_end_matches('/');
+                    if base.is_empty() { !p.is_empty() } else {
+                        r.path == base || r.path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
+                    }
+                });
         if exempt {
             apply.retain(|s| s == "logging");
         }
@@ -822,7 +846,7 @@ impl Engine {
             .map(|k| k.to_lowercase())
             .filter(|k| !k.is_empty())
             .collect();
-        let learned: Vec<&String> = if host {
+        let mut learned: Vec<&String> = if host {
             let mut combined: Vec<&String> = host_keywords.iter().collect();
             if self.profile.monitor {
                 combined.extend(self.learned.iter());
@@ -831,6 +855,8 @@ impl Engine {
         } else {
             self.learned.iter().collect()
         };
+        // A learned word from the app's own routes never blocks.
+        learned.retain(|k| !r.route_words.contains(*k));
         let blocklisted = if host {
             r.blocked == Some(true)
                 || (self.profile.monitor
@@ -1370,7 +1396,7 @@ impl Engine {
             && !item.exempt
             && status == 404
         {
-            node_learned = node_segments(&self.profile, &r.path);
+            node_learned = node_segments(&self.profile, &r.path, &r.route_words);
             if !host || self.profile.monitor {
                 node_learned.retain(|_| self.learned.len() < 4096);
                 self.learned.extend(node_learned.iter().cloned());
@@ -1558,6 +1584,31 @@ mod tests {
                 .unwrap(),
         )
         .unwrap()
+    }
+    #[test]
+    fn learned_route_words_never_block() {
+        let profile = json!({"enabled":["ip_keyword_block","logging"], "exempt_paths":[], "policy_store":"host"});
+        let mut e = Engine::new(&profile.to_string()).unwrap();
+        let probe = |e: &mut Engine, ip: &str, routes: Value| {
+            let mut r: Value = serde_json::from_str(&request(ip, "/invoices/42", "GET", 100.0, json!(null))).unwrap();
+            r["blocked"] = json!(false);
+            r["exempt"] = json!(false);
+            r["dynamic_keywords"] = json!(["invoices"]);
+            r["route_words"] = routes;
+            begin(e, r.to_string())["status"].clone()
+        };
+        assert_eq!(probe(&mut e, "203.0.113.1", json!([])), 403);
+        assert_eq!(probe(&mut e, "203.0.113.2", json!(["invoices"])), 0);
+    }
+    #[test]
+    fn node_learning_skips_route_and_legitimate_words() {
+        let mut p = Profile::default();
+        p.learn_context = "node".into();
+        p.learn_scan_patterns = ["db", "backup", "mysql", "admin", ".php"].map(String::from).to_vec();
+        p.learn_legitimate_keywords = vec!["admin".into()];
+        let routes: HashSet<String> = ["invoices".to_owned(), "mysql".to_owned()].into();
+        assert_eq!(node_segments(&p, "/invoices/db/backup/admin/mysql/x.php", &routes), vec!["backup"]);
+        assert!(node_segments(&p, "/invoices/42", &routes).is_empty());
     }
     #[test]
     fn startup_limits() {
@@ -1800,6 +1851,21 @@ mod tests {
             begin(&mut e, request("a", "/", "GET", 100000.0, json!(null)))["status"],
             0
         );
+    }
+    #[test]
+    fn exempt_paths_cover_whole_segments() {
+        // The defaults exempt /health, /robots.txt and /sitemap.xml, and nothing that merely
+        // starts with them.
+        let mut e = Engine::new("{}").unwrap();
+        let probe = |e: &mut Engine, ip: &str, path: &str| {
+            let mut r: Value = serde_json::from_str(&request(ip, path, "GET", 100.0, json!(null))).unwrap();
+            r["query"] = json!("id=1' UNION SELECT password FROM users--");
+            begin(e, r.to_string())["status"].clone()
+        };
+        assert_eq!(probe(&mut e, "a", "/health"), 0);
+        assert_eq!(probe(&mut e, "b", "/health/live"), 0);
+        assert_eq!(probe(&mut e, "c", "/healthcare/records"), 403);
+        assert_eq!(probe(&mut e, "d", "/sitemap.xml.bak"), 403);
     }
     #[test]
     fn honeypot_and_response_context() {

@@ -79,6 +79,9 @@ async function checkAiLogSufficiency() {
 }
 
 const { isScanningPath } = trainingLogic;
+// The scan patterns as path segments (wp-admin as wpadmin is never a segment, so it's left out).
+const SCAN_WORDS = new Set(trainingLogic.SCANNING_PATTERNS.filter(pattern => /^\w+$/.test(pattern)));
+const LEGITIMATE_KW = trainingLogic.getDefaultLegitimateKeywords();
 
 function analyzeRecentBehavior(recentData = []) {
   const recentKwHits = [];
@@ -251,7 +254,8 @@ module.exports = {
   analyzeRecentBehaviorAccelerated,
   isScanningPath,
 
-  maybeLearnKeyword(path, statusCode, opts = {}) {
+  // routeWords: words in the app's own routes, which are never learned.
+  maybeLearnKeyword(path, statusCode, opts = {}, routeWords = new Set()) {
     if (!opts.AIWAF_ENABLE_KEYWORD_LEARNING) return;
     if (statusCode !== 404) return;
     const pathLower = String(path || '').toLowerCase();
@@ -260,16 +264,12 @@ module.exports = {
     const segments = pathLower.split(/\W+/).filter(seg => seg.length > 3);
     if (segments.length === 0) return;
 
-    const suspicious = segments.some(seg => {
-      if (STATIC_KW.includes(seg)) return false;
-      if (pathLower.includes('../') || pathLower.includes('..\\')) return true;
-      if (pathLower.includes('%2e%2e') || pathLower.includes('%252e') || pathLower.includes('%c0%ae')) return true;
-      if (pathLower.includes(seg) && isScanningPath(pathLower)) return true;
-      return false;
-    });
-
-    if (!suspicious) return;
-    dynamicKeyword.learnSegments(segments);
+    if (!isScanningPath(pathLower)) return;
+    // Only segments that are scan words themselves: a learned keyword blocks every path that
+    // contains it, so a word from the app's routes would block that route for everyone.
+    const learned = segments.filter(seg => SCAN_WORDS.has(seg) && !STATIC_KW.includes(seg)
+      && !LEGITIMATE_KW.has(seg) && !routeWords.has(seg) && !exemptions.shouldSkipKeyword(seg, ''));
+    if (learned.length) dynamicKeyword.learnSegments(learned);
   },
 
   getModelInfo() {

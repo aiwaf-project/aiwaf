@@ -88,6 +88,9 @@ const LEGACY_DEFAULTS = {
   learn_context: ['learn_context', 'node'],
   learn_scan_patterns: ['learn_context', [...require('./trainingLogic').SCANNING_PATTERNS]],
   learn_static_keywords: ['learn_context', [...require('./featureUtils').STATIC_KW]],
+  // An older engine learns every segment of a scan, the app's route words included, so it runs
+  // without learning.
+  learn_legitimate_keywords: ['learn_scan_words', undefined, profile => { profile.learning = false; return true; }],
   suspicious_user_agents: ['user_agent_lists'],
   legitimate_bots: ['user_agent_lists']
 };
@@ -221,6 +224,7 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   profile.learn_context = 'node';
   profile.learn_scan_patterns = [...require('./trainingLogic').SCANNING_PATTERNS];
   profile.learn_static_keywords = [...require('./featureUtils').STATIC_KW];
+  profile.learn_legitimate_keywords = [...require('./trainingLogic').getDefaultLegitimateKeywords()];
   // Node.js's own header check, then aiwaf-wasm's, as the regular middleware runs them.
   const wasmHeaderCheck = rawOpts.AIWAF_WASM_VALIDATION !== false && rawOpts.AIWAF_WASM_HEADER_VALIDATION !== false;
   profile.header_policy = opts.AIWAF_HEADER_VALIDATION ? 'node' : 'node_ua';
@@ -318,6 +322,7 @@ function nativeOptionsFromSettings(rawOpts = {}) {
   const uuidPrefix = rawOpts.uuidRoutePrefix || '/user';
   profile.uuid_prefix = `${String(uuidPrefix).replace(/\/+$/, '')}/`;
   if (rawOpts.uuidRoutePrefix) note('uuidRoutePrefix', 'carried');
+  options.uuidRoutes = !!rawOpts.uuidRoutePrefix || typeof rawOpts.uuidResolver === 'function';
   if (typeof rawOpts.uuidResolver === 'function') {
     options.uuidResolver = rawOpts.uuidResolver;
     note('uuidResolver', 'carried');

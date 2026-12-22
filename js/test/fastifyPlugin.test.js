@@ -1,3 +1,7 @@
+if (process.env.AIWAF_NATIVE_TEST_MODULE) {
+  // Jest can't import the bundler build's WASM assets: load the generated CommonJS bindings.
+  jest.doMock(require.resolve('aiwaf-wasm'), () => require(process.env.AIWAF_NATIVE_TEST_MODULE));
+}
 const fastifyFactory = require('fastify');
 const aiwafFastify = require('../lib/fastifyPlugin');
 
@@ -52,6 +56,33 @@ describe('AIWAF Fastify plugin', () => {
     await hook({ raw: {} }, reply);
     expect(reply.send).toHaveBeenCalledWith('adapter-send');
     jest.dontMock('../lib/wafMiddleware');
+  });
+
+  it('leaves /user/:name routes alone by default, and checks the prefix the app sets', async () => {
+    for (const [native, ip] of [[false, '198.51.100.31'], [undefined, '198.51.100.32']]) {
+      const fastify = await buildServer(native === false ? { AIWAF_NATIVE_PIPELINE: false } : {});
+      fastify.get('/user/:name', async request => ({ name: request.params.name }));
+      const res = await fastify.inject({ method: 'GET', url: '/user/alice', headers: { 'x-forwarded-for': ip } });
+      expect(res.statusCode).toBe(200);
+      await fastify.close();
+    }
+    const fastify = await buildServer({ uuidRoutePrefix: '/account', AIWAF_NATIVE_PIPELINE: false });
+    fastify.get('/account/:uuid', async () => ({ ok: true }));
+    const res = await fastify.inject({ method: 'GET', url: '/account/not-a-uuid', headers: { 'x-forwarded-for': '198.51.100.33' } });
+    expect(res.statusCode).toBe(403);
+    await fastify.close();
+  });
+
+  it('never lets learned keywords block a route named after one', async () => {
+    const fastify = await buildServer({ AIWAF_NATIVE_PIPELINE: false, dynamicTopN: 2 });
+    fastify.get('/backup/:id', async () => ({ ok: true }));
+    for (let i = 0; i < 5; i++) {
+      await fastify.inject({ method: 'GET', url: `/backup/x/${i}`, headers: { 'x-forwarded-for': `198.51.100.${40 + i}` } });
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const res = await fastify.inject({ method: 'GET', url: '/backup/42', headers: { 'x-forwarded-for': '198.51.100.49' } });
+    expect(res.statusCode).toBe(200);
+    await fastify.close();
   });
 
   it('allows safe requests', async () => {
