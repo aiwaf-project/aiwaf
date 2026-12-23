@@ -16,6 +16,8 @@
   Node.js 1.4.2 and Java 1.4.3 also carry the changes of the next section, which Python 1.4.1,
   aiwaf-rust 0.2.23 and WASM 0.2.18 already published.
 - **Python now requires `aiwaf-rust>=0.2.24`,** so upgrading `aiwaf` also brings the engine's fixes below.
+- **Fix: a list of empty settings is no longer taken for SQL.** Text that starts with a number and joins
+  empty `NAME=` entries with `||` got a 403. No SQL dialect accepts an `=` followed straight by `||`.
 - **Security (Java): blank lines can't tie up a thread.** A body of nothing but line breaks took over a
   second to check at 4 KB and over four at 8 KB. Repeated comment openings and repeated `() {` were
   slow too. All three now take linear time. Java 1.4.0 to 1.4.2 are affected, so update them.

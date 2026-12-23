@@ -290,12 +290,19 @@ public final class SqlTokenizerCore {
         Token last = null;
         boolean previousAtom = false;
         int depth = 0;
-        for (Token token : tokens) {
+        for (int index = 0; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
             if (token.kind() == 'c') break;
             if (token.kind() == '(') depth++;
             if (token.kind() == ')') depth--;
             if (token.kind() == 'x' || token.kind() == 'u') return false;
             if (last != null && last.kind() == 'f' && token.kind() != '(') return false;
+            // || and && need a value on their left, so 7||ORDER=||PAGE=2 is text. PostgreSQL's ||/ doesn't.
+            if (last != null && last.kind() == 'o' && last.text().equals("=") && token.kind() == 'o'
+                    && (token.text().equals("||") || token.text().equals("&&"))
+                    && !(index + 1 < tokens.size() && tokens.get(index + 1).text().equals("/"))) {
+                return false;
+            }
             boolean atom = isAtom(token);
             if (atom && previousAtom && depth <= 0) return false;
             previousAtom = atom || token.kind() == ')';

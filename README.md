@@ -233,9 +233,9 @@ fails if the results get worse:
 
 | Test set | Attacks caught | Ordinary values flagged |
 | --- | --- | --- |
-| libinjection `sqli-*.txt` | 84,830 of 85,791 (98.9%) | 1 of 421 in `false_positives.txt` |
-| CRS 942, paranoia level 1 | 230 of 324 (71%) | 0 of 49 |
-| CRS 942, paranoia level 2 | 209 of 498 (42%) | 2 of 90 |
+| libinjection `sqli-*.txt` | 84,841 of 85,791 (98.9%) | 1 of 421 in `false_positives.txt` |
+| CRS 942, paranoia level 1 | 234 of 324 (72%) | 0 of 49 |
+| CRS 942, paranoia level 2 | 212 of 498 (43%) | 2 of 90 |
 
 CRS also matches SQL keywords and function names on their own, such as `concat(` or
 `cast(`, especially at higher paranoia levels. AIWAF flags values that break out of a

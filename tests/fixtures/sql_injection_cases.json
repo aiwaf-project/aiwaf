@@ -137,11 +137,14 @@
     "1 or true",
     "1 OR NOT FALSE",
     "1 || 1",
+    "1 || a=2",
+    "1 or 1= ||/ 1",
     "1 && 0",
     "1 XOR 0",
     "-1 or true"
   ],
   "ordinary": [
+    "5685587||ORDER=||SECTION_ID=||PAGE=2",
     "o'reilly@example.com",
     "O'Neil OR O'Brien",
     "Rock 'n' roll",

@@ -314,7 +314,7 @@ fn valid(tokens: &[Token]) -> bool {
     let mut last: Option<&Token> = None;
     let mut previous_atom = false;
     let mut depth = 0i32;
-    for token in tokens {
+    for (index, token) in tokens.iter().enumerate() {
         if token.kind == Kind::Comment {
             break;
         }
@@ -328,6 +328,15 @@ fn valid(tokens: &[Token]) -> bool {
         }
         if let Some(previous) = last {
             if previous.kind == Kind::Function && token.kind != Kind::Open {
+                return false;
+            }
+            // || and && need a value on their left, so 7||ORDER=||PAGE=2 is text. PostgreSQL's ||/ doesn't.
+            if previous.kind == Kind::Operator
+                && previous.text == "="
+                && token.kind == Kind::Operator
+                && matches!(token.text.as_str(), "||" | "&&")
+                && tokens.get(index + 1).is_none_or(|t| t.text != "/")
+            {
                 return false;
             }
         }
