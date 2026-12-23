@@ -2453,7 +2453,7 @@ AIWAF exceptions, and at most one heartbeat per worker per day. `AIWAF_TELEMETRY
 - Post-response blocking cannot replace data already committed or streamed to a client.
 - No WAF can compensate for broken authorization or unsafe application logic.
 
-Report vulnerabilities privately to the maintainers rather than opening a public exploit issue.
+Report vulnerabilities privately, as [`SECURITY.md`](SECURITY.md) describes, rather than opening a public exploit issue.
 
 ## Contributing
 
