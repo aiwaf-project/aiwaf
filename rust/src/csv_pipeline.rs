@@ -1,6 +1,10 @@
 //! Rust-owned enforcement with CSV state and optional delegated honeypot cache I/O.
 use crate::{csv_runtime as csv, runtime_policy as policy};
+use aiwaf_core::client_ip::rate_limit_address;
 use aiwaf_core::payload::decode;
+use aiwaf_core::pipeline::{
+    self, EXEMPT_PATHS, Finding, FormEvent, LEGITIMATE_KEYWORDS, PayloadPolicy, Refusal, STAGES, Sent, Stages,
+};
 use aiwaf_core::{
     HeaderLimits, IsolationForest, RecentEntryInput, analyze_recent_behavior, validate_headers_full,
 };
@@ -19,21 +23,9 @@ use std::{
     },
 };
 
-const STAGES: [&str; 8] = [
-    "geo_block",
-    "ip_keyword_block",
-    "rate_limit",
-    "ai_anomaly",
-    "honeypot",
-    "uuid_tamper",
-    "header_validation",
-    "logging",
-];
 /// Monitor mode's shadow state is bounded, as the WASM engine bounds its learned keywords: past
 /// these sizes, new keywords and blocks aren't remembered (the request is still reported).
 const MAX_SHADOW_KEYWORDS: usize = 4096;
-/// The refusal for a request whose User-Agent claims a search crawler DNS didn't confirm.
-const UNVERIFIED_CRAWLER_REASON: &str = "Suspicious user agent: unverified crawler";
 const MAX_SHADOW_BLOCKS: usize = 10_000;
 const ALLOWLIST_CSV: &str = "allowlist.csv";
 const BLOCKLIST_CSV: &str = "blocklist.csv";
@@ -148,11 +140,7 @@ impl Default for Profile {
         Self {
             data_dir: "aiwaf_data".into(),
             enabled: STAGES.map(str::to_owned).into(),
-            exempt_paths: vec![
-                "/health".into(),
-                "/robots.txt".into(),
-                "/sitemap.xml".into(),
-            ],
+            exempt_paths: EXEMPT_PATHS.map(str::to_owned).into(),
             exempt_ips: HashSet::new(),
             sql_mode: "block".into(),
             max_bytes: 65536,
@@ -170,20 +158,7 @@ impl Default for Profile {
             ]
             .map(str::to_owned)
             .into(),
-            legitimate_keywords: [
-                "profile",
-                "users",
-                "account",
-                "settings",
-                "dashboard",
-                "search",
-                "admin",
-                "login",
-                "register",
-                "api",
-            ]
-            .map(str::to_owned)
-            .into(),
+            legitimate_keywords: LEGITIMATE_KEYWORDS.map(str::to_owned).into(),
             exempt_keywords: HashSet::new(),
             safe_prefixes: vec![],
             geo_allow: HashSet::new(),
@@ -693,9 +668,9 @@ impl NativeCSVPipeline {
             .iter()
             .chain(paths.iter())
             .any(|p| {
-                let p = p.to_lowercase();
-                let p = p.trim_end_matches('/');
-                path == p || (!p.is_empty() && path.starts_with(&format!("{p}/")))
+                let base = p.to_lowercase();
+                let base = base.trim_end_matches('/');
+                path == base || pipeline::under(path, base)
             }))
     }
     fn uuid_score(&self, py: Python<'_>, ip: &str, now: f64, delta: i64) -> PyResult<i64> {
@@ -709,450 +684,6 @@ impl NativeCSVPipeline {
             events.push((now, delta));
             Ok(events.iter().map(|(_, d)| d).sum())
         })
-    }
-    fn evaluate(
-        &self,
-        py: Python<'_>,
-        f: &Facts,
-        query: Vec<u8>,
-        body: Vec<u8>,
-        exhausted: bool,
-        accepts_get: bool,
-        accepts_post: bool,
-        accepts_method: bool,
-        authenticated: bool,
-        monitored: &mut Option<String>,
-        schema_event: &mut Option<String>,
-        stage: &std::cell::Cell<&'static str>,
-    ) -> PyResult<(i32, Value, String)> {
-        let p = &self.profile;
-        let block = |reason: String, status: i32, message: Option<String>| -> PyResult<_> {
-            self.blocklist(py, f, &reason)?;
-            let payload = message
-                .map(|m| json!({"error":"blocked", "message":m}))
-                .unwrap_or(json!({"error":"blocked"}));
-            Ok((status, payload, reason))
-        };
-        if f.active.contains("geo_block") {
-            stage.set("geo_block");
-            let country = f.headers.get("AIWAF_COUNTRY").cloned().unwrap_or_default();
-            let decision = if self.host() {
-                let dynamic = f.geo_countries.clone().unwrap_or_default();
-                policy::policy_geo(country, p.geo_allow.clone(), p.geo_block.clone(), dynamic)
-            } else {
-                csv::csv_geo_policy(
-                    py,
-                    self.file("geo_blocked_countries.csv"),
-                    country,
-                    p.geo_allow.clone(),
-                    p.geo_block.clone(),
-                )?
-            };
-            if decision.0 {
-                return block(decision.2, 403, None);
-            }
-        }
-        if f.active.contains("ip_keyword_block") {
-            stage.set("ip_keyword_block");
-            if p.ip_blocking && self.is_blocklisted(py, f)? {
-                stage.set("blocklist");
-                return Ok((
-                    403,
-                    json!({"error":"blocked"}),
-                    format!("IP blocklisted: {}", f.ip),
-                ));
-            }
-            if let Some(rule) = &f.route_rule {
-                return Ok((403, json!({"error":rule}), rule.clone()));
-            }
-            if p.sql_mode != "off" || self.schema.is_some() {
-                let found = py.detach(|| {
-                    use aiwaf_core::route_risks::Source;
-                    // The route's saved inputs have a mode of their own.
-                    let checked = p.sql_mode != "off";
-                    let found = checked.then(|| aiwaf_core::payload::inspect_sql(&query, &body, p.max_bytes, exhausted)
-                        .map(|found| (found, Source::Payload))
-                        .or_else(|| {
-                            aiwaf_core::payload::inspect_sql_headers(
-                                f.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())),
-                                p.max_bytes,
-                            )
-                            .map(|found| (found, Source::Headers))
-                        })
-                        .or_else(|| aiwaf_core::payload::inspect_sql_path(&f.path, p.max_bytes).map(|found| (found, Source::Path)))).flatten();
-                    // The route's saved inputs review the finding: see AIWAF_ROUTE_SCHEMA_MODE.
-                    let Some(schema) = self.schema.as_ref().filter(|_| !exhausted) else {
-                        return (found.map(|(found, _)| found), None);
-                    };
-                    let query_text = String::from_utf8_lossy(&query);
-                    let own = f.route_paths.iter().find(|path| schema.routed(path)).unwrap_or(&f.path);
-                    // A finding in the path is about the whole of it.
-                    let path = if matches!(found, Some((_, Source::Path))) && p.sql_mode != "monitor" { &f.path } else { own };
-                    let run = if p.sql_mode == "monitor" { aiwaf_core::route_risks::RouteRisks::review_monitored } else { aiwaf_core::route_risks::RouteRisks::review_found_method };
-                    let review = run(
-                        schema,
-                        &f.method,
-                        path,
-                        &query_text,
-                        &aiwaf_core::route_risks::sent_as(f.headers.get("CONTENT_TYPE").map_or("", String::as_str), &body),
-                        p.max_bytes,
-                        found.as_ref().filter(|((_, status), _)| *status == 403).map(|((rule, _), source)| (rule.as_str(), *source)),
-                    );
-                    let event = review.as_ref().map(|review| review.event(&p.route_schema_mode, &f.method).to_string());
-                    let found = match review {
-                        Some(aiwaf_core::route_risks::Review::Mismatch { .. }) if p.route_schema_mode == "enforce" => {
-                            Some(("schema_type_mismatch".to_owned(), 403))
-                        }
-                        Some(aiwaf_core::route_risks::Review::Unexpected { .. }) if p.route_schema_mode == "enforce" => {
-                            Some(("schema_unexpected_input".to_owned(), 403))
-                        }
-                        Some(aiwaf_core::route_risks::Review::Relax { .. }) if p.route_schema_mode == "enforce" => None,
-                        _ => found.map(|(found, _)| found),
-                    };
-                    (found, event)
-                });
-                let (found, event) = found;
-                *schema_event = event;
-                if let Some((rule, status)) = found {
-                    if p.sql_mode == "monitor" && !aiwaf_core::route_risks::schema_rule(&rule) {
-                        *monitored = Some(rule);
-                    } else {
-                        return Ok((status, json!({"error":rule}), rule));
-                    }
-                }
-            }
-            let mut dynamic = if !p.learning {
-                vec![]
-            } else if self.host() {
-                f.dynamic_keywords.clone().unwrap_or_default()
-            } else {
-                csv::csv_read_set(py, self.file("keywords.csv"), "keyword".into(), true)?
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            };
-            if p.learning && p.monitor {
-                let shadow = self.state.lock().map_err(err)?.shadow_keywords.clone();
-                if !shadow.is_empty() {
-                    let mut merged: HashSet<String> = dynamic.into_iter().collect();
-                    merged.extend(shadow);
-                    dynamic = merged.into_iter().collect();
-                }
-            }
-            // A stable subset replaces the old process-dependent Python set order.
-            dynamic.sort();
-            dynamic.truncate(p.top_n);
-            let raw = String::from_utf8_lossy(&query).into_owned();
-            let keys = query
-                .split(|b| *b == b'&')
-                .map(|part| {
-                    decode(part.split(|b| *b == b'=').next().unwrap_or_default()).to_lowercase()
-                })
-                .collect();
-            let decision = policy::policy_keyword_flask(
-                py,
-                f.path.clone(),
-                raw,
-                keys,
-                f.exists,
-                p.learning,
-                p.static_keywords.clone(),
-                dynamic.into_iter().collect(),
-                p.legitimate_keywords.clone(),
-                p.exempt_keywords.clone(),
-                p.safe_prefixes.clone(),
-                p.static_keywords.clone(),
-            );
-            if p.learning && !decision.1.is_empty() {
-                self.learn(py, f, decision.1)?;
-            }
-            if let Some(reason) = decision.0 {
-                return block(reason, 403, None);
-            }
-        }
-        if f.active.contains("rate_limit") {
-            stage.set("rate_limit");
-            let address = rate_limit_address(&f.ip);
-            // Per address, a route with its own window keeps its own count: one shared list
-            // would be cut to each request's window, so a long window never filled.
-            let key = if p.rate_key_mode == "ip" {
-                if f.rate.0 == p.rate_window {
-                    format!("ratelimit:{}", address)
-                } else {
-                    format!("ratelimit:{}:w{}", address, f.rate.0)
-                }
-            } else {
-                format!("ratelimit:{}:{}", address, f.path)
-            };
-            let action = if p.rate_backend == "counter" {
-                // The counter records this request atomically and returns the window's count;
-                // the decision stays here.
-                let counted = self.rate_counter.as_ref().unwrap().call_method1(
-                    py,
-                    "count",
-                    (key, f.now, f.rate.0.max(1.0)),
-                );
-                match counted.and_then(|v| v.extract::<usize>(py)) {
-                    Ok(count) => policy::rate_action(count, f.rate.1, f.rate.2).to_owned(),
-                    Err(_) => {
-                        return Ok((
-                            503,
-                            json!({"error":"temporarily_unavailable"}),
-                            "Rate cache unavailable".into(),
-                        ));
-                    }
-                }
-            } else if p.rate_backend == "csv" {
-                let bucket_file = if p.monitor { "shadow_rate_buckets.csv" } else { "rate_buckets.csv" };
-                match csv::csv_rate_consume(
-                    py,
-                    self.file(bucket_file),
-                    key,
-                    f.now,
-                    f.rate.0,
-                    f.rate.1,
-                    f.rate.2,
-                ) {
-                    Ok(d) => d.0,
-                    Err(_) => {
-                        return Ok((
-                            503,
-                            json!({"error":"temporarily_unavailable"}),
-                            "Rate cache unavailable".into(),
-                        ));
-                    }
-                }
-            } else {
-                py.detach(|| -> PyResult<_> {
-                    let mut state = self.state.lock().map_err(err)?;
-                    let old = state.rates.remove(&key).unwrap_or_default();
-                    let d = policy::policy_rate(old, f.now, f.rate.0, f.rate.1, f.rate.2);
-                    state.rates.insert(key, d.2);
-                    Ok(d.0)
-                })?
-            };
-            if action == "flood_block" {
-                return block("Flood pattern".into(), 403, None);
-            }
-            if action == "throttle" {
-                if p.soft_block_blocklist {
-                    self.blocklist(py, f, "Rate limit exceeded")?;
-                }
-                return Ok((
-                    429,
-                    json!({"error":"too_many_requests"}),
-                    "Rate limit exceeded".into(),
-                ));
-            }
-        }
-        if f.active.contains("ai_anomaly") && p.ip_blocking && self.is_blocklisted(py, f)? {
-            stage.set("ai_anomaly");
-            return Ok((403, json!({"error":"blocked"}), "IP blocklisted".into()));
-        }
-        if f.active.contains("honeypot") && !(p.skip_authenticated && authenticated) {
-            stage.set("honeypot");
-            let method_reason = if f.method == "GET"
-                && !accepts_get
-                && ["/create/", "/submit/", "/upload/", "/delete/", "/process/"]
-                    .iter()
-                    .any(|s| f.path.ends_with(s))
-            {
-                Some(format!("GET to obvious POST-only endpoint: {}", f.path))
-            } else if f.method == "POST" && !accepts_post {
-                Some(format!("POST to GET-only view: {}", f.path))
-            } else if !["GET", "POST", "HEAD", "OPTIONS"].contains(&f.method.as_str())
-                && !accepts_method
-            {
-                Some(format!(
-                    "{} to view that doesn't support it: {}",
-                    f.method, f.path
-                ))
-            } else {
-                None
-            };
-            if let Some(reason) = method_reason {
-                return block(
-                    reason,
-                    405,
-                    Some(format!("{} not allowed for {}", f.method, f.path)),
-                );
-            }
-            // Form timing, as PHP times it: a GET records when its page was loaded, and only an
-            // HTML form post is timed, against the page it came from (its Referer, else the path
-            // posted to). Keyed by address and page, so an API call after a page load isn't a
-            // form filled in too fast.
-            let timing = if f.method == "GET" {
-                Some(form_timing_key(&f.ip, &f.path))
-            } else if f.method == "POST" && is_form_post(&f.headers) {
-                let page = f.headers.get("HTTP_REFERER").and_then(|value| referer_path(value)).unwrap_or(&f.path);
-                Some(form_timing_key(&f.ip, page))
-            } else {
-                None
-            };
-            let timing_id = timing.clone().unwrap_or_default();
-            let key = format!("honeypot_get:{timing_id}");
-            if timing.is_none() {
-            } else if f.method == "GET" {
-                if p.honeypot_backend == "memory" {
-                    py.detach(|| -> PyResult<()> {
-                        self.state
-                            .lock()
-                            .map_err(err)?
-                            .honeypot
-                            .insert(timing_id.clone(), (f.now, f.now + 300.0));
-                        Ok(())
-                    })?;
-                } else if ["django_cache", "cache"].contains(&p.honeypot_backend.as_str()) {
-                    let result = self.honeypot_cache.as_ref().unwrap().call_method1(
-                        py,
-                        "set_timestamp",
-                        (timing_id.clone(), f.now, f.now + 300.0, 300),
-                    );
-                    if result.is_err() {
-                        return Ok((
-                            503,
-                            json!({"error":"honeypot_cache_unavailable"}),
-                            "Honeypot cache unavailable".into(),
-                        ));
-                    }
-                } else {
-                    let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
-                    csv::csv_kv_update(
-                        py,
-                        self.file(state_file),
-                        key,
-                        Some(f.now.to_string()),
-                        Some(f.now + 300.0),
-                        f.now,
-                    )?;
-                }
-            } else if f.method == "POST" {
-                let decision = if p.honeypot_backend == "memory" {
-                    py.detach(|| -> PyResult<_> {
-                        // Read, evaluate and expire atomically: a concurrent GET
-                        // must not be removed by an older POST's expiry decision.
-                        let mut state = self.state.lock().map_err(err)?;
-                        let time = state
-                            .honeypot
-                            .get(&timing_id)
-                            .filter(|(_, expiry)| f.now <= *expiry)
-                            .map(|(time, _)| *time);
-                        let decision = policy::policy_form(
-                            f.now,
-                            time,
-                            f.path.clone(),
-                            p.min_form_time,
-                            p.max_page_time,
-                        );
-                        if time.is_none() || decision.0 == "page_expired" {
-                            state.honeypot.remove(&timing_id);
-                        }
-                        Ok(decision)
-                    })?
-                } else if ["django_cache", "cache"].contains(&p.honeypot_backend.as_str()) {
-                    let time = match self.cached_honeypot_time(py, &timing_id, f.now) {
-                        Ok(time) => time,
-                        Err(_) => {
-                            return Ok((
-                                503,
-                                json!({"error":"honeypot_cache_unavailable"}),
-                                "Honeypot cache unavailable".into(),
-                            ));
-                        }
-                    };
-                    // Do not delete a stale snapshot: a concurrent GET may have
-                    // refreshed it. Cache TTL owns physical cleanup.
-                    policy::policy_form(
-                        f.now,
-                        time,
-                        f.path.clone(),
-                        p.min_form_time,
-                        p.max_page_time,
-                    )
-                } else {
-                    let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
-                    let time =
-                        csv::csv_kv_get(py, self.file(state_file), key.clone(), f.now)?
-                            .and_then(|v| v.parse::<f64>().ok());
-                    policy::policy_form(
-                        f.now,
-                        time,
-                        f.path.clone(),
-                        p.min_form_time,
-                        p.max_page_time,
-                    )
-                };
-                if decision.0 == "page_expired" {
-                    if p.honeypot_backend == "csv" {
-                        let state_file = if p.monitor { "shadow_pipeline_state.csv" } else { "pipeline_state.csv" };
-                        csv::csv_kv_update(
-                            py,
-                            self.file(state_file),
-                            key,
-                            None,
-                            None,
-                            f.now,
-                        )?;
-                    }
-                    return Ok((
-                        409,
-                        json!({"error":"page_expired", "message":decision.3, "reload_required":true}),
-                        "Page expired".into(),
-                    ));
-                }
-                if decision.0 == "block" {
-                    return block(decision.1.unwrap(), 403, None);
-                }
-            }
-        }
-        if f.active.contains("uuid_tamper") {
-            stage.set("uuid_tamper");
-            if let Some(uuid) = &f.uuid {
-                if !uuid.is_empty() && !policy::policy_uuid(uuid.clone()) {
-                    let score = self.uuid_score(py, &f.ip, f.now, p.uuid_malformed_weight)?;
-                    return block(format!("UUID tampering score={score}"), 403, None);
-                }
-            }
-        }
-        let path = f.path.to_lowercase();
-        let skipped = p.header_skip_extensions.iter().any(|ext| path.ends_with(ext.as_str()))
-            || p.header_skip_paths.iter().any(|prefix| path.starts_with(prefix.as_str()));
-        if f.active.contains("header_validation") && !skipped {
-            stage.set("header_validation");
-            // The host confirms a request claiming to be a search crawler by DNS: a confirmed
-            // crawler skips the header checks, and one that isn't confirmed is refused.
-            match f.headers.get("AIWAF_CRAWLER").map(String::as_str) {
-                Some("verified") => return Ok((0, Value::Null, String::new())),
-                Some("unverified") => {
-                    return Ok((403, json!({"error":"blocked"}), UNVERIFIED_CRAWLER_REASON.to_string()));
-                }
-                _ => {}
-            }
-            let limits = &self.header_limits;
-            let required = p
-                .required_headers_by_method
-                .get(&f.method.to_uppercase())
-                .unwrap_or(&p.required_headers);
-            if let Some(reason) = py.detach(|| {
-                validate_headers_full(
-                    &f.headers,
-                    required,
-                    if required.is_empty() {
-                        0
-                    } else {
-                        p.header_min_score
-                    },
-                    limits,
-                )
-            }) {
-                // A User-Agent alone refuses the request but doesn't blocklist the address: it is
-                // easy to get wrong (an unverified crawler, a script) and easy to change.
-                if reason.starts_with("Suspicious user agent") {
-                    return Ok((403, json!({"error":"blocked"}), reason));
-                }
-                return block(reason, 403, None);
-            }
-        }
-        Ok((0, Value::Null, String::new()))
     }
 }
 
@@ -1251,12 +782,7 @@ impl NativeCSVPipeline {
             max_header_count: p.header_max_count,
             max_user_agent_length: p.header_max_user_agent,
             max_accept_length: p.header_max_accept,
-            blocked_user_agents: p
-                .blocked_user_agents
-                .iter()
-                .map(|agent| agent.trim().to_lowercase())
-                .filter(|agent| !agent.is_empty())
-                .collect(),
+            blocked_user_agents: pipeline::blocked_user_agents(&p.blocked_user_agents),
             count_http_prefix: true,
             extra_suspicious: p
                 .extra_suspicious_user_agents
@@ -1539,29 +1065,35 @@ impl NativeCSVPipeline {
             }
             Ok(())
         })?;
-        let mut sql_monitor = None;
-        let mut schema_event = None;
-        let stage = std::cell::Cell::new("");
-        let (eval_status, eval_payload, eval_reason) = self.evaluate(
+        let mut stages = CsvStages {
+            engine: self,
             py,
-            &f,
-            query,
-            body,
+            f: &f,
+            query: &query,
+            body: &body,
             exhausted,
             accepts_get,
             accepts_post,
             accepts_method,
             authenticated,
-            &mut sql_monitor,
-            &mut schema_event,
-            &stage,
-        )?;
+            sql_monitor: None,
+            schema_event: None,
+        };
+        let refusal = pipeline::run(&f.active, &mut stages)?;
+        let (sql_monitor, schema_event) = (stages.sql_monitor, stages.schema_event);
+        if let Some((_, refusal)) = refusal.as_ref().filter(|(_, refusal)| refusal.blocklist) {
+            self.blocklist(py, &f, &refusal.reason)?;
+        }
+        let (stage, eval_status, eval_payload, eval_reason) = match refusal {
+            Some((stage, refusal)) => (stage, i32::from(refusal.status), refusal.body, refusal.reason),
+            None => ("", 0, Value::Null, String::new()),
+        };
         self.processed.fetch_add(1, Ordering::Relaxed);
         let monitor_blocklist = f.monitor_blocklist.lock().map_err(err)?.take();
         let (status, payload, reason, blocked_stage, would_status, would_reason, would_stage) = if self.profile.monitor && eval_status != 0 {
-            (0, Value::Null, String::new(), String::new(), eval_status, eval_reason, stage.get().to_string())
+            (0, Value::Null, String::new(), String::new(), eval_status, eval_reason, stage.to_string())
         } else {
-            let s = if eval_status != 0 { stage.get().to_string() } else { String::new() };
+            let s = if eval_status != 0 { stage.to_string() } else { String::new() };
             (eval_status, eval_payload, eval_reason, s, 0, String::new(), String::new())
         };
         let ctx = NativePipelineRequest {
@@ -1756,61 +1288,315 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-fn form_timing_key(ip: &str, page: &str) -> String {
-    let page = page.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_lowercase();
-    format!("{ip}|{}", if page.is_empty() { "/" } else { &page })
+/// The stages over this engine's state. Its reasons and response bodies are the Python middleware's.
+struct CsvStages<'a, 'py> {
+    engine: &'a NativeCSVPipeline,
+    py: Python<'py>,
+    f: &'a Facts,
+    query: &'a [u8],
+    body: &'a [u8],
+    exhausted: bool,
+    accepts_get: bool,
+    accepts_post: bool,
+    accepts_method: bool,
+    authenticated: bool,
+    sql_monitor: Option<String>,
+    schema_event: Option<String>,
 }
 
-fn is_form_post(headers: &HashMap<String, String>) -> bool {
-    headers.get("CONTENT_TYPE").is_some_and(|value| {
-        let media = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        media == "application/x-www-form-urlencoded" || media == "multipart/form-data"
-    })
+fn blocked_body() -> Value {
+    json!({"error":"blocked"})
+}
+/// Refuses the request and blocklists its address.
+fn block(status: u16, reason: String) -> Refusal {
+    Refusal::blocklisting(status, reason).with_body(blocked_body())
+}
+/// A cache or counter failed: the request can't be judged.
+fn unavailable(error: &str, reason: &str) -> Refusal {
+    Refusal::once(503, reason).with_body(json!({"error":error}))
 }
 
-/// The path of a Referer, absolute or not; None when it has none.
-fn referer_path(referer: &str) -> Option<&str> {
-    let rest = match referer.find("://") {
-        Some(at) => &referer[at + 3..],
-        None if referer.starts_with('/') => return Some(referer),
-        None => return None,
-    };
-    rest.find('/').map(|at| &rest[at..])
-}
+impl CsvStages<'_, '_> {
+    /// Where form timing and rate counts go when they're kept in CSV: monitor mode has its own files.
+    fn state_file(&self, name: &str) -> String {
+        self.engine.file(&if self.engine.profile.monitor { format!("shadow_{name}") } else { name.to_owned() })
+    }
 
-/// The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address. A
-/// single machine is usually given a whole /64, so counting each IPv6 address on its own would let
-/// one client take a fresh address for every request.
-pub(crate) fn rate_limit_address(ip: &str) -> String {
-    let bare = ip.split('%').next().unwrap_or(ip);
-    match bare.parse::<std::net::Ipv6Addr>() {
-        Ok(address) if address.to_ipv4_mapped().is_none() => {
-            let s = address.segments();
-            let network = std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
-            format!("{}/64", network)
+    /// Counts the request, and decides on the count.
+    fn rate_action(&self) -> PyResult<Option<String>> {
+        let (p, f, py) = (&self.engine.profile, self.f, self.py);
+        let (window, max, flood) = f.rate;
+        let bucket = pipeline::rate_bucket(p.rate_key_mode == "ip", &f.path, window, p.rate_window);
+        let address = rate_limit_address(&f.ip);
+        let key = if bucket.is_empty() { format!("ratelimit:{address}") } else { format!("ratelimit:{address}:{bucket}") };
+        if p.rate_backend == "counter" {
+            // The counter records this request atomically and returns the window's count;
+            // the decision stays here.
+            let counted = self.engine.rate_counter.as_ref().unwrap().call_method1(py, "count", (key, f.now, window.max(1.0)));
+            return Ok(counted
+                .and_then(|v| v.extract::<usize>(py))
+                .ok()
+                .map(|count| policy::rate_action(count, max, flood).to_owned()));
         }
-        _ => ip.to_string(),
+        if p.rate_backend == "csv" {
+            let file = self.state_file("rate_buckets.csv");
+            return Ok(csv::csv_rate_consume(py, file, key, f.now, window, max, flood).ok().map(|decision| decision.0));
+        }
+        let state = &self.engine.state;
+        py.detach(|| {
+            let mut state = state.lock().map_err(err)?;
+            let count = pipeline::count_request(state.rates.entry(key).or_default(), f.now, window, None);
+            Ok(Some(policy::rate_action(count, max, flood).to_owned()))
+        })
+    }
+
+    /// Keeps when a page was loaded. False when the cache can't.
+    fn keep_form_time(&self, id: String) -> PyResult<bool> {
+        let (p, now, py) = (&self.engine.profile, self.f.now, self.py);
+        let expiry = now + 300.0;
+        match p.honeypot_backend.as_str() {
+            "memory" => {
+                let state = &self.engine.state;
+                py.detach(|| -> PyResult<()> {
+                    state.lock().map_err(err)?.honeypot.insert(id, (now, expiry));
+                    Ok(())
+                })?;
+            }
+            "csv" => {
+                let file = self.state_file("pipeline_state.csv");
+                csv::csv_kv_update(py, file, format!("honeypot_get:{id}"), Some(now.to_string()), Some(expiry), now)?;
+            }
+            _ => {
+                let cache = self.engine.honeypot_cache.as_ref().unwrap();
+                return Ok(cache.call_method1(py, "set_timestamp", (id, now, expiry, 300)).is_ok());
+            }
+        }
+        Ok(true)
+    }
+
+    /// Judges a posted form by when its page was loaded. None when the cache can't tell.
+    #[allow(clippy::type_complexity)]
+    fn form_decision(&self, id: String) -> PyResult<Option<(String, Option<String>, Option<i32>, Option<String>)>> {
+        let (p, f, py) = (&self.engine.profile, self.f, self.py);
+        let decide = |time| policy::policy_form(f.now, time, f.path.clone(), p.min_form_time, p.max_page_time);
+        Ok(Some(match p.honeypot_backend.as_str() {
+            "memory" => {
+                let state = &self.engine.state;
+                py.detach(|| -> PyResult<_> {
+                    // Read, evaluate and expire atomically: a concurrent GET
+                    // must not be removed by an older POST's expiry decision.
+                    let mut state = state.lock().map_err(err)?;
+                    let time = state.honeypot.get(&id).filter(|(_, expiry)| f.now <= *expiry).map(|(time, _)| *time);
+                    let decision = decide(time);
+                    if time.is_none() || decision.0 == "page_expired" {
+                        state.honeypot.remove(&id);
+                    }
+                    Ok(decision)
+                })?
+            }
+            "csv" => {
+                let (file, key) = (self.state_file("pipeline_state.csv"), format!("honeypot_get:{id}"));
+                let time = csv::csv_kv_get(py, file.clone(), key.clone(), f.now)?.and_then(|v| v.parse::<f64>().ok());
+                let decision = decide(time);
+                if decision.0 == "page_expired" {
+                    csv::csv_kv_update(py, file, key, None, None, f.now)?;
+                }
+                decision
+            }
+            // Do not delete a stale snapshot: a concurrent GET may have
+            // refreshed it. Cache TTL owns physical cleanup.
+            _ => match self.engine.cached_honeypot_time(py, &id, f.now) {
+                Ok(time) => decide(time),
+                Err(_) => return Ok(None),
+            },
+        }))
+    }
+}
+
+impl Stages for CsvStages<'_, '_> {
+    type Error = PyErr;
+
+    fn country(&mut self) -> PyResult<Option<Refusal>> {
+        let (p, f) = (&self.engine.profile, self.f);
+        let country = f.headers.get("AIWAF_COUNTRY").cloned().unwrap_or_default();
+        let decision = if self.engine.host() {
+            let dynamic = f.geo_countries.clone().unwrap_or_default();
+            policy::policy_geo(country, p.geo_allow.clone(), p.geo_block.clone(), dynamic)
+        } else {
+            let file = self.engine.file("geo_blocked_countries.csv");
+            csv::csv_geo_policy(self.py, file, country, p.geo_allow.clone(), p.geo_block.clone())?
+        };
+        Ok(decision.0.then(|| block(403, decision.2)))
+    }
+
+    fn blocklist(&mut self, stage: &'static str) -> PyResult<Option<Refusal>> {
+        if !self.engine.profile.ip_blocking || !self.engine.is_blocklisted(self.py, self.f)? {
+            return Ok(None);
+        }
+        let reason = if stage == pipeline::AI_ANOMALY { "IP blocklisted".into() } else { format!("IP blocklisted: {}", self.f.ip) };
+        Ok(Some(Refusal::once(403, reason).with_body(blocked_body())))
+    }
+
+    fn payload(&mut self) -> PyResult<Option<Refusal>> {
+        let (p, f) = (&self.engine.profile, self.f);
+        let refuse = |found: Finding| Refusal::once(found.status, found.rule.clone()).with_body(json!({"error":found.rule}));
+        if let Some(rule) = &f.route_rule {
+            return Ok(Some(refuse(Finding::new(403, rule.clone()))));
+        }
+        let (query, body, exhausted, schema) = (self.query, self.body, self.exhausted, self.engine.schema.as_ref());
+        let checked = self.py.detach(|| {
+            use aiwaf_core::route_risks::{Source, sent_as};
+            let query_text = if schema.is_some() { String::from_utf8_lossy(query) } else { "".into() };
+            let route = f.route_paths.iter().find(|path| schema.is_some_and(|schema| schema.routed(path))).unwrap_or(&f.path);
+            PayloadPolicy { sql_mode: &p.sql_mode, schema, schema_mode: &p.route_schema_mode, max_bytes: p.max_bytes }.check(
+                &Sent { method: &f.method, route_path: route, found_path: &f.path, query: &query_text, exhausted, deferred: false },
+                || {
+                    aiwaf_core::payload::inspect_sql(query, body, p.max_bytes, exhausted)
+                        .map(|(rule, status)| (Finding::new(status as u16, rule), Source::Payload))
+                        .or_else(|| {
+                            let headers = f.headers.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+                            pipeline::find_outside_body(headers, &f.path, p.max_bytes)
+                        })
+                },
+                || sent_as(f.headers.get("CONTENT_TYPE").map_or("", String::as_str), body),
+            )
+        });
+        self.schema_event = checked.event.map(|event| event.to_string());
+        self.sql_monitor = checked.monitored.map(|found| found.rule);
+        Ok(checked.refused.map(refuse))
+    }
+
+    fn keywords(&mut self) -> PyResult<Option<Refusal>> {
+        let (engine, p, f, py) = (self.engine, &self.engine.profile, self.f, self.py);
+        let mut dynamic = if !p.learning {
+            vec![]
+        } else if engine.host() {
+            f.dynamic_keywords.clone().unwrap_or_default()
+        } else {
+            csv::csv_read_set(py, engine.file("keywords.csv"), "keyword".into(), true)?
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        if p.learning && p.monitor {
+            let shadow = engine.state.lock().map_err(err)?.shadow_keywords.clone();
+            if !shadow.is_empty() {
+                let mut merged: HashSet<String> = dynamic.into_iter().collect();
+                merged.extend(shadow);
+                dynamic = merged.into_iter().collect();
+            }
+        }
+        // A stable subset replaces the old process-dependent Python set order.
+        dynamic.sort();
+        dynamic.truncate(p.top_n);
+        let keys = self
+            .query
+            .split(|b| *b == b'&')
+            .map(|part| decode(part.split(|b| *b == b'=').next().unwrap_or_default()).to_lowercase())
+            .collect();
+        let decision = policy::policy_keyword_flask(
+            py,
+            f.path.clone(),
+            String::from_utf8_lossy(self.query).into_owned(),
+            keys,
+            f.exists,
+            p.learning,
+            p.static_keywords.clone(),
+            dynamic.into_iter().collect(),
+            p.legitimate_keywords.clone(),
+            p.exempt_keywords.clone(),
+            p.safe_prefixes.clone(),
+            p.static_keywords.clone(),
+        );
+        if p.learning && !decision.1.is_empty() {
+            engine.learn(py, f, decision.1)?;
+        }
+        Ok(decision.0.map(|reason| block(403, reason)))
+    }
+
+    fn rate(&mut self) -> PyResult<Option<Refusal>> {
+        Ok(match self.rate_action()?.as_deref() {
+            None => Some(unavailable("temporarily_unavailable", "Rate cache unavailable")),
+            Some("flood_block") => Some(block(403, "Flood pattern".into())),
+            Some("throttle") => Some(Refusal {
+                blocklist: self.engine.profile.soft_block_blocklist,
+                ..Refusal::once(429, "Rate limit exceeded").with_body(json!({"error":"too_many_requests"}))
+            }),
+            Some(_) => None,
+        })
+    }
+
+    fn honeypot(&mut self) -> PyResult<Option<Refusal>> {
+        let f = self.f;
+        if self.engine.profile.skip_authenticated && self.authenticated {
+            return Ok(None);
+        }
+        let method_reason = if f.method == "GET"
+            && !self.accepts_get
+            && ["/create/", "/submit/", "/upload/", "/delete/", "/process/"].iter().any(|s| f.path.ends_with(s))
+        {
+            Some(format!("GET to obvious POST-only endpoint: {}", f.path))
+        } else if f.method == "POST" && !self.accepts_post {
+            Some(format!("POST to GET-only view: {}", f.path))
+        } else if !["GET", "POST", "HEAD", "OPTIONS"].contains(&f.method.as_str()) && !self.accepts_method {
+            Some(format!("{} to view that doesn't support it: {}", f.method, f.path))
+        } else {
+            None
+        };
+        if let Some(reason) = method_reason {
+            let message = format!("{} not allowed for {}", f.method, f.path);
+            return Ok(Some(block(405, reason).with_body(json!({"error":"blocked", "message":message}))));
+        }
+        let cache_failed = || unavailable("honeypot_cache_unavailable", "Honeypot cache unavailable");
+        // Keyed by address and page, so an API call after a page load isn't a form filled in too fast.
+        match pipeline::form_event(&f.method, &f.path, &f.headers) {
+            None => Ok(None),
+            Some(FormEvent::Loaded(page)) => Ok((!self.keep_form_time(format!("{}|{page}", f.ip))?).then(cache_failed)),
+            Some(FormEvent::Posted(page)) => {
+                let Some(decision) = self.form_decision(format!("{}|{page}", f.ip))? else {
+                    return Ok(Some(cache_failed()));
+                };
+                Ok(match decision.0.as_str() {
+                    "page_expired" => Some(
+                        Refusal::once(409, "Page expired")
+                            .with_body(json!({"error":"page_expired", "message":decision.3, "reload_required":true})),
+                    ),
+                    "block" => Some(block(403, decision.1.unwrap())),
+                    _ => None,
+                })
+            }
+        }
+    }
+
+    fn uuid(&mut self) -> PyResult<Option<Refusal>> {
+        let f = self.f;
+        match &f.uuid {
+            Some(uuid) if !uuid.is_empty() && !policy::policy_uuid(uuid.clone()) => {
+                let weight = self.engine.profile.uuid_malformed_weight;
+                let score = self.engine.uuid_score(self.py, &f.ip, f.now, weight)?;
+                Ok(Some(block(403, format!("UUID tampering score={score}"))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn headers(&mut self) -> PyResult<Option<Refusal>> {
+        let (p, f, limits) = (&self.engine.profile, self.f, &self.engine.header_limits);
+        if pipeline::skips_headers(&f.path, &p.header_skip_extensions, &p.header_skip_paths) {
+            return Ok(None);
+        }
+        let refusal = self.py.detach(|| {
+            pipeline::header_refusal(f.headers.get("AIWAF_CRAWLER").map(String::as_str), || {
+                let required = pipeline::required_headers(&f.method, &p.required_headers_by_method, &p.required_headers);
+                let min_score = if required.is_empty() { 0 } else { p.header_min_score };
+                validate_headers_full(&f.headers, required, min_score, limits)
+            })
+        });
+        Ok(refusal.map(|refusal| refusal.with_body(blocked_body())))
     }
 }
 
 #[cfg(test)]
 mod rate_address_tests {
-    #[test]
-    fn form_timing_is_keyed_by_page_and_only_for_form_posts() {
-        use super::{form_timing_key, is_form_post, referer_path};
-        use std::collections::HashMap;
-        assert_eq!(form_timing_key("203.0.113.5", "/Contact/?x=1"), "203.0.113.5|/contact");
-        assert_eq!(form_timing_key("203.0.113.5", ""), "203.0.113.5|/");
-        assert_eq!(referer_path("https://shop.example/contact?x=1"), Some("/contact?x=1"));
-        assert_eq!(referer_path("https://shop.example"), None);
-        assert_eq!(referer_path("/contact"), Some("/contact"));
-        let headers = |value: &str| HashMap::from([("CONTENT_TYPE".to_string(), value.to_string())]);
-        assert!(is_form_post(&headers("application/x-www-form-urlencoded; charset=utf-8")));
-        assert!(is_form_post(&headers("multipart/form-data; boundary=x")));
-        assert!(!is_form_post(&headers("application/json")));
-        assert!(!is_form_post(&HashMap::new()));
-    }
-
     use super::rate_limit_address;
 
     #[test]

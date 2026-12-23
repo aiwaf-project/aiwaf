@@ -12,6 +12,21 @@ pub const MAX_FORWARDED_FOR_LENGTH: usize = 4096;
 /// Only this many hops from the right are examined.
 pub const MAX_FORWARDED_FOR_ENTRIES: usize = 32;
 
+/// The address a rate limit counts by: an IPv6 address's /64 network, otherwise the address. A
+/// single machine is usually given a whole /64, so counting each IPv6 address on its own would let
+/// one client take a fresh address for every request.
+pub fn rate_limit_address(ip: &str) -> String {
+    let bare = ip.split('%').next().unwrap_or(ip);
+    match bare.parse::<Ipv6Addr>() {
+        Ok(address) if address.to_ipv4_mapped().is_none() => {
+            let s = address.segments();
+            let network = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+            format!("{}/64", network)
+        }
+        _ => ip.to_string(),
+    }
+}
+
 /// Trusted networks, parsed once into masks so each check is two integer operations.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedProxies {

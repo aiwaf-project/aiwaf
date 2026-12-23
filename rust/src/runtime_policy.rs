@@ -1,4 +1,5 @@
 //! Pure enforcement decisions. Framework request/session extraction stays in adapters.
+use aiwaf_core::pipeline;
 use pyo3::prelude::*;
 use regex::Regex;
 use std::{collections::HashSet, sync::OnceLock};
@@ -11,27 +12,17 @@ pub fn policy_rate(
     max_requests: i64,
     flood: i64,
 ) -> (String, usize, Vec<f64>) {
-    let mut trimmed: Vec<f64> = timestamps
-        .into_iter()
-        .filter(|t| now - t < window.max(1.0))
-        .collect();
-    trimmed.push(now);
-    let count = trimmed.len();
-    (
-        rate_action(count, max_requests, flood).to_owned(),
-        count,
-        trimmed,
-    )
+    let mut times = timestamps;
+    let count = pipeline::count_request(&mut times, now, window.max(1.0), None);
+    (rate_action(count, max_requests, flood).to_owned(), count, times)
 }
 
 /// The rate decision for a window that holds `count` requests, this one included.
 pub fn rate_action(count: usize, max_requests: i64, flood: i64) -> &'static str {
-    if count as i64 > flood {
-        "flood_block"
-    } else if count as i64 > max_requests {
-        "throttle"
-    } else {
-        "allow"
+    match pipeline::rate_decision(count, max_requests, flood) {
+        pipeline::Rate::Flood => "flood_block",
+        pipeline::Rate::Throttle => "throttle",
+        pipeline::Rate::Allow => "allow",
     }
 }
 
@@ -43,12 +34,7 @@ pub fn policy_geo(
     dynamic: HashSet<String>,
 ) -> (bool, String, String) {
     let country = country.trim().to_uppercase();
-    let blocked = !country.is_empty()
-        && if !allow.is_empty() {
-            !allow.contains(&country)
-        } else {
-            block.contains(&country) || dynamic.contains(&country)
-        };
+    let blocked = pipeline::country_refused(&country, &allow, &block, &dynamic);
     let reason = if blocked {
         format!("Geo blocked: {country}")
     } else {
@@ -70,38 +56,24 @@ pub fn policy_form(
         return ("allow".into(), None, None, None);
     };
     let elapsed = now - get_time;
-    if elapsed > max_time {
-        return (
+    let path = path.to_lowercase();
+    let login = ["/admin/login/", "/login/", "/accounts/login/", "/auth/login/", "/signin/"];
+    let minimum = if login.iter().any(|s| path.starts_with(s)) { 0.1 } else { min_time };
+    match pipeline::form_fault(elapsed, minimum, max_time) {
+        None => ("allow".into(), None, None, None),
+        Some(pipeline::FormFault::Expired) => (
             "page_expired".into(),
             None,
             Some(409),
             Some("Page has expired. Please reload and try again.".into()),
-        );
-    }
-    let path = path.to_lowercase();
-    let minimum = if [
-        "/admin/login/",
-        "/login/",
-        "/accounts/login/",
-        "/auth/login/",
-        "/signin/",
-    ]
-    .iter()
-    .any(|s| path.starts_with(s))
-    {
-        0.1
-    } else {
-        min_time
-    };
-    if elapsed < minimum {
-        return (
+        ),
+        Some(pipeline::FormFault::TooFast) => (
             "block".into(),
             Some(format!("Form submitted too quickly ({elapsed:.2}s)")),
             Some(403),
             None,
-        );
+        ),
     }
-    ("allow".into(), None, None, None)
 }
 
 #[pyfunction]

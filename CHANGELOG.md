@@ -10,10 +10,25 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.3 / aiwaf-rust 0.2.25 / WASM 0.2.20 — published; Node.js 1.4.4 — prepared
+## Python 1.4.3 / aiwaf-rust 0.2.25 / WASM 0.2.20 — published; WASM 0.2.21 / Node.js 1.4.4 — prepared
 
-- **Release note:** `js/package.json` and the lockfile now require `aiwaf-wasm` 0.2.20. Tag
-  `js-v1.4.4`. Java and PHP don't change.
+- **Release note:** tag `wasm-v0.2.21` first. Once `aiwaf-wasm` 0.2.21 is on npm, raise the minimum in
+  `js/package.json` to `^0.2.21` and update the lockfile, then tag `js-v1.4.4`. Python, Java and PHP
+  don't change.
+- **Security fix: Node.js native mode checks bodies as Python and regular mode do.** It had a check of its
+  own that read a plus sign as a space, so some attacks holding one weren't refused in a JSON body, a form
+  or a query. It now uses the shared check, which also stops some false alarms on raw JSON text. Needs
+  aiwaf-wasm 0.2.21.
+- **Security fix: Node.js native mode counts IPv6 rate limits by /64 network,** as Python, regular mode and
+  the shared Redis counter do. Each address had a count of its own, so a client could use a new one for every
+  request. Needs aiwaf-wasm 0.2.21.
+- **Behavior change in Node.js native mode: an injection no longer blocklists the address.** Only that request
+  is refused, as in Python and regular mode, so a false alarm doesn't lock anyone out for a day. The same goes for
+  inputs that don't fit a route's saved ones. Keywords, floods and the other checks still blocklist.
+- **The Python and Node.js engines share one request pipeline in Rust.** Each had its own copy of the order of the
+  checks and of the rules for payload findings, route schemas, countries, rate limits, form timing, crawlers,
+  headers and exempt paths. They're now in `aiwaf_core::pipeline`, so a fix reaches both. What is blocked doesn't
+  change. aiwaf-wasm has it from 0.2.21, and Python will from the next aiwaf-rust release.
 - **Multipart forms are read in Rust.** Python and Node.js each had their own copy of the code that
   finds a form's parts as an upload streams past, and of the rules for its boundary and for which parts
   are files. Both now use one in the engine, so they can't come to disagree. In a local test, checking a
@@ -21,7 +36,7 @@
   20% less in Node.js.
 - **A file name made only of non-ASCII spaces doesn't make a part a file.** Its content is checked as a
   text field, as it already was for an empty name.
-- **Python now requires `aiwaf-rust>=0.2.25`,** and Node.js needs `aiwaf-wasm` 0.2.20. With an older engine,
+- **Python now requires `aiwaf-rust>=0.2.25`,** and Node.js needs `aiwaf-wasm` 0.2.21. With an older engine,
   the request checks stop with a message that says what to install.
 - **Behavior change in Node.js: exempting `/` exempts only the home page,** as in Python. It turned AIWAF
   off for the whole site, in regular and native mode, from `AIWAF_EXEMPT_PATHS`, `exempt_paths` or a stored

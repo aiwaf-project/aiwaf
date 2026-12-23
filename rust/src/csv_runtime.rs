@@ -252,24 +252,6 @@ fn same_log_target(_file: &File, _path: &Path) -> bool {
     false
 }
 
-/// A request-log cell: one starting with =, +, -, @, a tab or a carriage return gets a leading
-/// apostrophe, so a spreadsheet shows it as text rather than running it, as PHP's and Java's logs
-/// do. "-" and negative numbers are kept.
-pub(crate) fn log_cell(value: &str) -> String {
-    let number = value.strip_prefix('-').is_some_and(|rest| {
-        let mut parts = rest.splitn(2, '.');
-        let whole = parts.next().unwrap_or("");
-        !whole.is_empty()
-            && whole.bytes().all(|b| b.is_ascii_digit())
-            && parts.next().is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) && value != "-" && !number {
-        format!("'{value}")
-    } else {
-        value.to_string()
-    }
-}
-
 fn cached_log_append(
     path: &str,
     headers: &[String],
@@ -314,7 +296,7 @@ fn cached_log_append(
             writer.write_record(headers).map_err(error)?;
         }
         writer
-            .write_record(row.iter().map(|cell| log_cell(cell)))
+            .write_record(row.iter().map(|cell| aiwaf_core::pipeline::log_cell(cell)))
             .map_err(error)?;
         writer.flush().map_err(error)?;
         if durable {
@@ -385,7 +367,7 @@ pub fn csv_log_append_uncached(
                 writer.write_record(headers).map_err(error)?;
             }
             writer
-                .write_record(row.iter().map(|cell| log_cell(cell)))
+                .write_record(row.iter().map(|cell| aiwaf_core::pipeline::log_cell(cell)))
                 .map_err(error)?;
             writer.flush().map_err(error)?;
         }

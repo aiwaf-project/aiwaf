@@ -3,6 +3,10 @@ use aiwaf_core::{
     HeaderLimits, IsolationForest, RecentEntryInput, analyze_recent_behavior, validate_headers_full,
     UserAgentLists, validate_headers_node, validate_headers_with_config_limits, validate_url,
 };
+use aiwaf_core::pipeline::{
+    self, AI_ANOMALY, EXEMPT_PATHS, Finding, FormEvent, FormFault, HONEYPOT, IP_KEYWORD_BLOCK, LEGITIMATE_KEYWORDS, PayloadPolicy,
+    Rate, Refusal, STAGES, Sent, Stages, log_cell,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,16 +16,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-pub const STAGES: [&str; 8] = [
-    "geo_block",
-    "ip_keyword_block",
-    "rate_limit",
-    "ai_anomaly",
-    "honeypot",
-    "uuid_tamper",
-    "header_validation",
-    "logging",
-];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
 pub const FEATURES: [&str; 25] = [
@@ -53,8 +47,6 @@ pub const FEATURES: [&str; 25] = [
     "location_types",
     "nested_paths",
 ];
-/// The refusal for a request whose User-Agent claims a search crawler DNS didn't confirm.
-const UNVERIFIED_CRAWLER_REASON: &str = "Suspicious user agent: unverified crawler";
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -143,30 +135,13 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             enabled: STAGES.map(str::to_owned).into(),
-            exempt_paths: vec![
-                "/health".into(),
-                "/robots.txt".into(),
-                "/sitemap.xml".into(),
-            ],
+            exempt_paths: EXEMPT_PATHS.map(str::to_owned).into(),
             exempt_ips: HashSet::new(),
             static_keywords: [".php", "xmlrpc", "wp-", ".env", ".git", ".bak", "shell"]
                 .map(str::to_owned)
                 .into(),
             dynamic_keywords: HashSet::new(),
-            legitimate_keywords: [
-                "profile",
-                "users",
-                "account",
-                "settings",
-                "dashboard",
-                "search",
-                "admin",
-                "login",
-                "register",
-                "api",
-            ]
-            .map(str::to_owned)
-            .into(),
+            legitimate_keywords: LEGITIMATE_KEYWORDS.map(str::to_owned).into(),
             exempt_keywords: vec![],
             allowed_path_keywords: vec![],
             learning: true,
@@ -292,12 +267,14 @@ struct Pending {
     would_status: u16,
     would_reason: String,
     would_stage: &'static str,
+    /// Whether the refusal adds the address to the blocklist.
+    blocklist: bool,
     apply: HashSet<String>,
     exempt: bool,
 }
 #[derive(Default)]
 struct Client {
-    rates: HashMap<String, VecDeque<f64>>,
+    rates: HashMap<String, Vec<f64>>,
     /// When each of the client's last few pages was loaded, for form timing.
     honey: Vec<(String, f64)>,
     uuid: VecDeque<(f64, usize)>,
@@ -328,45 +305,6 @@ struct Begin {
     /// Monitor-mode decision that would have blocked.
     #[serde(skip_serializing_if = "Option::is_none")]
     would_block: Option<WouldBlock>,
-}
-
-/// What a route schema review does to a finding in the profile's mode.
-enum Verdict {
-    Keep,
-    Clear,
-    Mismatch,
-    Unexpected,
-}
-
-/// Reviews a payload finding, by where it came from, against the route's saved inputs.
-fn reviewed(
-    schema: Option<&aiwaf_core::route_risks::RouteRisks>,
-    profile: &Profile,
-    r: &Request,
-    body: &Value,
-    found: Option<(&str, aiwaf_core::route_risks::Source)>,
-) -> (Verdict, Option<Value>) {
-    use aiwaf_core::route_risks::Review;
-    let Some(schema) = schema else { return (Verdict::Keep, None) };
-    let path = r.route_path.as_ref().filter(|path| schema.routed(path)).unwrap_or(&r.path);
-    let bytes = body_bytes(body);
-    // A body that the host's parser has read isn't text any more.
-    let sent = if body.is_string() { r.headers.get("CONTENT_TYPE").map_or("", String::as_str) } else { "" };
-    let sent = aiwaf_core::route_risks::sent_as(sent, &bytes);
-    let review = if profile.sql_mode == "monitor" {
-        schema.review_monitored(&r.method, path, &r.query, &sent, profile.max_bytes, found)
-    } else {
-        schema.review_found_method(&r.method, path, &r.query, &sent, profile.max_bytes, found)
-    };
-    let event = review.as_ref().map(|review| review.event(&profile.route_schema_mode, &r.method));
-    let enforce = profile.route_schema_mode == "enforce";
-    let verdict = match review {
-        Some(Review::Mismatch { .. }) if enforce => Verdict::Mismatch,
-        Some(Review::Unexpected { .. }) if enforce => Verdict::Unexpected,
-        Some(Review::Relax { .. }) if enforce => Verdict::Clear,
-        _ => Verdict::Keep,
-    };
-    (verdict, event)
 }
 
 /// A result with the route schema review's log line, when there is one.
@@ -486,109 +424,223 @@ fn is_login_path(p: &Profile, path: &str) -> bool {
 
 const FORM_PAGES_PER_CLIENT: usize = 8;
 
-fn page_key(page: &str) -> String {
-    let page = page.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_lowercase();
-    if page.is_empty() { "/".into() } else { page }
-}
-
-/// The path of a Referer, absolute or not; None when it has none.
-fn referer_path(referer: &str) -> Option<&str> {
-    let rest = match referer.find("://") {
-        Some(at) => &referer[at + 3..],
-        None if referer.starts_with('/') => return Some(referer),
-        None => return None,
-    };
-    rest.find('/').map(|at| &rest[at..])
-}
-
-/// Form timing, as PHP and Python time it: a GET records when its page was loaded, and only an
-/// HTML form post is timed, against the page it came from (its Referer, else the path posted to).
-/// A JSON or other API call isn't a form someone fills in, and a page load says nothing about
-/// how fast a form on another page was filled in.
-fn form_timing(c: &mut Client, p: &Profile, method: &str, path: &str, headers: &HashMap<String, String>, now: f64)
-    -> Option<(u16, &'static str)> {
-    if method == "GET" {
-        let key = page_key(path);
-        c.honey.retain(|(page, _)| *page != key);
-        c.honey.push((key, now));
-        if c.honey.len() > FORM_PAGES_PER_CLIENT {
-            c.honey.remove(0);
-        }
+/// Node.js's regular header check, then aiwaf-wasm's own check as its regular middleware
+/// runs it: the app's User-Agent cap, the same required headers (aiwaf-wasm's defaults when
+/// none are), and no protocol.
+fn node_headers(p: &Profile, limits: &HeaderLimits, lists: Option<&UserAgentLists>, r: &Request, required: &[String]) -> Option<String> {
+    if pipeline::skips_headers(&r.path, &p.header_skip_extensions, &p.header_skip_paths) {
         return None;
     }
-    let form = headers.get("CONTENT_TYPE").is_some_and(|value| {
-        let media = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        media == "application/x-www-form-urlencoded" || media == "multipart/form-data"
-    });
-    if method != "POST" || !form {
-        return None;
-    }
-    let page = headers.get("HTTP_REFERER").and_then(|value| referer_path(value)).unwrap_or(path);
-    let key = page_key(page);
-    let start = c.honey.iter().find(|(page, _)| *page == key).map(|(_, time)| *time)?;
-    let min = if is_login_path(p, path) { p.min_form_time.min(0.1) } else { p.min_form_time };
-    if now - start > p.max_page_time {
-        c.honey.retain(|(page, _)| *page != key);
-        return Some((409, "page_expired"));
-    }
-    if (now - start).max(0.0) < min {
-        return Some((403, "honeypot_too_fast"));
-    }
-    None
-}
-
-impl Engine {
-    /// Node.js's regular header check, then aiwaf-wasm's own check as its regular middleware
-    /// runs it: the app's User-Agent cap, the same required headers (aiwaf-wasm's defaults when
-    /// none are), and no protocol.
-    fn node_headers(&self, r: &Request, required: &[String]) -> Option<String> {
-        let p = &self.profile;
-        let path = r.path.to_lowercase();
-        if p.header_skip_extensions.iter().any(|ext| path.ends_with(ext.as_str()))
-            || p.header_skip_paths.iter().any(|prefix| path.starts_with(prefix.as_str()))
-        {
+    let wasm_check = |required: Option<Vec<String>>, min_score, limits: &HeaderLimits| {
+        if !p.header_wasm_check {
             return None;
         }
-        if p.header_policy == "node_ua" {
-            if !p.header_wasm_check {
-                return None;
+        let mut headers = r.headers.clone();
+        headers.remove("SERVER_PROTOCOL");
+        validate_headers_with_config_limits(&headers, required, Some(min_score), limits)
+    };
+    if p.header_policy == "node_ua" {
+        return wasm_check(Some(vec![]), 0, &HeaderLimits::default());
+    }
+    let min_score = if required.is_empty() { 0 } else { p.header_min_score };
+    validate_headers_node(&r.headers, required, min_score, limits, lists, r.user_agent_verdict.as_deref()).or_else(|| {
+        let limits = HeaderLimits { max_user_agent_length: limits.max_user_agent_length, ..HeaderLimits::default() };
+        wasm_check((!required.is_empty()).then(|| required.to_vec()), min_score, &limits)
+    })
+}
+
+/// The stages over this engine's state, for a request or for the body that comes after it. The reasons
+/// are the ones Node.js's adapter knows.
+struct MemoryStages<'a> {
+    profile: &'a Profile,
+    clients: &'a mut HashMap<String, Client>,
+    schema: Option<&'a aiwaf_core::route_risks::RouteRisks>,
+    header_limits: &'a HeaderLimits,
+    agent_lists: Option<&'a UserAgentLists>,
+    r: &'a Request,
+    body: &'a Value,
+    /// `body` came after the request, whose other parts were checked before it.
+    late: bool,
+    exhausted: bool,
+    authenticated: bool,
+    now: f64,
+    blocklisted: bool,
+    learned: Vec<&'a String>,
+    /// Window, limit and flood threshold for this path.
+    rate: (f64, usize, usize),
+    monitored: Option<Finding>,
+    event: Option<Value>,
+}
+
+impl Stages for MemoryStages<'_> {
+    type Error = std::convert::Infallible;
+
+    fn country(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        let (p, r) = (self.profile, self.r);
+        let stored = r.geo_countries.iter().flatten().map(|c| c.trim().to_uppercase()).collect();
+        let refused = pipeline::country_refused(&r.country.to_uppercase(), &p.geo_allow, &p.geo_block, &stored);
+        Ok(refused.then(|| Refusal::blocklisting(403, "geo_block")))
+    }
+
+    fn blocklist(&mut self, _stage: &'static str) -> Result<Option<Refusal>, Self::Error> {
+        Ok(self.blocklisted.then(|| Refusal::once(403, "blocklist")))
+    }
+
+    fn payload(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        use aiwaf_core::route_risks::{Source, sent_as};
+        let (p, r, body) = (self.profile, self.r, self.body);
+        if !self.late {
+            if let Some(rule) = validate_url(&r.path).or_else(|| validate_url(&r.query)) {
+                return Ok(Some(Refusal::blocklisting(403, rule)));
             }
-            let mut headers = r.headers.clone();
-            headers.remove("SERVER_PROTOCOL");
-            return validate_headers_with_config_limits(
-                &headers,
-                Some(vec![]),
-                Some(0),
-                &HeaderLimits::default(),
-            );
         }
-        let min_score = if required.is_empty() { 0 } else { p.header_min_score };
-        validate_headers_node(
-            &r.headers,
-            required,
-            min_score,
-            &self.header_limits,
-            self.agent_lists.as_ref(),
-            r.user_agent_verdict.as_deref(),
-        )
-        .or_else(|| {
-            if !p.header_wasm_check {
-                return None;
+        let route = r.route_path.as_ref().filter(|path| self.schema.is_some_and(|schema| schema.routed(path))).unwrap_or(&r.path);
+        let policy = PayloadPolicy { sql_mode: &p.sql_mode, schema: self.schema, schema_mode: &p.route_schema_mode, max_bytes: p.max_bytes };
+        let sent = Sent {
+            method: &r.method,
+            route_path: route,
+            found_path: route,
+            query: &r.query,
+            exhausted: self.exhausted,
+            deferred: r.defer_body,
+        };
+        let find = || {
+            if self.exhausted {
+                return Some((Finding::limit(), Source::Payload));
             }
-            let mut headers = r.headers.clone();
-            headers.remove("SERVER_PROTOCOL");
-            validate_headers_with_config_limits(
-                &headers,
-                (!required.is_empty()).then(|| required.to_vec()),
-                Some(min_score),
-                &HeaderLimits {
-                    max_user_agent_length: self.header_limits.max_user_agent_length,
-                    ..HeaderLimits::default()
-                },
-            )
+            if self.late {
+                return inspect(&[body], p.max_bytes).map(|found| (found, Source::Payload));
+            }
+            inspect(&[&Value::String(r.query.clone()), body, &r.parsed_query], p.max_bytes)
+                .map(|found| (found, Source::Payload))
+                .or_else(|| {
+                    // Cookies, the Referer and other headers, as in Python and Node.js.
+                    let headers = r.headers.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+                    pipeline::find_outside_body(headers, &r.path, p.max_bytes)
+                })
+        };
+        let checked = policy.check(&sent, find, || {
+            // A body that the host's parser has read isn't text any more.
+            let kind = if body.is_string() { r.headers.get("CONTENT_TYPE").map_or("", String::as_str) } else { "" };
+            sent_as(kind, &body_bytes(body)).into_owned().into()
+        });
+        self.monitored = checked.monitored;
+        self.event = checked.event;
+        // Refuses the request alone, as in Python and regular mode, so a false alarm doesn't lock
+        // anyone out.
+        Ok(checked.refused.map(|found| Refusal::once(found.status, found.rule)))
+    }
+
+    fn keywords(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        let (p, path) = (self.profile, &self.r.path);
+        let refused = !p.legitimate_keywords.iter().any(|s| path.trim_matches('/') == s) && keyword_hit(p, path, &self.learned);
+        Ok(refused.then(|| Refusal::blocklisting(403, "keyword")))
+    }
+
+    fn rate(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        let (p, r) = (self.profile, self.r);
+        let (window, max, flood) = self.rate;
+        // An IPv6 address counts with the rest of its /64 network.
+        let c = self.clients.entry(aiwaf_core::client_ip::rate_limit_address(&r.ip)).or_default();
+        c.last = r.now;
+        let count = if let Some(count) = r.rate_count {
+            count
+        } else {
+            let path = rate_path(&r.path);
+            let bucket = pipeline::rate_bucket(p.rate_key_mode == "ip", &path, window, p.rate_window);
+            // Bound path buckets even for a single hostile client.
+            if c.rates.len() >= p.max_history && !c.rates.contains_key(&*bucket) {
+                return Ok(Some(Refusal::once(429, "rate_bucket_limit")));
+            }
+            pipeline::count_request(c.rates.entry(bucket.into_owned()).or_default(), r.now, window, Some(flood))
+        };
+        Ok(match pipeline::rate_decision(count, max as i64, flood as i64) {
+            Rate::Flood => Some(Refusal::blocklisting(403, "flood")),
+            Rate::Throttle => Some(Refusal::once(429, "rate_limit")),
+            Rate::Allow => None,
         })
     }
 
+    fn honeypot(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        let (p, r) = (self.profile, self.r);
+        if r.defer_body {
+            // Checked with the body.
+            return Ok(None);
+        }
+        if !p.allowed_methods.is_empty() && !p.allowed_methods.contains(&r.method) {
+            return Ok(Some(Refusal::once(405, "method_not_allowed")));
+        }
+        if r.method == "GET" && is_post_only(p, &r.path) {
+            return Ok(Some(Refusal::once(405, "get_post_only")));
+        }
+        let filled = |value: &Value| !value.is_null() && value != false && value != "" && value != 0;
+        if !p.honeypot_field.is_empty() && self.body.get(&p.honeypot_field).is_some_and(filled) {
+            return Ok(Some(Refusal::blocklisting(403, "honeypot_field")));
+        }
+        if p.skip_authenticated && self.authenticated {
+            return Ok(None);
+        }
+        let now = self.now;
+        let pages = &mut self.clients.entry(r.ip.clone()).or_default().honey;
+        match pipeline::form_event(&r.method, &r.path, &r.headers) {
+            None => Ok(None),
+            Some(FormEvent::Loaded(key)) => {
+                pages.retain(|(page, _)| *page != key);
+                pages.push((key, now));
+                if pages.len() > FORM_PAGES_PER_CLIENT {
+                    pages.remove(0);
+                }
+                Ok(None)
+            }
+            Some(FormEvent::Posted(key)) => {
+                let Some(loaded) = pages.iter().find(|(page, _)| *page == key).map(|(_, time)| *time) else { return Ok(None) };
+                let min = if is_login_path(p, &r.path) { p.min_form_time.min(0.1) } else { p.min_form_time };
+                Ok(pipeline::form_fault((now - loaded).max(0.0), min, p.max_page_time).map(|fault| match fault {
+                    FormFault::Expired => {
+                        pages.retain(|(page, _)| *page != key);
+                        Refusal::once(409, "page_expired")
+                    }
+                    FormFault::TooFast => Refusal::blocklisting(403, "honeypot_too_fast"),
+                }))
+            }
+        }
+    }
+
+    fn uuid(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        static UUID: OnceLock<Regex> = OnceLock::new();
+        let r = self.r;
+        let Some(id) = r.path.strip_prefix(&self.profile.uuid_prefix).map(|rest| rest.trim_end_matches('/')) else { return Ok(None) };
+        if id.contains('/') {
+            return Ok(None);
+        }
+        let valid = UUID.get_or_init(|| {
+            Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap()
+        });
+        Ok(if !valid.is_match(id) {
+            Some(Refusal::blocklisting(403, "uuid_malformed"))
+        } else if r.uuid_exists == Some(false) {
+            // The record doesn't exist: blocked, as the regular middleware's resolver check does.
+            Some(Refusal::blocklisting(403, "uuid_not_found"))
+        } else {
+            None
+        })
+    }
+
+    fn headers(&mut self) -> Result<Option<Refusal>, Self::Error> {
+        let (p, r) = (self.profile, self.r);
+        let refusal = pipeline::header_refusal(r.crawler.as_deref(), || {
+            let required = pipeline::required_headers(&r.method, &p.required_headers_by_method, &p.required_headers);
+            if p.header_policy == "python" {
+                validate_headers_full(&r.headers, required, p.header_min_score, self.header_limits)
+            } else {
+                node_headers(p, self.header_limits, self.agent_lists, r, required)
+            }
+        });
+        Ok(refusal.map(|refusal| Refusal { reason: format!("header:{}", refusal.reason), ..refusal }))
+    }
+}
+
+impl Engine {
     pub fn new(profile: &str) -> Result<Self, String> {
         let mut p: Profile = serde_json::from_str(profile).map_err(|e| e.to_string())?;
         if p.enabled.iter().any(|s| !STAGES.contains(&s.as_str())) {
@@ -679,12 +731,7 @@ impl Engine {
             max_header_count: p.header_max_count,
             max_user_agent_length: p.header_max_user_agent,
             max_accept_length: p.header_max_accept,
-            blocked_user_agents: p
-                .blocked_user_agents
-                .iter()
-                .map(|agent| agent.trim().to_lowercase())
-                .filter(|agent| !agent.is_empty())
-                .collect(),
+            blocked_user_agents: pipeline::blocked_user_agents(&p.blocked_user_agents),
             count_http_prefix: !p.header_bytes_without_prefix,
             extra_suspicious: Vec::new(),
         };
@@ -719,14 +766,6 @@ impl Engine {
             header_limits,
             agent_lists,
         })
-    }
-    /// Reviews a payload finding, by where it came from, against the route's saved inputs.
-    fn reviewed(
-        &self,
-        r: &Request,
-        found: Option<(&str, aiwaf_core::route_risks::Source)>,
-    ) -> (Verdict, Option<Value>) {
-        reviewed(self.schema.as_ref(), &self.profile, r, &r.body, found)
     }
     pub fn set_model(&mut self, model: IsolationForest) -> Result<(), String> {
         let state = model.to_state();
@@ -774,11 +813,12 @@ impl Engine {
         let result = if self.profile.sql_mode == "off" {
             None
         } else {
-            inspect(&value, self.profile.max_bytes)
+            let inputs = value.as_array().map_or_else(|| vec![&value], |inputs| inputs.iter().collect());
+            inspect(&inputs, self.profile.max_bytes)
         };
         let monitor = self.profile.sql_mode == "monitor";
         Ok(result
-            .map(|(status, rule)| {
+            .map(|Finding { status, rule }| {
                 if monitor {
                     json!({"status":status,"rule":rule,"mode":"monitor"})
                 } else {
@@ -845,21 +885,12 @@ impl Engine {
                     // Whole segments: /health covers /health and /health/live, not /healthcare.
                     // / alone is only the home page.
                     let base = p.trim_end_matches('/');
-                    if base.is_empty() { !p.is_empty() && r.path == "/" } else {
-                        r.path == base || r.path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
-                    }
+                    if base.is_empty() { !p.is_empty() && r.path == "/" } else { pipeline::under(&r.path, base) }
                 });
         if exempt {
             apply.retain(|s| s == "logging");
         }
         let host = self.profile.policy_store == "host";
-        let stored_countries: HashSet<String> = r
-            .geo_countries
-            .take()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| c.trim().to_uppercase())
-            .collect();
         let host_keywords: Vec<String> = r
             .dynamic_keywords
             .take()
@@ -889,219 +920,38 @@ impl Engine {
         } else {
             self.is_blocked(&r.ip, r.now)
         };
-        let mut status = 0u16;
-        let mut reason = String::new();
-        let mut stage: &'static str = "";
-        let mut monitor = None;
-        let mut schema = None;
-        let p = &self.profile;
-        let country = r.country.to_uppercase();
-        if apply.contains("geo_block")
-            && !country.is_empty()
-            && (if p.geo_allow.is_empty() {
-                p.geo_block.contains(&country) || stored_countries.contains(&country)
-            } else {
-                !p.geo_allow.contains(&country)
-            })
-        {
-            status = 403;
-            reason = "geo_block".into();
-            stage = "geo_block";
-        }
-        if status == 0 && apply.contains("ip_keyword_block") {
-            if blocklisted {
-                status = 403;
-                reason = "blocklist".into();
-            } else if let Some(k) = validate_url(&r.path).or_else(|| validate_url(&r.query)) {
-                status = 403;
-                reason = k.into();
-            } else if p.sql_mode != "off" || self.schema.is_some() {
-                use aiwaf_core::route_risks::Source;
-                // The route's saved inputs have a mode of their own.
-                let found: Option<(u16, String, Source)> = if p.sql_mode == "off" {
-                    None
-                } else if r.payload_exhausted {
-                    Some((413, "payload_inspection_limit".into(), Source::Payload))
-                } else if let Some((s, k)) =
-                    inspect(&json!([r.query, r.body, r.parsed_query]), p.max_bytes)
-                {
-                    Some((s, k.into(), Source::Payload))
-                } else if let Some((k, s)) = aiwaf_core::payload::inspect_sql_headers(
-                    r.headers
-                        .iter()
-                        .map(|(name, value)| (name.as_str(), value.as_str())),
-                    p.max_bytes,
-                ) {
-                    // Cookies, the Referer and other headers, as in Python and Node.js.
-                    Some((s as _, k, Source::Headers))
-                } else {
-                    aiwaf_core::payload::inspect_sql_path(&r.path, p.max_bytes)
-                        .map(|(k, s)| (s as _, k, Source::Path))
-                };
-                // The route's saved inputs review the finding: see AIWAF_ROUTE_SCHEMA_MODE. A
-                // deferred body is reviewed when it's inspected.
-                let (verdict, event) = if r.payload_exhausted || (r.defer_body && found.is_none()) {
-                    (Verdict::Keep, None)
-                } else {
-                    self.reviewed(
-                        &r,
-                        found.as_ref().filter(|(s, _, _)| *s == 403).map(|(_, k, source)| (k.as_str(), *source)),
-                    )
-                };
-                schema = event;
-                let finding = match verdict {
-                    Verdict::Keep => found.map(|(s, k, _)| (s, k)),
-                    Verdict::Clear => None,
-                    Verdict::Mismatch => Some((403, "schema_type_mismatch".into())),
-                    Verdict::Unexpected => Some((403, "schema_unexpected_input".into())),
-                };
-                match finding {
-                    Some((_, rule)) if p.sql_mode == "monitor" && !aiwaf_core::route_risks::schema_rule(&rule) => monitor = Some(rule),
-                    Some((s, rule)) => {
-                        status = s;
-                        reason = rule;
-                    }
-                    None => {}
-                }
-            }
-            if status == 0
-                && !p
-                    .legitimate_keywords
-                    .iter()
-                    .any(|s| r.path.trim_matches('/') == s)
-                && keyword_hit(p, &r.path, &learned)
-            {
-                status = 403;
-                reason = "keyword".into();
-            }
-            if status != 0 {
-                stage = "ip_keyword_block";
-            }
-        }
-        let c = self.clients.entry(r.ip.clone()).or_default();
-        c.last = r.now;
-        if status == 0 && apply.contains("rate_limit") {
-            // Per address, a route with its own window keeps its own count: one shared list
-            // would be cut to each request's window, so a long window never filled.
-            let key = if p.rate_key_mode == "ip" {
-                if rate_window == p.rate_window {
-                    String::new()
-                } else {
-                    format!("w{rate_window}")
-                }
-            } else {
-                rate_path(&r.path)
-            };
-            if let Some(burst) = r.rate_count {
-                if burst > rate_flood {
-                    status = 403;
-                    reason = "flood".into();
-                } else if burst > rate_max {
-                    status = 429;
-                    reason = "rate_limit".into();
-                }
-            // Bound path buckets even for a single hostile client.
-            } else if c.rates.len() >= p.max_history && !c.rates.contains_key(&key) {
-                status = 429;
-                reason = "rate_bucket_limit".into();
-            } else {
-                let times = c.rates.entry(key).or_default();
-                while times.front().is_some_and(|t| r.now - *t >= rate_window) {
-                    times.pop_front();
-                }
-                // A denied flood cannot grow an unbounded timestamp list.
-                if times.len() <= rate_flood {
-                    times.push_back(r.now);
-                }
-                let burst = times.len();
-                if burst > rate_flood {
-                    status = 403;
-                    reason = "flood".into();
-                } else if burst > rate_max {
-                    status = 429;
-                    reason = "rate_limit".into();
-                }
-            }
-            if status != 0 {
-                stage = "rate_limit";
-            }
-        }
-        if status == 0 && apply.contains("ai_anomaly") && blocklisted {
-            status = 403;
-            reason = "blocklist".into();
-            stage = "ai_anomaly";
-        }
-        if status == 0 && apply.contains("honeypot") && !r.defer_body {
-            if !p.allowed_methods.is_empty() && !p.allowed_methods.contains(&r.method) {
-                status = 405;
-                reason = "method_not_allowed".into();
-            } else if r.method == "GET" && is_post_only(p, &r.path) {
-                status = 405;
-                reason = "get_post_only".into();
-            } else if !p.honeypot_field.is_empty()
-                && r.body
-                    .get(&p.honeypot_field)
-                    .is_some_and(|v| !v.is_null() && v != false && v != "" && v != 0)
-            {
-                status = 403;
-                reason = "honeypot_field".into();
-            } else if !(p.skip_authenticated && r.authenticated) {
-                if let Some((found, rule)) = form_timing(c, p, &r.method, &r.path, &r.headers, r.now) {
-                    status = found;
-                    reason = rule.into();
-                }
-            }
-            if status != 0 {
-                stage = "honeypot";
-            }
-        }
-        if status == 0 && apply.contains("uuid_tamper") && r.path.starts_with(&p.uuid_prefix) {
-            let uid = r.path[p.uuid_prefix.len()..].trim_end_matches('/');
-            static UUID: OnceLock<Regex> = OnceLock::new();
-            let valid = UUID.get_or_init(|| {
-                Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-                    .unwrap()
-            });
-            if !uid.contains('/') && !valid.is_match(uid) {
-                status = 403;
-                reason = "uuid_malformed".into();
-            } else if !uid.contains('/') && r.uuid_exists == Some(false) {
-                // The record doesn't exist: blocked, as the regular middleware's resolver check does.
-                status = 403;
-                reason = "uuid_not_found".into();
-            }
-            if status != 0 {
-                stage = "uuid_tamper";
-            }
-        }
-        if status == 0 && apply.contains("header_validation") {
-            let required = p
-                .required_headers_by_method
-                .get(&r.method.to_uppercase())
-                .unwrap_or(&p.required_headers);
-            let found = match r.crawler.as_deref() {
-                Some("verified") => None,
-                Some("unverified") => Some(UNVERIFIED_CRAWLER_REASON.to_string()),
-                _ if p.header_policy != "python" => self.node_headers(&r, required),
-                _ => validate_headers_full(&r.headers, required, p.header_min_score, &self.header_limits),
-            };
-            if let Some(k) = found {
-                status = 403;
-                reason = format!("header:{k}");
-                stage = "header_validation";
-            }
-        }
-        // A User-Agent alone refuses the request but doesn't blocklist the address: it is easy
-        // to get wrong (an unverified crawler, a script) and easy to change.
-        let blocklisted_new = status == 403
-            && reason != "blocklist"
-            && !reason.starts_with("header:Suspicious user agent");
-        let expires_at = r.now + p.block_duration;
+        self.clients.entry(r.ip.clone()).or_default().last = r.now;
+        let body = r.body.take();
+        let mut stages = MemoryStages {
+            profile: &self.profile,
+            clients: &mut self.clients,
+            schema: self.schema.as_ref(),
+            header_limits: &self.header_limits,
+            agent_lists: self.agent_lists.as_ref(),
+            r: &r,
+            body: &body,
+            late: false,
+            exhausted: r.payload_exhausted,
+            authenticated: r.authenticated,
+            now: r.now,
+            blocklisted,
+            learned,
+            rate: (rate_window, rate_max, rate_flood),
+            monitored: None,
+            event: None,
+        };
+        let Ok(refused) = pipeline::run(&apply, &mut stages);
+        let (monitor, schema) = (stages.monitored.map(|found| found.rule), stages.event);
+        let (stage, refusal) = refused.unwrap_or(("", Refusal::once(0, "")));
+        // The adapter knows the first blocklist check by its stage in the profile.
+        let stage = if stage == pipeline::BLOCKLIST { IP_KEYWORD_BLOCK } else { stage };
+        let Refusal { status, reason, blocklist: blocklisted_new, .. } = refusal;
+        let expires_at = r.now + self.profile.block_duration;
         if blocklisted_new {
             self.blocks.insert(r.ip.clone(), expires_at);
         }
         let (out_status, out_reason, would_status, would_reason, would_stage, would_block) =
-            if p.monitor && status != 0 {
+            if self.profile.monitor && status != 0 {
                 (
                     0u16,
                     String::new(),
@@ -1120,8 +970,8 @@ impl Engine {
                 (status, reason, 0u16, String::new(), "", None)
             };
         // Only response facts are retained; streaming responses must not pin request payloads.
-        r.body = Value::Null;
         r.parsed_query = Value::Null;
+        r.geo_countries = None;
         // Deferred schema inspection still needs the query, including on bodyless GETs.
         // Release it in inspect_body rather than pinning it for the response lifetime.
         if !r.defer_body || out_status != 0 || would_status != 0 {
@@ -1139,6 +989,7 @@ impl Engine {
                 would_status,
                 would_reason,
                 would_stage,
+                blocklist: blocklisted_new,
                 apply,
                 exempt,
             },
@@ -1190,84 +1041,61 @@ impl Engine {
         } else {
             serde_json::from_str(payload).map_err(|e| e.to_string())?
         };
-        let mut finding = None;
-        let mut monitored = None;
-        let mut schema = None;
-        let mut inspect_stage: &'static str = "";
-        let off = self.profile.sql_mode == "off";
-        if item.apply.contains("ip_keyword_block") && (!off || self.schema.is_some()) {
-            finding = if off {
-                None
-            } else if limit || exhausted {
-                Some((413, "payload_inspection_limit"))
-            } else {
-                inspect(&json!([body]), self.profile.max_bytes)
-            };
-            if !(limit || exhausted) && self.schema.is_some() {
-                // The deferred body, reviewed against the route's saved inputs.
-                let found = finding.filter(|(s, _)| *s == 403).map(|(_, k)| (k, aiwaf_core::route_risks::Source::Payload));
-                let (verdict, event) = reviewed(self.schema.as_ref(), &self.profile, &item.request, &body, found);
-                schema = event;
-                match verdict {
-                    Verdict::Keep => {}
-                    Verdict::Clear => finding = None,
-                    Verdict::Mismatch => finding = Some((403, "schema_type_mismatch")),
-                    Verdict::Unexpected => finding = Some((403, "schema_unexpected_input")),
-                }
-            }
-            if self.profile.sql_mode == "monitor" && !finding.is_some_and(|(_, rule)| aiwaf_core::route_risks::schema_rule(rule)) {
-                monitored = finding.take();
-            } else if finding.is_some() {
-                inspect_stage = "ip_keyword_block";
-            }
+        let mut stages = MemoryStages {
+            profile: &self.profile,
+            clients: &mut self.clients,
+            schema: self.schema.as_ref(),
+            header_limits: &self.header_limits,
+            agent_lists: self.agent_lists.as_ref(),
+            r: &item.request,
+            body: &body,
+            late: true,
+            exhausted: limit || exhausted,
+            authenticated,
+            now,
+            blocklisted: false,
+            learned: vec![],
+            rate: (0.0, 0, 0),
+            monitored: None,
+            event: None,
+        };
+        let mut refused = None;
+        if item.apply.contains(IP_KEYWORD_BLOCK) {
+            let Ok(found) = stages.payload();
+            refused = found.map(|refusal| (IP_KEYWORD_BLOCK, refusal));
         }
+        if refused.is_none() && item.apply.contains(HONEYPOT) {
+            let Ok(found) = stages.honeypot();
+            refused = found.map(|refusal| (HONEYPOT, refusal));
+        }
+        let (monitored, schema) = (stages.monitored, stages.event);
         item.request.query.clear();
-        if finding.is_none() && item.apply.contains("honeypot") {
-            let r = &item.request;
-            let p = &self.profile;
-            let c = self.clients.entry(r.ip.clone()).or_default();
-            if !p.allowed_methods.is_empty() && !p.allowed_methods.contains(&r.method) {
-                finding = Some((405, "method_not_allowed"));
-            } else if r.method == "GET" && is_post_only(p, &r.path) {
-                finding = Some((405, "get_post_only"));
-            } else if !p.honeypot_field.is_empty()
-                && body
-                    .get(&p.honeypot_field)
-                    .is_some_and(|v| !v.is_null() && v != false && v != "" && v != 0)
-            {
-                finding = Some((403, "honeypot_field"));
-            } else if !(p.skip_authenticated && authenticated) {
-                finding = form_timing(c, p, &r.method, &r.path, &r.headers, now);
-            }
-            if finding.is_some() {
-                inspect_stage = "honeypot";
-            }
-        }
-        if let Some((status, rule)) = finding {
+        if let Some((stage, Refusal { status, reason: rule, blocklist, .. })) = refused {
             let expires_at = now + self.profile.block_duration;
-            if status == 403 {
+            if blocklist {
                 self.blocks.insert(item.request.ip.clone(), expires_at);
             }
             if self.profile.monitor {
                 item.would_status = status;
-                item.would_reason = rule.into();
-                item.would_stage = inspect_stage;
+                item.would_reason = rule.clone();
+                item.would_stage = stage;
                 let wb = json!({
                     "would_block": {
                         "status": status,
                         "reason": rule,
-                        "stage": inspect_stage,
-                        "blocklist": (status == 403).then(|| item.request.ip.clone()),
-                        "expires_at": (status == 403).then_some(expires_at),
+                        "stage": stage,
+                        "blocklist": blocklist.then(|| item.request.ip.clone()),
+                        "expires_at": blocklist.then_some(expires_at),
                     }
                 });
                 return Ok(with_schema(wb, schema).to_string());
             }
             item.status = status;
-            item.reason = rule.into();
+            item.blocklist = blocklist;
+            item.reason = rule.clone();
             return Ok(with_schema(json!({"status":status,"rule":rule}), schema).to_string());
         }
-        if let Some((status, rule)) = monitored {
+        if let Some(Finding { status, rule }) = monitored {
             return Ok(with_schema(json!({"status":status,"rule":rule,"mode":"monitor"}), schema).to_string());
         }
         // A cleared finding or a log line alone: the adapter logs it and lets the request through.
@@ -1295,10 +1123,7 @@ impl Engine {
         let host = self.profile.policy_store == "host";
         let c = self.clients.entry(r.ip.clone()).or_default();
         c.last = now;
-        let mut block = if item.status == 403
-            && item.reason != "blocklist"
-            && !item.reason.starts_with("header:Suspicious user agent")
-        {
+        let mut block = if item.status == 403 && item.blocklist {
             Some((
                 item.reason.clone(),
                 self.blocks
@@ -1332,7 +1157,7 @@ impl Engine {
                 block = Some((
                     "uuid_repeated_404".into(),
                     now + self.profile.block_duration,
-                    "uuid_tamper",
+                    pipeline::UUID_TAMPER,
                 ));
             }
         }
@@ -1390,7 +1215,7 @@ impl Engine {
                     )
                     .is_some_and(|s| s.should_block)
                 {
-                    block = Some(("ai_anomaly".into(), now + self.profile.block_duration, "ai_anomaly"));
+                    block = Some(("ai_anomaly".into(), now + self.profile.block_duration, AI_ANOMALY));
                 }
             }
             if self.profile.learning
@@ -1481,25 +1306,9 @@ impl Engine {
         json!({"native":true,"engine":"wasm","monitor":self.profile.monitor,"model":self.model.is_some(),"processed_requests":self.processed,"model_predictions":self.predictions,"clients":self.clients.len(),"pending":self.pending.len(),"blocked":self.blocks.len(),"learned_keywords":self.learned.len()}).to_string()
     }
 }
-/// A request-log row: a cell starting with =, +, -, @, a tab or a carriage return gets a leading
-/// apostrophe, so a spreadsheet shows it as text rather than running it, as PHP's and Java's logs
-/// do. "-" and negative numbers are kept.
+/// A request-log row, with no cell a spreadsheet would run.
 fn log_row(values: &[String]) -> String {
     csv_row(&values.iter().map(|v| log_cell(v)).collect::<Vec<_>>())
-}
-pub(crate) fn log_cell(value: &str) -> String {
-    let number = value.strip_prefix('-').is_some_and(|rest| {
-        let mut parts = rest.splitn(2, '.');
-        let whole = parts.next().unwrap_or("");
-        !whole.is_empty()
-            && whole.bytes().all(|b| b.is_ascii_digit())
-            && parts.next().is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) && value != "-" && !number {
-        format!("'{value}")
-    } else {
-        value.to_string()
-    }
 }
 fn csv_row(values: &[String]) -> String {
     values
@@ -1515,212 +1324,58 @@ fn csv_row(values: &[String]) -> String {
         .join(",")
         + "\n"
 }
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let h = (bytes[i + 1] as char).to_digit(16);
-            let l = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(h), Some(l)) = (h, l) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-fn json_value(tree: aiwaf_core::payload::JsonTree) -> Value {
-    use aiwaf_core::payload::JsonTree;
-    match tree {
-        JsonTree::Scalar => Value::Null,
-        JsonTree::Text(text) => Value::String(text),
-        JsonTree::Array(items) => Value::Array(items.into_iter().map(json_value).collect()),
-        // A name that is there again goes into another object, kept under U+FFFD in the first.
-        JsonTree::Object(items) => {
-            let mut objects = vec![serde_json::Map::new()];
-            let mut seen: HashMap<String, usize> = HashMap::new();
-            for (key, value) in items {
-                let count = seen.entry(key.clone()).or_default();
-                if *count == objects.len() {
-                    objects.push(serde_json::Map::new());
-                }
-                objects[*count].insert(key, json_value(value));
-                *count += 1;
-            }
-            let mut first = objects.remove(0);
-            if !objects.is_empty() {
-                let mut name = "\u{fffd}".to_owned();
-                while first.contains_key(&name) {
-                    name.push('\u{fffd}');
-                }
-                first.insert(name, Value::Array(objects.into_iter().map(Value::Object).collect()));
-            }
-            Value::Object(first)
+/// Checks a list of inputs, as in [query, body, parsed query], each with the check Python and regular
+/// mode use. A body the host has parsed is checked as the JSON it stands for.
+fn inspect(inputs: &[&Value], max_bytes: usize) -> Option<Finding> {
+    /// The bytes of the text in a value, which count toward the budget.
+    fn size(value: &Value) -> usize {
+        match value {
+            Value::String(text) => form_bytes(text).len(),
+            Value::Array(items) => items.iter().map(size).sum(),
+            Value::Object(items) => items.iter().map(|(key, value)| key.len() + size(value)).sum(),
+            _ => 0,
         }
     }
-}
-/// Checks a list of inputs, as in [query, body, parsed query]. Only one of these strings can be a
-/// multipart form: a form-shaped value inside a body is the application's text.
-fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
-    fn visit(
-        v: &Value,
-        depth: usize,
-        nodes: &mut usize,
-        bytes: &mut usize,
-        max: usize,
-        dropped: bool, // Whether bytes that aren't UTF-8 were taken out already.
-        nested: &mut aiwaf_core::payload::Nested,
-    ) -> Option<(u16, &'static str)> {
-        *nodes += 1;
-        if *nodes > 4096 || depth > 16 {
-            return Some((413, "payload_inspection_limit"));
+    /// Whether a text holds a zero byte, as sent or in the JSON it is. They're ordinary in a file,
+    /// and refused anywhere else.
+    fn zero(value: &Value, whole: bool) -> bool {
+        match value {
+            Value::String(text) => {
+                if let Some(parts) = whole.then(|| aiwaf_core::payload::multipart_parts(&form_bytes(text))).flatten() {
+                    return parts.iter().any(|part| part.headers.contains('\0') || !part.file && part.content.contains(&0));
+                }
+                text.contains('\0')
+                    || text.contains("\\u0000") && serde_json::from_str(text).is_ok_and(|inner: Value| zero(&inner, false))
+            }
+            Value::Array(items) => items.iter().any(|item| zero(item, false)),
+            Value::Object(items) => items.iter().any(|(key, value)| key.contains('\0') || zero(value, false)),
+            _ => false,
         }
-        match v {
-            Value::String(s) => {
-                let raw = if depth == 1 && !dropped { form_bytes(s) } else { s.as_bytes().into() };
-                *bytes += raw.len();
-                if *bytes > max {
-                    return Some((413, "payload_inspection_limit"));
-                }
-                // A multipart form, part by part: its shape, then each text field as one value.
-                // Zero bytes are ordinary in a file, and refused anywhere else.
-                let form = if depth == 1 && !dropped { aiwaf_core::payload::multipart_parts(&raw) } else { None };
-                if let Some(parts) = form {
-                    let unreadable = aiwaf_core::payload::unreadable_form(&parts);
-                    for part in parts {
-                        if part.headers.contains('\0') || !part.file && part.content.contains(&0) {
-                            return Some((403, "content_nul_byte"));
-                        }
-                        if let Some(rule) = aiwaf_core::payload::part_rule(&part) {
-                            return Some((403, rule));
-                        }
-                        if !part.file {
-                            if let Some((rule, status)) = aiwaf_core::payload::inspect_field(&part.content, max * 2, nested) {
-                                return Some((status as u16, rule));
-                            }
-                        }
-                    }
-                    if unreadable {
-                        return Some((413, "payload_inspection_limit"));
-                    }
-                    return None;
-                }
-                if s.contains('\0') {
-                    return Some((403, "content_nul_byte"));
-                }
-                let normalized = decode(&decode(s));
-                // Read as it was sent when that works: decoded, a %22 in a string would end it.
-                let candidates = if normalized == *s { vec![s.as_str()] } else { vec![s.as_str(), &normalized] };
-                let mut parsed = false;
-                for text in &candidates {
-                    if parsed || !aiwaf_core::payload::starts_as_json(text) {
-                        continue;
-                    }
-                    match aiwaf_core::payload::parse_json(text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')) {
-                        Ok(Some(tree)) => {
-                            parsed = true;
-                            if let Some(k) = visit(&json_value(tree), depth + 1, nodes, bytes, max, dropped, nested) {
-                                return Some(k);
-                            }
-                        }
-                        Err(()) => return Some((413, "payload_inspection_limit")),
-                        Ok(None) => (),
-                    }
-                }
-                if !parsed {
-                    // Records, as in NDJSON, and a raw form's fields that hold JSON, each with counts of its own.
-                    let mut documents = aiwaf_core::payload::documents_either_way(s, &normalized, depth == 1);
-                    if depth == 1 {
-                        documents.extend(aiwaf_core::payload::field_documents(s).into_iter().map(|document| (document, false)));
-                    }
-                    nested.allow(s);
-                    for (document, quoted) in documents {
-                        match nested.enter(&document, dropped, quoted) {
-                            Ok(true) => (),
-                            Ok(false) => continue,
-                            Err(()) => return Some((413, "payload_inspection_limit")),
-                        }
-                        let found = visit(&Value::String(document), depth + 1, &mut 0, &mut 0, max * 2, dropped, nested);
-                        nested.leave();
-                        if found.is_some() {
-                            return found;
-                        }
-                    }
-                }
-                // XML and HTML by their values too, for text a parser would decode or join.
-                if depth == 1 && (aiwaf_core::payload::unreadable_xml(s) || aiwaf_core::payload::unreadable_xml(&normalized)) {
-                    return Some((413, "payload_inspection_limit"));
-                }
-                for value in aiwaf_core::payload::document_values(s, &normalized).unwrap_or_default() {
-                    if let Some(rule) = aiwaf_core::payload::text_rule(&value, &decode(&decode(&value)), false) {
-                        return Some((403, rule));
-                    }
-                }
-                // Each form field on its own too, as in data=rO0AB... or __proto__[x]=1.
-                if let Some(rule) = aiwaf_core::rce::classify_fields(s).or_else(|| aiwaf_core::rce::classify(&normalized)) {
-                    return Some((403, rule));
-                }
-                if let Some(rule) = aiwaf_core::sql::classify_fields(&normalized) {
-                    return Some((403, rule));
-                }
-                // Bytes that aren't UTF-8, which some applications drop: see payload::text_rule. Once
-                // only, and with counts of its own, as the text was counted.
-                if !dropped && normalized.contains('\u{fffd}') {
-                    let text = Value::String(normalized.replace('\u{fffd}', ""));
-                    if let Some(k) = visit(&text, depth, &mut 0, &mut 0, max, true, nested) {
-                        return Some(k);
-                    }
-                }
-            }
-            Value::Array(items) => {
-                for v in items {
-                    if let Some(k) = visit(v, depth + 1, nodes, bytes, max, dropped, nested) {
-                        return Some(k);
-                    }
-                }
-            }
-            Value::Object(items) => {
-                // {"__proto__": {...}} or {"constructor": {"prototype": {...}}}.
-                let named = |items: &serde_json::Map<String, Value>, name: &str| items.keys().any(|key| aiwaf_core::payload::without_invalid(key) == name);
-                if !nested.is_quoted()
-                    && (named(items, "__proto__")
-                        || items.iter().any(|(key, value)| {
-                            aiwaf_core::payload::without_invalid(key) == "constructor" && value.as_object().is_some_and(|c| named(c, "prototype"))
-                        }))
-                {
-                    return Some((403, "rce_prototype_pollution"));
-                }
-                for (k, v) in items {
-                    if let Some(k) = visit(
-                        &Value::String(k.clone()),
-                        depth + 1,
-                        nodes,
-                        bytes,
-                        max,
-                        dropped,
-                        nested,
-                    )
-                    .or_else(|| visit(v, depth + 1, nodes, bytes, max, dropped, nested))
-                    {
-                        return Some(k);
-                    }
-                }
-            }
-            _ => {}
-        }
-        None
     }
-    visit(value, 0, &mut 0, &mut 0, max_bytes, false, &mut Default::default())
+    if inputs.iter().map(|input| size(input)).sum::<usize>() > max_bytes {
+        return Some(Finding::limit());
+    }
+    if inputs.iter().any(|input| zero(input, true)) {
+        return Some(Finding::new(403, "content_nul_byte"));
+    }
+    inputs.iter().filter(|input| !input.is_null()).find_map(|input| {
+        let bytes = body_bytes(input);
+        // The check counts a document and then its values. The text was counted above, so the budget
+        // leaves room for both.
+        aiwaf_core::payload::inspect_sql(b"", &bytes, max_bytes + 2 * bytes.len(), false)
+            .map(|(rule, status)| Finding::new(status as u16, rule))
+    })
 }
 
 #[cfg(test)]
 mod dropped_byte_tests {
     use super::*;
+
+    /// A list is the request's inputs, and anything else a single one.
+    fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, String)> {
+        let inputs = value.as_array().map_or_else(|| vec![value], |inputs| inputs.iter().collect());
+        super::inspect(&inputs, max_bytes).map(|found| (found.status, found.rule))
+    }
 
     #[test]
     fn text_with_invalid_bytes_is_checked_once_more() {
@@ -1798,6 +1453,11 @@ fn rate_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A list is the request's inputs, and anything else a single one.
+    fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, String)> {
+        let inputs = value.as_array().map_or_else(|| vec![value], |inputs| inputs.iter().collect());
+        super::inspect(&inputs, max_bytes).map(|found| (found.status, found.rule))
+    }
     fn request(ip: &str, path: &str, method: &str, now: f64, body: Value) -> String {
         json!({"ip":ip,"path":path,"method":method,"now":now,"body":body,"query":"","headers":{"HTTP_USER_AGENT":"Mozilla/5.0 Chrome/130 Safari/537.36","HTTP_ACCEPT":"text/html","HTTP_ACCEPT_LANGUAGE":"en","HTTP_ACCEPT_ENCODING":"gzip","HTTP_CONNECTION":"keep-alive"},"country":"","exists":true,"authenticated":false}).to_string()
     }
@@ -1917,6 +1577,58 @@ mod tests {
         assert!(effects["block"]["expires_at"].as_f64().unwrap() > 2.0);
         assert!(effects["keyword"].is_null());
         assert!(Engine::new(r#"{"policy_store":"redis"}"#).is_err());
+    }
+    #[test]
+    fn the_body_check_keeps_a_plus_and_the_size_limit() {
+        for attack in ["'+(SELECT 1)+'", "YmFzaCAtaSA+JiAvZGV2L3RjcC8xMC4wLjAuMS80NDQ0IDA+JjE="] {
+            for input in [json!(["", {"q": attack}, null]), json!(["", null, {"q": attack}]), json!(["", {"a": [{"b": attack}]}, null]), json!(["", attack, null])] {
+                assert_eq!(inspect(&input, 65536).map(|found| found.0), Some(403), "{input}");
+            }
+        }
+        // Ordinary code in a parsed value isn't read together with JSON's own quotes.
+        for text in ["type: 'RegExp'", "const fn = match(\"/*splat\");"] {
+            assert_eq!(inspect(&json!(["", {"q": text}, null]), 65536), None, "{text}");
+        }
+        // The text sent counts once, however much JSON needs to escape in it.
+        for unit in ["a", "\"", "\n"] {
+            assert_eq!(inspect(&json!(["", {"q": unit.repeat(65535)}, null]), 65536), None, "{unit:?}");
+            assert_eq!(inspect(&json!(["", {"q": unit.repeat(65536)}, null]), 65536).unwrap().0, 413, "{unit:?}");
+        }
+        assert_eq!(inspect(&json!(["", {"q": "{\"a\":\"b\\u0000\"}"}, null]), 65536).unwrap().1, "content_nul_byte");
+    }
+    #[test]
+    fn a_payload_finding_refuses_the_request_alone() {
+        for deferred in [false, true] {
+            let mut e = Engine::new(r#"{"enabled":["ip_keyword_block"],"exempt_paths":[],"block_duration":60}"#).unwrap();
+            let attack = json!({"q": "' OR 1=1--"});
+            let mut r: Value = serde_json::from_str(&request("203.0.113.70", "/a", "POST", 1.0, if deferred { Value::Null } else { attack.clone() })).unwrap();
+            r["defer_body"] = json!(deferred);
+            let d = begin(&mut e, r.to_string());
+            let status = if deferred {
+                serde_json::from_str::<Value>(&e.inspect_body(d["context"].as_str().unwrap(), &attack.to_string(), false, false, 1.0).unwrap()).unwrap()["status"].clone()
+            } else {
+                d["status"].clone()
+            };
+            assert_eq!(status, 403);
+            let effects = finish(&mut e, &d, 403, 1.0);
+            assert!(effects["block"].is_null() && effects["block_csv"].is_null(), "{effects}");
+            assert_eq!(begin(&mut e, request("203.0.113.70", "/a", "GET", 2.0, Value::Null))["status"], 0);
+            // A keyword still blocklists.
+            let d = begin(&mut e, request("203.0.113.70", "/.env", "GET", 3.0, Value::Null));
+            assert_eq!(finish(&mut e, &d, 403, 3.0)["block"]["reason"], "keyword");
+            assert_eq!(begin(&mut e, request("203.0.113.70", "/a", "GET", 4.0, Value::Null))["reason"], "blocklist");
+        }
+    }
+    #[test]
+    fn addresses_in_one_ipv6_network_share_a_rate_limit() {
+        for mode in ["ip", "ip_path"] {
+            let profile = json!({"enabled":["rate_limit"], "exempt_paths":[], "rate_max": 2, "rate_flood": 3, "rate_key_mode": mode});
+            let mut e = Engine::new(&profile.to_string()).unwrap();
+            let mut status = |ip: &str| begin(&mut e, request(ip, "/a", "GET", 1.0, Value::Null))["status"].clone();
+            assert_eq!(["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4"].map(&mut status), [0, 0, 429, 403]);
+            // Another network, and IPv4 addresses, have counts of their own.
+            assert_eq!(["2001:db8:0:1::1", "203.0.113.1", "203.0.113.2", "203.0.113.3"].map(&mut status), [0, 0, 0, 0]);
+        }
     }
     #[test]
     fn a_shared_rate_count_replaces_the_local_count() {

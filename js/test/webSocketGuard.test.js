@@ -80,10 +80,14 @@ test('one message can be checked directly, and the package exports the guards', 
   expect(inspectMessage('x;id')).toMatchObject({ rule: 'rce_command_injection', status: 403 });
   expect(inspectMessage('hello')).toBeNull();
   expect(inspectMessage({ a: 1 })).toBeNull();
-  const engine = jest.spyOn(require('../lib/wasmChecks').get(), 'sql_inspect');
+  // The engine is an ES module, whose functions can't be replaced, so the guard gets a copy.
+  const checks = require('../lib/wasmChecks');
+  const engine = checks.get();
+  const inspected = jest.fn(engine.sql_inspect);
+  const get = jest.spyOn(checks, 'get').mockReturnValue({ ...engine, sql_inspect: inspected });
   expect(inspectMessage(Buffer.alloc(1000000, 65))).toEqual({ rule: 'payload_inspection_limit', status: 413 });
-  expect(engine.mock.calls[0][1]).toHaveLength(65537);
-  engine.mockRestore();
+  expect(inspected.mock.calls[0][1]).toHaveLength(65537);
+  get.mockRestore();
   const cyclic = {};
   cyclic.self = cyclic;
   expect(inspectMessage(cyclic)).toEqual({ rule: 'payload_inspection_limit', status: 413 });

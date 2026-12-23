@@ -46,7 +46,7 @@ Python 1.4.3, Node.js 1.4.4, Java 1.4.3 and Rust/Python 0.2.25 are the next rele
 | Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.3` | Django, Flask, and FastAPI protection |
 | Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.4` | Express and Node framework middleware |
 | Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.25` | Native Python acceleration and JSON model inference |
-| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.20` | Rust detection and model primitives for JavaScript |
+| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.21` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
@@ -1754,6 +1754,9 @@ options carried over unchanged, then every one that didn't, with the reason, wri
 returns the converted `config`, ready for `aiwaf.native()`, with its `report()`, `notes` and
 `differences()`, without starting anything.
 
+A request refused for what it sent, such as an injection, doesn't blocklist its address, as in
+the regular middleware.
+
 By default blocks and learned keywords stay in the adapter's own files (below). To share
 them with the regular middleware and its CLI, pass `stores: 'regular'`. The adapter
 then uses Node's regular blocklist, exemption, dynamic keyword and geo stores, from the
@@ -2378,7 +2381,7 @@ Release versions and tags must match the relevant manifest.
 | Python `aiwaf` | `pyproject.toml` | `python-v1.4.3` | `python-publish.yml` |
 | npm `aiwaf` | `js/package.json` | `js-v1.4.4` | `npm-publish.yml` |
 | PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.25` | `rust-publish.yml` |
-| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.20` | `wasm-publish.yml` |
+| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.21` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
@@ -2388,7 +2391,7 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
 The next release is Python `aiwaf 1.4.3`, npm `aiwaf 1.4.4`, `aiwaf-rust 0.2.25` and
-`aiwaf-wasm 0.2.20`: multipart forms are read by one scanner in Rust. Publish the two engines first.
+`aiwaf-wasm 0.2.21`: multipart forms are read by one scanner in Rust. Publish the two engines first.
 
 Before it came Python `aiwaf 1.4.2`, npm `aiwaf 1.4.3`, Java `aiwaf-java 1.4.3` and
 `aiwaf-rust 0.2.24`: rate limits count an IPv6 client by its /64 network, and Java judges

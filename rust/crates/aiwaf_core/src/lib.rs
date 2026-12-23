@@ -2496,6 +2496,7 @@ pub mod client_ip;
 mod fuzz_smoke;
 pub mod multipart;
 pub mod payload;
+pub mod pipeline;
 pub mod rce;
 mod rce_bench;
 pub mod route_risks;

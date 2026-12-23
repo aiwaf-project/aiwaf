@@ -3,7 +3,7 @@
 // The SQL check and route checks run in aiwaf-wasm, which Node.js requires, as Python requires
 // aiwaf-rust. There is no JavaScript copy. Call load() once before the first check.
 const NEEDED = ['sql_inspect', 'sql_inspect_headers', 'sql_inspect_path', 'sql_tokenizer', 'route_rule', 'RouteRiskChecker', 'MultipartScanner', 'multipart_boundary'];
-const MESSAGE = "AIWAF's request checks need aiwaf-wasm 0.2.20 or newer. Run: npm install aiwaf-wasm@^0.2.20";
+const MESSAGE = "AIWAF's request checks need aiwaf-wasm 0.2.21 or newer. Run: npm install aiwaf-wasm@^0.2.21";
 
 let pending = null;
 let loaded = null;

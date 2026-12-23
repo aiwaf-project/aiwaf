@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aiwaf-wasm"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "aiwaf_core",
  "getrandom",

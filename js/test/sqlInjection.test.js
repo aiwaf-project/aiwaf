@@ -185,12 +185,16 @@ describe('remote code execution in request values', () => {
   });
 
   test('a raw body over the budget is refused before the engine copies it', () => {
-    const readings = jest.spyOn(require('../lib/wasmChecks').get(), 'body_readings');
+    // The engine is an ES module, whose functions can't be replaced, so the check gets a copy.
+    const checks = require('../lib/wasmChecks');
+    const engine = checks.get();
+    const readings = jest.fn(engine.body_readings);
+    const loaded = jest.spyOn(checks, 'loadedModule').mockReturnValue({ ...engine, body_readings: readings });
     const sent = size => inspect({ body: Buffer.alloc(size, 97), headers: { 'content-type': 'application/json' } });
     expect(sent(65536)).toBeNull();
     expect(readings).toHaveBeenCalledTimes(1);
     expect(sent(65537)).toMatchObject({ rule: 'payload_inspection_limit', status: 413 });
     expect(readings).toHaveBeenCalledTimes(1);
-    readings.mockRestore();
+    loaded.mockRestore();
   });
 });

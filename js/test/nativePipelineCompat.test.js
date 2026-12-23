@@ -30,7 +30,7 @@ test('an engine without the multipart scanner fails at startup, not on each uplo
   const open = jest.spyOn(fs, 'openSync');
   const close = jest.spyOn(fs, 'closeSync');
   try {
-    await expect(createNative({ dataDir: temp(), manifestPath: path.join(temp(), 'missing.json') })).rejects.toThrow('need aiwaf-wasm 0.2.20 or newer');
+    await expect(createNative({ dataDir: temp(), manifestPath: path.join(temp(), 'missing.json') })).rejects.toThrow('need aiwaf-wasm 0.2.21 or newer');
     expect(open).toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
   } finally { mockWithoutScanner = false; open.mockRestore(); close.mockRestore(); }
