@@ -10,10 +10,9 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.3 / Node.js 1.4.4 / aiwaf-rust 0.2.25 / WASM 0.2.20 — prepared
+## Python 1.4.3 / aiwaf-rust 0.2.25 / WASM 0.2.20 — published; Node.js 1.4.4 — prepared
 
-- **Release note:** tag `rust-v0.2.25` and `wasm-v0.2.20` first. Once `aiwaf-wasm` 0.2.20 is on npm, raise
-  the minimum in `js/package.json` to `^0.2.20` and update the lockfile, then tag `python-v1.4.3` and
+- **Release note:** `js/package.json` and the lockfile now require `aiwaf-wasm` 0.2.20. Tag
   `js-v1.4.4`. Java and PHP don't change.
 - **Multipart forms are read in Rust.** Python and Node.js each had their own copy of the code that
   finds a form's parts as an upload streams past, and of the rules for its boundary and for which parts
