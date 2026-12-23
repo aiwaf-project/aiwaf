@@ -1,3 +1,5 @@
+import os
+
 from flask import request, g, has_request_context
 from .storage import is_ip_allowlisted, get_path_exemptions
 from aiwaf.core.defaults import DEFAULT_EXEMPT_PATHS_FLASK
@@ -17,12 +19,12 @@ def _csv_exemption_signature(data_dir, ip, path):
     stamps = []
     for filename in (ALLOWLIST_CSV, PATH_EXEMPTIONS_CSV):
         try:
-            meta = (data_dir / filename).stat()
+            meta = os.stat(os.path.join(data_dir, filename))
         except FileNotFoundError:
             return None
         stamps.append((meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns))
     configured = current_app.config.get('AIWAF_EXEMPT_PATHS', get_default_exempt_paths())
-    return (str(data_dir), ip, path, tuple(sorted(str(p) for p in configured)), tuple(stamps))
+    return (data_dir, ip, path, tuple(configured), tuple(stamps))
 
 def get_ip():
     return extract_ip_from_flask_request(request)
@@ -37,7 +39,7 @@ def is_exempt(request):
         from aiwaf.core.storage_ops import ensure_csv_files
         from aiwaf.core.storage_schema import CSV_HEADERS, ALLOWLIST_CSV
         from flask import current_app
-        data_dir = Path(_get_data_dir())
+        data_dir = str(_get_data_dir())
         path = normalize_path(request.path) if request.path else ''
         reuse = has_request_context() and current_app.config.get('AIWAF_CSV_REQUEST_CACHE', True)
         signature = _csv_exemption_signature(data_dir, ip, path) if reuse else None
@@ -45,9 +47,9 @@ def is_exempt(request):
         if signature is not None and cached is not None and cached[0] == signature:
             result = cached[1]
         else:
-            ensure_csv_files(data_dir, CSV_HEADERS)
+            ensure_csv_files(Path(data_dir), CSV_HEADERS)
             before = _csv_exemption_signature(data_dir, ip, path) if reuse else None
-            result = native(str(data_dir / ALLOWLIST_CSV), ip, path,
+            result = native(os.path.join(data_dir, ALLOWLIST_CSV), ip, path,
                             native_path_rules(get_exempt_paths()))
             after = _csv_exemption_signature(data_dir, ip, path) if reuse else None
             if reuse and before is not None and before == after:

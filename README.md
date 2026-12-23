@@ -39,14 +39,14 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.4.2, Node.js 1.4.3, Java 1.4.3 and Rust/Python 0.2.24 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.4.3, Node.js 1.4.4, Java 1.4.3 and Rust/Python 0.2.25 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
-| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.2` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.3` | Express and Node framework middleware |
-| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.24` | Native Python acceleration and JSON model inference |
-| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.19` | Rust detection and model primitives for JavaScript |
+| Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.3` | Django, Flask, and FastAPI protection |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.4` | Express and Node framework middleware |
+| Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.25` | Native Python acceleration and JSON model inference |
+| WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.20` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
 
 Supported framework integrations include Django, Flask, FastAPI, Express, Fastify, Hapi, Koa, NestJS, Next.js API routes, AdonisJS, Sails.js, Spring MVC, and Jakarta Servlet.
@@ -502,6 +502,10 @@ and `AIWAF_PATH_MANIFEST` from the environment.
   `AIWAF_SQL_INJECTION_MODE=off`, but then a body over the inspection limit isn't refused. Strict
   inputs and type checks work with that setting too, except on the fields of a multipart form. Headers,
   cookies and multipart uploads aren't checked.
+- **Large raw bodies in Node.js:** with `AIWAF_SQL_INJECTION_MODE` set to `off` or `monitor`, a large body
+  that `express.raw()` or `express.text()` read before AIWAF isn't refused, so the route checks read all of
+  it. WebAssembly memory grows to several times the body's size and isn't returned until the process
+  restarts. The parser's own `limit` is what caps this, so keep it as low as the route allows.
 - **Unlinked findings:** `init` reports findings it can't tie to a manifest route, and those
   get no route-specific checks. Handlers are matched by path or function name, so routes
   missing from the manifest, or reused function names in Node.js, can stay unlinked.
@@ -733,9 +737,6 @@ pip install "aiwaf[django]"
 pip install "aiwaf[flask]"
 pip install "aiwaf[fastapi]"
 
-# Backward-compatible alias; Python 1.3.0 already installs aiwaf-rust
-pip install "aiwaf[rust]"
-
 # Node.js middleware
 npm install aiwaf
 
@@ -767,8 +768,8 @@ Java 1.4.2, after it is published to Maven Central:
 
 The Python package requires Python 3.10 or newer. Framework dependencies are optional, so install only the extra needed by the application.
 
-Python 1.4.2 requires `aiwaf-rust>=0.2.24`; the `rust` extra remains an installation
-alias. Publish the matching Rust wheel with `NativeCSVPipeline` support before
+Python 1.4.3 requires `aiwaf-rust>=0.2.25` and installs it, so the old `rust` extra is gone: use
+`pip install aiwaf`. Publish the matching Rust wheel with `NativeCSVPipeline` support before
 the Python release. The Rust release workflow builds Linux x86_64/aarch64,
 musl x86_64, macOS x86_64/arm64 and Windows x86_64 wheels and checks the native
 pipeline API. Windows and WSL builds are checked locally; the other wheel
@@ -1209,6 +1210,9 @@ Python adapters use flat `AIWAF_*` settings or their equivalent constructor opti
 | GeoIP | `AIWAF_GEO_BLOCK_ENABLED`, `AIWAF_GEO_BLOCK_COUNTRIES`, `AIWAF_GEO_ALLOW_COUNTRIES` |
 | Exemptions | `AIWAF_EXEMPT_PATHS`, `AIWAF_EXEMPT_STATIC`, `AIWAF_EXEMPT_KEYWORDS`, `AIWAF_ALLOWED_PATH_KEYWORDS` |
 | Models | `AIWAF_MODEL_PATH`, `AIWAF_MODEL_STORAGE`, `AIWAF_MODEL_STORAGE_FALLBACK` |
+
+A path in `AIWAF_EXEMPT_PATHS` covers itself and everything below it: `/health` covers `/health/live`
+but not `/healthz`. `/` covers only the home page. To turn AIWAF off, don't install its middleware.
 
 The folders the app serves static files from are exempt without being listed, read from the
 app itself: Django's `STATIC_URL` and `MEDIA_URL` (when they are paths on the same site), Flask's
@@ -2326,7 +2330,7 @@ Do not train directly on unreviewed sensitive request bodies or authentication h
 Create a Python environment, install all adapters, then install Node dependencies:
 
 ```bash
-python -m pip install -e ".[django,flask,fastapi,rust,telemetry]"
+python -m pip install -e ".[django,flask,fastapi,telemetry]"
 python -m pip install pytest pytest-cov coverage httpx
 npm ci --prefix js
 python aiwaf_test.py --coverage
@@ -2371,10 +2375,10 @@ Release versions and tags must match the relevant manifest.
 
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
-| Python `aiwaf` | `pyproject.toml` | `python-v1.4.2` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.4.3` | `npm-publish.yml` |
-| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.24` | `rust-publish.yml` |
-| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.19` | `wasm-publish.yml` |
+| Python `aiwaf` | `pyproject.toml` | `python-v1.4.3` | `python-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.4.4` | `npm-publish.yml` |
+| PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.25` | `rust-publish.yml` |
+| npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.20` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
 
 Python and Rust publish to PyPI with trusted publishing. The npm workflows use npm trusted publishing and stage packages for approval. Configure the trusted publisher with organization `aiwaf-project`, repository `aiwaf`, the exact workflow filename, and the environment used by that workflow.
@@ -2383,7 +2387,10 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is Python `aiwaf 1.4.2`, npm `aiwaf 1.4.3`, Java `aiwaf-java 1.4.3` and
+The next release is Python `aiwaf 1.4.3`, npm `aiwaf 1.4.4`, `aiwaf-rust 0.2.25` and
+`aiwaf-wasm 0.2.20`: multipart forms are read by one scanner in Rust. Publish the two engines first.
+
+Before it came Python `aiwaf 1.4.2`, npm `aiwaf 1.4.3`, Java `aiwaf-java 1.4.3` and
 `aiwaf-rust 0.2.24`: rate limits count an IPv6 client by its /64 network, and Java judges
 exemptions by the path the servlet container serves and reads every `X-Forwarded-For` line. npm
 `aiwaf 1.4.2` and Java 1.4.3 confirm search crawlers and AI bots by the IP ranges their

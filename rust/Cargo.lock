@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aiwaf-wasm"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "aiwaf_core",
  "getrandom",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aiwaf_rust"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "aiwaf_core",
  "csv",

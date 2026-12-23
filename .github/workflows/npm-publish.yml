@@ -31,6 +31,20 @@ jobs:
       - name: Use current npm CLI
         run: npm install --global npm@latest
 
+      # The tests below run against WASM built from source, so they can't notice this.
+      - name: Check that the package requires an aiwaf-wasm its code accepts
+        run: |
+          node -e '
+          const needed = /aiwaf-wasm@\^([\d.]+)/.exec(require("./lib/wasmChecks").MESSAGE)[1];
+          const declared = {
+            "package.json": require("./package.json").dependencies["aiwaf-wasm"].replace("^", ""),
+            "package-lock.json": require("./package-lock.json").packages["node_modules/aiwaf-wasm"].version,
+          };
+          const older = version => version.localeCompare(needed, "en", { numeric: true }) < 0;
+          const wrong = Object.keys(declared).filter(file => older(declared[file]));
+          if (wrong.length) throw new Error(`aiwaf-wasm ${needed} is needed, but ${wrong.map(file => `${file} has ${declared[file]}`).join(" and ")}`);
+          '
+
       - name: Install dependencies
         run: npm ci
 

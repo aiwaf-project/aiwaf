@@ -139,7 +139,8 @@ function inspectMessage(data, options = {}) {
   const { maxBytes } = settings(options);
   const bytes = messageBytes(data);
   if (bytes === null) return { rule: 'payload_inspection_limit', status: 413 };
-  return JSON.parse(wasmChecks.get().sql_inspect(EMPTY, asText(bytes), maxBytes));
+  // One byte over the budget is refused as the whole message is, without copying it all to the engine.
+  return JSON.parse(wasmChecks.get().sql_inspect(EMPTY, asText(bytes).subarray(0, maxBytes + 1), maxBytes));
 }
 
 function report(logger, mode, path, finding) {

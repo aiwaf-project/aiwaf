@@ -23,7 +23,7 @@ def test_setup_py():
         setup_call = next(node for node in ast.walk(ast.parse(content))
                           if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'setup')
         required = ast.literal_eval(next(item.value for item in setup_call.keywords if item.arg == 'install_requires'))
-        assert 'aiwaf-rust>=0.2.24' in required
+        assert 'aiwaf-rust>=0.2.25' in required
         
         print(" setup.py configuration is correct")
         assert True
@@ -49,7 +49,7 @@ def test_pyproject_toml():
         assert 'flask =' in content
         assert 'fastapi =' in content
         assert 'django =' in content
-        assert 'rust =' in content
+        assert 'rust =' not in content
         assert 'aiwaf-rust>=' in content
         
         print(" pyproject.toml configuration is correct")

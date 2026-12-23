@@ -366,6 +366,42 @@ pub fn route_rule(sink: &str, value: &str) -> Option<String> {
     aiwaf_core::route_risks::rule_for(sink, value)
 }
 
+/// The boundary a multipart form's Content-Type names, or undefined when parsers could disagree on it.
+#[wasm_bindgen]
+pub fn multipart_boundary(content_type: &str) -> Option<Vec<u8>> {
+    aiwaf_core::multipart::boundary(content_type)
+}
+
+/// Reads a multipart form's parts as the body streams past. `feed` returns what to act on, in
+/// order: a part to check, as a form of its own, or null for something that can't be checked.
+/// `fields` gives each part, and `inspect` leaves out those in which `sql_inspect` finds nothing.
+/// A file without a Content-Type is always given, in pieces, since formidable reads it as text.
+#[wasm_bindgen]
+pub struct MultipartScanner {
+    inner: aiwaf_core::multipart::Scanner,
+}
+
+#[wasm_bindgen]
+impl MultipartScanner {
+    #[wasm_bindgen(constructor)]
+    pub fn new(boundary: &[u8], max_bytes: usize, fields: bool, inspect: bool) -> MultipartScanner {
+        let options = aiwaf_core::multipart::Options { fields, inspect, untyped: true };
+        MultipartScanner { inner: aiwaf_core::multipart::Scanner::new(boundary, max_bytes, options) }
+    }
+
+    pub fn feed(&mut self, data: &[u8]) -> js_sys::Array {
+        use aiwaf_core::multipart::Event;
+        self.inner
+            .feed(data)
+            .iter()
+            .map(|event| match event {
+                Event::Form(form) => JsValue::from(js_sys::Uint8Array::from(form.as_slice())),
+                Event::Limit => JsValue::NULL,
+            })
+            .collect()
+    }
+}
+
 /// Route-specific checks compiled from a manifest's saved audit findings.
 #[wasm_bindgen]
 pub struct RouteRiskChecker {

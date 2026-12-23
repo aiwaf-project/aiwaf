@@ -142,7 +142,7 @@ def test_each_rule_and_limit_comes_back_from_rust():
 
 def test_a_missing_or_old_aiwaf_rust_is_reported(monkeypatch):
     monkeypatch.setattr(_sql.rust_backend, "aiwaf_rust", None)
-    with _pytest.raises(RuntimeError, match="aiwaf-rust 0.2.24"):
+    with _pytest.raises(RuntimeError, match="aiwaf-rust 0.2.25"):
         _sql.SQLInjectionPolicy("block")
 
 

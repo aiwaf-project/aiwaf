@@ -14,14 +14,14 @@ import re
 from . import rust_backend
 
 LOGGER = logging.getLogger("aiwaf.payload")
-_RUST_NEEDED = ("policy_sql_inspect", "policy_body_readings", "policy_body_start", "policy_sql_inspect_headers", "policy_sql_inspect_path", "policy_sql_tokenizer", "policy_route_rule", "RouteRiskChecker")
+_RUST_NEEDED = ("policy_sql_inspect", "policy_body_readings", "policy_body_start", "policy_sql_inspect_headers", "policy_sql_inspect_path", "policy_sql_tokenizer", "policy_route_rule", "RouteRiskChecker", "MultipartScanner", "policy_multipart_boundary")
 
 
 def rust():
     """Return aiwaf-rust, which these checks require whatever AIWAF_USE_RUST says."""
     module = rust_backend.aiwaf_rust
     if module is None or not all(hasattr(module, name) for name in _RUST_NEEDED):
-        raise RuntimeError("AIWAF's request checks need aiwaf-rust 0.2.24 or newer. Run: pip install -U 'aiwaf-rust>=0.2.24'")
+        raise RuntimeError("AIWAF's request checks need aiwaf-rust 0.2.25 or newer. Run: pip install -U 'aiwaf-rust>=0.2.25'")
     return module
 
 
@@ -217,138 +217,34 @@ def _check_headers_and_path(policy, headers, path, observer=None):
     return finding
 
 
-_MAX_PART_HEADERS = 16384
-
-
-def _boundary(content_type):
-    """The form's boundary, or None when parsers could disagree on it: more than one, an extended
-    one (boundary*=), or one with characters that need quoting but have none."""
-    text = content_type or ""
-    if len(re.findall(r"boundary[\s*\d]*=", text, re.I)) != 1:
-        return None
-    found = re.search(r""";\s*boundary=(?:"([!#-:<-\[\]-~]{1,200})"|([\w!#$%&'*+.^`|~-]{1,200}))\s*(?:;|$)""",
-                      text, re.I | re.A)
-    return (found[1] or found[2]).encode("ascii") if found else None
-
-
-def _names_file(line, escapes):
-    """True when a parameter outside any quoted value names a file. Some parsers read a text field
-    when the name is empty, has a space before its =, needs quotes it doesn't have, or is only there
-    in the extended form, filename*=. escapes reads \" in quotes as a quote character, which only some parsers do."""
-    quoted = rb'"((?:\\.|[^"\\])*)(?:"|$)' if escapes else rb'"([^"]*)(?:"|$)'
-    line = re.sub(quoted, lambda found: b'"' if found[1].strip() else b"", line, flags=re.S)
-    plain = False
-    for name, equals, value in (part.partition(b"=") for part in line.split(b";")[1:]):
-        known = name.strip().lower()
-        if not equals or not known.startswith(b"filename"):
-            continue
-        if known == b"filename" and name == name.rstrip() and (
-                value.lstrip().startswith(b'"') or re.fullmatch(rb"[\w!#$%&'*+.^`|~-]+", value.strip())):
-            plain = True
-        elif known != b"filename*" or not re.fullmatch(rb"""(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+""", value.strip(), re.I):
-            return False
-    return plain
-
-
-def _is_file(headers):
-    """True when every parser takes the part for a file: one Content-Disposition, with a filename.
-    aiwaf-rust's is_file does the same."""
-    lines = [line for line in re.split(rb"[\r\n]", headers) if line.strip().lower().startswith(b"content-disposition")]
-    # Parsers also differ on \\" in quotes, and on a quote that isn't closed.
-    if len(lines) != 1 or b'\\\\"' in lines[0] or lines[0].replace(b'\\"', b"").count(b'"') % 2:
-        return False
-    return all(_names_file(lines[0], escapes) for escapes in (False, True))
-
-
 class MultipartFields:
-    """A multipart form's parts as the body streams past: each part's headers, and a text part's
-    value (a part without a filename), each checked as a form of its own. Only the start of the
-    body fits the check's budget, and the client chooses the order of the parts, so a text field
-    after a large file is checked here, as the application reads it. Nothing is kept but the
-    part being read.
+    """A multipart form's parts as the body streams past, read by aiwaf-rust (``MultipartScanner``):
+    each part's headers, and a text part's value, each checked as a form of its own. Only the start of
+    the body fits the check's budget, and the client chooses the order of the parts, so a text field
+    after a large file is checked here, as the application reads it.
 
-    Parsers disagree on a boundary outside its own CRLF-delimited line, on one after the closing
-    boundary, and on bare CR or LF in headers. No ordinary client sends these, so limit() refuses
-    them. limit() returns the finding, or None in monitor mode, which stops the watch. Without
-    check, only this shape is checked."""
+    limit() answers what can't be checked: it returns the finding, or None in monitor mode. Without
+    check, only the form's shape is checked. engine says that check finds nothing where aiwaf-rust's
+    own check doesn't, so it's called only for the other parts."""
 
-    def __init__(self, boundary, check, max_bytes, limit):
-        self.mark, self.check, self.max_bytes, self.limit = b"--" + boundary, check, max_bytes, limit
-        self.buffer, self.state, self.closed = b"\r\n", "body", False
-        self.headers, self.value, self.text, self.finding = None, bytearray(), False, None
+    def __init__(self, boundary, check, max_bytes, limit, engine=False):
+        self.scanner = rust().MultipartScanner(boundary, max_bytes, check is not None, engine)
+        self.check, self.limit, self.finding = check, limit, None
 
     def feed(self, data):
-        if self.finding is not None or self.state == "off" or not data:
-            return self.finding
-        self.buffer += bytes(data)
-        while self.finding is None and self.state != "off":
-            if self.state == "body":
-                at = self.buffer.find(self.mark)
-                if at < 0:
-                    keep = len(self.mark) + 1
-                    if len(self.buffer) > keep:
-                        self._take(self.buffer[:-keep])
-                        self.buffer = self.buffer[-keep:]
-                    break
-                if self.closed or self.buffer[max(0, at - 2):at] != b"\r\n":
-                    self._refuse()
-                    break
-                self._take(self.buffer[:at - 2])
-                self._end_part()
-                self.buffer, self.state = self.buffer[at + len(self.mark):], "delimiter"
-            elif self.state == "delimiter":
-                if len(self.buffer) < 2:
-                    break
-                if self.buffer.startswith(b"--"):
-                    self.buffer, self.state, self.closed = self.buffer[2:], "body", True
-                    continue
-                if not self.buffer.startswith(b"\r\n"):
-                    self._refuse()
-                    break
-                self.buffer, self.state = self.buffer[2:], "headers"
-            else:
-                if self.buffer.startswith(b"\r\n"):
-                    end, skip = 0, 2
-                else:
-                    end, skip = self.buffer.find(b"\r\n\r\n"), 4
-                if end < 0 and len(self.buffer) <= _MAX_PART_HEADERS:
-                    break
-                self.headers, self.buffer = self.buffer[:max(end, 0)], self.buffer[end + skip:]
-                if end < 0 or re.search(rb"\r(?!\n)|(?<!\r)\n", self.headers):
-                    self._refuse()
-                    break
-                self.text, self.value, self.state = not _is_file(self.headers), bytearray(), "body"
-        return self.finding
+        return self.finding or self._act(self.scanner.feed(bytes(data)))
 
     def finish(self):
         """At the end of the body: checks a part whose closing boundary never came, since Django
         gives such a field to the application."""
-        if self.finding is None and self.state == "body" and self.headers is not None:
-            self._take(self.buffer)
-            self._end_part()
-        self.buffer, self.state = b"", "off"
+        return self.finding or self._act(self.scanner.finish())
+
+    def _act(self, forms):
+        for form in forms:
+            self.finding = self.limit() if form is None else self.check(form)
+            if self.finding:
+                break
         return self.finding
-
-    def _refuse(self):
-        self.finding = self.limit()
-        self.buffer, self.headers, self.value, self.state = b"", None, bytearray(), "off"
-
-    def _take(self, data):
-        if self.headers is None or not self.text or self.check is None:
-            return
-        self.value += data
-        if len(self.value) + len(self.headers) > self.max_bytes:
-            self.finding = self.limit()
-            self.headers, self.value = None, bytearray()
-
-    def _end_part(self):
-        if self.headers is None or self.finding is not None or self.check is None:
-            self.headers = None
-            return
-        body = self.mark + b"\r\n" + self.headers + b"\r\n\r\n" + (bytes(self.value) if self.text else b"") \
-            + b"\r\n" + self.mark + b"--\r\n"
-        self.headers, self.value = None, bytearray()
-        self.finding = self.check(body)
 
 
 def _form(content_type, body, read, whole, policy, observer):
@@ -365,11 +261,14 @@ def _form(content_type, body, read, whole, policy, observer):
             return None
         return finding
 
-    boundary = _boundary(content_type)
+    boundary = rust().policy_multipart_boundary(content_type)
     if boundary is None:
         return limit(), body, None
 
     inspect = getattr(policy, "inspect", None)
+    # A route's saved inputs can refuse a part that the general check accepts.
+    engine = getattr(observer, "review", None) is None and (
+        inspect is None or getattr(inspect, "__func__", None) is SQLInjectionPolicy.inspect)
     if inspect is None:
         # Native mode's buffer policy: aiwaf-rust's own check, in the engine's mode.
         def inspect(query, body):
@@ -384,7 +283,7 @@ def _form(content_type, body, read, whole, policy, observer):
         return policy.enforce(finding)
 
     checked = whole and len(read) <= len(body or b"")
-    fields = MultipartFields(boundary, None if checked else check, policy.max_bytes, limit)
+    fields = MultipartFields(boundary, None if checked else check, policy.max_bytes, limit, engine)
     start = (body or b"").find(b"--" + boundary)
     body = body[start:] if start > 0 else body
     if whole:

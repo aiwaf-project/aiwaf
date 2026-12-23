@@ -4,10 +4,11 @@ const csvStore = require('./csvStore');
 const { dropRows, ensureTable, link, removals, madeAfter, withKnown, remember } = require('./dbTables');
 
 // A path is under an exempt prefix when it is that path or below it: /health covers /health and
-// /health/live, not /healthcare. A prefix ending in / is matched the same way.
+// /health/live, not /healthcare. A prefix ending in / is matched the same way, and / alone is
+// only the home page.
 function underPrefix(pathValue, prefix) {
   const base = String(prefix || '').replace(/\/+$/, '');
-  return base === '' ? String(prefix || '') !== '' : pathValue === base || pathValue.startsWith(`${base}/`);
+  return base === '' ? String(prefix || '') !== '' && pathValue === '/' : pathValue === base || pathValue.startsWith(`${base}/`);
 }
 
 const ipHeaders = ['id', 'ip_address', 'reason', 'created_at'];

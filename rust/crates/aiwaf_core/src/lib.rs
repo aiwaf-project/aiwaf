@@ -2494,6 +2494,7 @@ pub mod bots;
 pub mod client_ip;
 #[cfg(test)]
 mod fuzz_smoke;
+pub mod multipart;
 pub mod payload;
 pub mod rce;
 mod rce_bench;

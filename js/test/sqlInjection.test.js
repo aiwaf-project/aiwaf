@@ -183,4 +183,14 @@ describe('remote code execution in request values', () => {
     const flood = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`x-pad-${i}`, 'ordinary']));
     expect(inspect({ headers: flood })).toMatchObject({ rule: 'payload_inspection_limit', status: 413 });
   });
+
+  test('a raw body over the budget is refused before the engine copies it', () => {
+    const readings = jest.spyOn(require('../lib/wasmChecks').get(), 'body_readings');
+    const sent = size => inspect({ body: Buffer.alloc(size, 97), headers: { 'content-type': 'application/json' } });
+    expect(sent(65536)).toBeNull();
+    expect(readings).toHaveBeenCalledTimes(1);
+    expect(sent(65537)).toMatchObject({ rule: 'payload_inspection_limit', status: 413 });
+    expect(readings).toHaveBeenCalledTimes(1);
+    readings.mockRestore();
+  });
 });

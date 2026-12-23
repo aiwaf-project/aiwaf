@@ -40,38 +40,8 @@ async function loadWasmFromDisk() {
     instance.exports.__wbindgen_start();
   }
 
-  return {
-    AiwafIsolationForest: bg.IsolationForest,
-    IsolationForest: bg.IsolationForest,
-    KeywordMatcher: bg.KeywordMatcher,
-    RouteMatcher: bg.RouteMatcher,
-    validate_headers: bg.validate_headers,
-    validate_headers_with_config: bg.validate_headers_with_config,
-    validate_url: bg.validate_url,
-    validate_content: bg.validate_content,
-    analyze_recent_behavior: bg.analyze_recent_behavior,
-    extract_features: bg.extract_features,
-    extract_training_features: bg.extract_training_features,
-    extract_raw_training_features: bg.extract_raw_training_features,
-    extract_features_batch_with_state: bg.extract_features_batch_with_state,
-    finalize_feature_state: bg.finalize_feature_state,
-    build_records: bg.build_records,
-    rust_payload_from_records: bg.rust_payload_from_records,
-    python_feature_from_record: bg.python_feature_from_record,
-    python_features_batched: bg.python_features_batched,
-    NativeRequestPipeline: bg.NativeRequestPipeline,
-    NativeTrainingEvidence: bg.NativeTrainingEvidence,
-    RouteRiskChecker: bg.RouteRiskChecker,
-    route_rule: bg.route_rule,
-    identify_bot: bg.identify_bot,
-    bot_registry_version: bg.bot_registry_version,
-    set_bot_ranges: bg.set_bot_ranges,
-    sql_inspect: bg.sql_inspect,
-    sql_inspect_headers: bg.sql_inspect_headers,
-    sql_inspect_path: bg.sql_inspect_path,
-    sql_tokenizer: bg.sql_tokenizer,
-    supports_feature: bg.supports_feature
-  };
+  // Everything the engine exports, as require() gives it, so a new check can't be left out here.
+  return { ...bg, AiwafIsolationForest: bg.IsolationForest };
 }
 
 async function loadWasmFromPackageModule() {

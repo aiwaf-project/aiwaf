@@ -1,0 +1,27 @@
+{
+  "about": "Which path rule applies to a path, and what it turns off. Python (with and without aiwaf-rust) and Node.js must agree.",
+  "rules": [
+    {"PREFIX": "/api/", "DISABLE": ["rate_limit"], "RATE_LIMIT": {"MAX": 5}},
+    {"PREFIX": "/api/v1", "DISABLE": ["HeaderValidationMiddleware", "aiwaf.django.middleware.GeoBlockMiddleware"]},
+    {"PREFIX": "/API//v1/", "DISABLE": ["honeypot"]},
+    {"PREFIX": "open", "disable": ["uuid_tamper"], "rate_limit": {"MAX": 9, "WINDOW": 60}},
+    {"PREFIX": "/files/*.png", "DISABLE": ["logging"]},
+    {"PREFIX": "", "DISABLE": ["ai_anomaly"]}
+  ],
+  "cases": [
+    {"path": "/", "rule": null, "off": [], "rate": {}},
+    {"path": "/api", "rule": 0, "off": ["rate_limit"], "rate": {"MAX": 5}},
+    {"path": "/api/", "rule": 0, "off": ["rate_limit"], "rate": {"MAX": 5}},
+    {"path": "//API///x", "rule": 0, "off": ["rate_limit"], "rate": {"MAX": 5}},
+    {"path": "/apix", "rule": null, "off": [], "rate": {}},
+    {"path": "/x/api/", "rule": null, "off": [], "rate": {}},
+    {"path": "/api/v1", "rule": 1, "off": ["geo_block", "header_validation"], "rate": {}},
+    {"path": "/api/v1/users", "rule": 1, "off": ["geo_block", "header_validation"], "rate": {}},
+    {"path": "/api/v10", "rule": 0, "off": ["rate_limit"], "rate": {"MAX": 5}},
+    {"path": "/open/x", "rule": 3, "off": ["uuid_tamper"], "rate": {"MAX": 9, "WINDOW": 60}},
+    {"path": "/opened", "rule": null, "off": [], "rate": {}},
+    {"path": "/files/a.png", "rule": null, "off": [], "rate": {}},
+    {"path": "/%61pi/", "rule": null, "off": [], "rate": {}},
+    {"path": "/open/../api", "rule": 3, "off": ["uuid_tamper"], "rate": {"MAX": 9, "WINDOW": 60}}
+  ]
+}

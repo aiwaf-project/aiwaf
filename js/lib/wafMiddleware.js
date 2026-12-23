@@ -392,9 +392,13 @@ module.exports = function aiwaf(rawOpts = {}) {
     await checksReady;
     await inspectSql.prepare(req, !!observeRisks);
     const unparsed = observeRisks ? inspectSql.unparsed(req) : undefined;
+    let finding = inspectSql(req, res);
+    // A body too large to check is refused before the route checks copy it to the engine, whose
+    // memory never shrinks. In the other modes they read all of it, or padding would hide an attack from
+    // them: there, the limit of the parser that read the body caps the memory.
+    if (finding?.status === 413 && finding.mode === 'block') return finding;
     const riskFinding = observeRisks ? observeRisks(req, unparsed) : null;
     if (riskFinding) return riskFinding;
-    let finding = inspectSql(req, res);
     // The route's saved inputs review the general check's answer: see AIWAF_ROUTE_SCHEMA_MODE.
     if (observeRisks?.review && finding?.status !== 413 && finding?.source !== 'headers') {
       finding = finding?.source === 'path'

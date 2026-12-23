@@ -2,6 +2,8 @@ const request = require('supertest');
 const express = require('express');
 const aiwaf = require('../index');
 const {
+  ALL_MIDDLEWARES,
+  getPathRule,
   normalizePaths,
   createRoutePlan,
   getPathRuleOverrides,
@@ -19,6 +21,16 @@ function testIp(segment) {
 }
 
 describe('path route capability', () => {
+  it('matches the path rule cases shared with Python', () => {
+    const { rules, cases } = require('../../tests/fixtures/path_rule_cases.json');
+    for (const { path, rule, off, rate } of cases) {
+      const plan = createRoutePlan(path, rules);
+      const found = getPathRule(path, rules);
+      expect({ path, rule: found && rules.indexOf(found), off: ALL_MIDDLEWARES.filter(name => !plan.shouldApply(name)).sort(), rate: plan.getOverrides('RATE_LIMIT') })
+        .toEqual({ path, rule, off, rate });
+    }
+  });
+
   it('uses longest-prefix path rule when disabling middleware', () => {
     const rules = [
       { PREFIX: '/api/', DISABLE: ['header_validation'] },

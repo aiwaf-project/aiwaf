@@ -9,8 +9,8 @@ beforeAll(async () => {
   jest.resetModules();
 });
 const checkFunctions = () => {
-  const { sql_inspect, sql_inspect_headers, sql_inspect_path, sql_tokenizer, route_rule, RouteRiskChecker } = realChecks;
-  return { sql_inspect, sql_inspect_headers, sql_inspect_path, sql_tokenizer, route_rule, RouteRiskChecker };
+  const { sql_inspect, sql_inspect_headers, sql_inspect_path, sql_tokenizer, route_rule, RouteRiskChecker, MultipartScanner, multipart_boundary } = realChecks;
+  return { sql_inspect, sql_inspect_headers, sql_inspect_path, sql_tokenizer, route_rule, RouteRiskChecker, MultipartScanner, multipart_boundary };
 };
 
 // The first test loads the engine, which can pass the usual 5 seconds on a busy machine.

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -337,3 +340,33 @@ def get_effective_path_rules(
     manifest_rules = compile_manifest_to_path_rules(load_manifest(manifest_path))
     explicit = list(explicit_rules or [])
     return explicit + manifest_rules
+
+
+# The rules last built for each manifest: path -> (the file's stamp, the explicit rules, the result).
+_current: dict[str, tuple] = {}
+
+
+def current_path_rules(explicit_rules: Iterable[dict] | None = None, *,
+                       manifest_path: str | Path = DEFAULT_MANIFEST_PATH) -> list[dict]:
+    """get_effective_path_rules for code that asks on every request. It returns the same list, which
+    must not be changed, until the manifest file or the explicit rules change."""
+    explicit = list(explicit_rules or [])
+    key = str(manifest_path)
+    try:
+        meta = os.stat(manifest_path)
+        stamp = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+        # A second write in the same clock tick would leave the same stamp.
+        settled = abs(time.time() - meta.st_mtime) > 2
+    except OSError:
+        stamp, settled = None, True
+    known = _current.get(key)
+    if known is not None and settled and known[0] == stamp and known[1] == explicit:
+        return known[2]
+    manifest = load_manifest(manifest_path)
+    rules = explicit + compile_manifest_to_path_rules(manifest)
+    # A file that's there but couldn't be read, as when the process has too many open, is tried again.
+    if settled and (stamp is None or manifest is not None):
+        if len(_current) >= 32:
+            _current.clear()
+        _current[key] = (stamp, deepcopy(explicit), rules)
+    return rules

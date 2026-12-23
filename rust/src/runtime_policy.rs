@@ -407,6 +407,52 @@ pub fn policy_route_rule(py: Python<'_>, sink: String, value: String) -> Option<
     py.detach(|| aiwaf_core::route_risks::rule_for(&sink, &value))
 }
 
+/// The boundary a multipart form's Content-Type names, or None when parsers could disagree on it.
+#[pyfunction]
+pub fn policy_multipart_boundary<'py>(py: Python<'py>, content_type: &str) -> Option<Bound<'py, pyo3::types::PyBytes>> {
+    aiwaf_core::multipart::boundary(content_type).map(|found| pyo3::types::PyBytes::new(py, &found))
+}
+
+/// Reads a multipart form's parts as the body streams past. feed() and finish() return what to act
+/// on, in order: a part to check, as a form of its own, or None for something that can't be checked.
+/// fields gives each part, and inspect leaves out those in which policy_sql_inspect finds nothing.
+#[pyclass(name = "MultipartScanner")]
+pub struct MultipartScanner {
+    inner: aiwaf_core::multipart::Scanner,
+}
+
+type Forms<'py> = Vec<Option<Bound<'py, pyo3::types::PyBytes>>>;
+
+fn forms(py: Python<'_>, events: Vec<aiwaf_core::multipart::Event>) -> Forms<'_> {
+    use aiwaf_core::multipart::Event;
+    events
+        .into_iter()
+        .map(|event| match event {
+            Event::Form(form) => Some(pyo3::types::PyBytes::new(py, &form)),
+            Event::Limit => None,
+        })
+        .collect()
+}
+
+#[pymethods]
+impl MultipartScanner {
+    #[new]
+    fn new(boundary: &[u8], max_bytes: usize, fields: bool, inspect: bool) -> Self {
+        let options = aiwaf_core::multipart::Options { fields, inspect, untyped: false };
+        Self { inner: aiwaf_core::multipart::Scanner::new(boundary, max_bytes, options) }
+    }
+
+    fn feed<'py>(&mut self, py: Python<'py>, data: &[u8]) -> Forms<'py> {
+        let events = py.detach(|| self.inner.feed(data));
+        forms(py, events)
+    }
+
+    fn finish<'py>(&mut self, py: Python<'py>) -> Forms<'py> {
+        let events = py.detach(|| self.inner.finish());
+        forms(py, events)
+    }
+}
+
 /// Route-specific checks compiled from a manifest's saved audit findings.
 #[pyclass(name = "RouteRiskChecker")]
 pub struct RouteRiskChecker {
@@ -548,6 +594,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(policy_sql_inspect_path, m)?)?;
     m.add_function(wrap_pyfunction!(policy_route_rule, m)?)?;
     m.add_class::<RouteRiskChecker>()?;
+    m.add_class::<MultipartScanner>()?;
+    m.add_function(wrap_pyfunction!(policy_multipart_boundary, m)?)?;
     m.add_function(wrap_pyfunction!(policy_sql_tokenizers, m)?)?;
     m.add_function(wrap_pyfunction!(policy_keyword_flask, m)?)?;
     m.add_function(wrap_pyfunction!(policy_rate, m)?)?;

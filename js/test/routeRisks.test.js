@@ -294,6 +294,30 @@ describe('route risks', () => {
   });
 });
 
+test('a raw body over the budget is refused before the route checks copy it', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-risk-large-'));
+  const inspected = jest.spyOn(require('../lib/wasmChecks').get().RouteRiskChecker.prototype, 'inspect');
+  try {
+    const manifestPath = path.join(directory, 'paths.json');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifestWith([{ sink: 'path', input: 'file', confidence: 'medium' }])));
+    const regular = require('../lib/wafMiddleware')({ AIWAF_NATIVE_PIPELINE: false, AIWAF_PATH_MANIFEST: manifestPath });
+    const native = await require('../lib/nativePipeline')({ dataDir: directory, persistBlocks: false, manifestPath, profile: { enabled: ['ip_keyword_block'] } });
+    const sent = size => ({ method: 'POST', url: '/search', path: '/search', headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ file: '../x', pad: 'a'.repeat(size) })) });
+    for (const middleware of [regular, native]) {
+      inspected.mockClear();
+      expect(await middleware.inspectPayload(sent(10))).toMatchObject({ rule: 'path_traversal', status: 403 });
+      expect(inspected).toHaveBeenCalledTimes(1);
+      expect(await middleware.inspectPayload(sent(1000000))).toMatchObject({ rule: 'payload_inspection_limit', status: 413 });
+      expect(inspected).toHaveBeenCalledTimes(1);
+    }
+    native.close();
+  } finally {
+    inspected.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe('ordinary text', () => {
   const values = JSON.parse(fs.readFileSync(path.join(__dirname, '../../tests/fixtures/ordinary_text.json'), 'utf8')).values;
   const sinks = ['sql', 'nosql', 'command', 'path', 'ssrf', 'code', 'template', 'deserialization'];

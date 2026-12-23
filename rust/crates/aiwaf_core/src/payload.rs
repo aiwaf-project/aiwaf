@@ -330,7 +330,7 @@ pub struct Part {
     pub content: Vec<u8>,
 }
 
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if from > haystack.len() {
         return None;
     }
@@ -338,7 +338,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The Content-Disposition lines of a part's headers. Some parsers end a line at a bare CR.
-fn disposition_lines(headers: &str) -> Vec<&str> {
+pub(crate) fn disposition_lines(headers: &str) -> Vec<&str> {
     headers
         .split(['\r', '\n'])
         .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("content-disposition"))
@@ -382,7 +382,7 @@ fn params(line: &str, escapes: bool) -> Vec<(&str, String)> {
 /// True when every parser takes a part for a file. Some give the application a text field when the
 /// file name is empty, has a space before its =, needs quotes it doesn't have, or is only there in the
 /// extended form, filename*=. They also differ on \\" in quotes, and on a quote that isn't closed.
-fn is_file(line: &str) -> bool {
+pub(crate) fn is_file(line: &str) -> bool {
     static PATTERNS: std::sync::OnceLock<[regex::Regex; 4]> = std::sync::OnceLock::new();
     let [plain, escaped, token, extended] = PATTERNS.get_or_init(|| {
         [r#""([^"]*)(?:"|$)"#, r#"(?s)"((?:\\.|[^"\\])*)(?:"|$)"#, r"^[A-Za-z0-9_!#$%&'*+.^`|~-]+$", r#"(?i)^(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+$"#]

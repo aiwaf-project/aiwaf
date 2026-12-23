@@ -1,6 +1,6 @@
 [project]
 name = "aiwaf"
-version = "1.4.2"
+version = "1.4.3"
 description = "AI-driven, self-learning Web Application Firewall for Python web applications"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
@@ -17,7 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = [
-    "aiwaf-rust>=0.2.24",
+    "aiwaf-rust>=0.2.25",
     "numpy>2",
     "pandas>2",
     "scikit-learn>=1.6.0",
@@ -39,9 +39,6 @@ fastapi = [
     "fastapi>=0.116.1",
     "starlette>=0.47.2",
     "uvicorn>=0.20"
-]
-rust = [
-    "aiwaf-rust>=0.2.24"
 ]
 telemetry = [
     "aiwaf-telemetry>=0.1.0"

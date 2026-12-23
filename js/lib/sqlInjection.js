@@ -161,7 +161,6 @@ function createInspector(options = {}) {
     // Raw Node requests have only a URL. Frameworks may also have parsed the query.
     const raw = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
     let peeked = req.body === undefined ? req[UPLOAD] : undefined;
-    const checkPart = part => JSON.parse(wasm.sql_inspect(EMPTY, part, maxBytes));
     let body;
     if ((peeked?.length || (req.body instanceof Uint8Array && req.body.length)) && unreadableCharset(req)) {
       return { rule: 'payload_inspection_limit', status: 413, mode };
@@ -176,7 +175,7 @@ function createInspector(options = {}) {
       body = bodyBytes(req.body);
       // A form left raw, as by express.raw().
       if (body?.length && isMultipart(req) && (typeof req.body === 'string' || req.body instanceof Uint8Array)) {
-        const malformed = wholeForm(req, Buffer.from(body), maxBytes, checkPart);
+        const malformed = wholeForm(req, Buffer.from(body), maxBytes);
         if (malformed) return { ...malformed, mode, source: 'payload' };
         body = fromBoundary(req, Buffer.from(body));
       }
@@ -185,7 +184,7 @@ function createInspector(options = {}) {
       body = peeked.subarray(0, Math.max(0, maxBytes - Buffer.byteLength(raw)));
       if (!req[WATCHED]) {
         req[WATCHED] = true;
-        const early = form || peeked.length <= body.length ? wholeForm(req, peeked, maxBytes, checkPart) : watchFields(req, peeked, maxBytes, checkPart, late => {
+        const early = form || peeked.length <= body.length ? wholeForm(req, peeked, maxBytes) : watchFields(req, peeked, maxBytes, null, late => {
           if (mode === 'monitor') {
             console.warn({ event: 'aiwaf.payload', rule: late.rule, mode });
             return false;
@@ -209,6 +208,8 @@ function createInspector(options = {}) {
     if (body !== null && body.length && unparsed && !form && !(peeked && req[INFLATED])) body = decoded(body, req.headers?.['content-encoding'], maxBytes, !peeked && !inspectableType(req));
     if (body === null) return { rule: 'payload_inspection_limit', status: 413, mode };
     if (body.length && unparsed && !isMultipart(req) && typeof req.body !== 'string') {
+      // Before the engine copies it: WebAssembly memory never shrinks.
+      if (body.length > maxBytes) return { rule: 'payload_inspection_limit', status: 413, mode, source: 'payload' };
       const views = readBody(req, body);
       if (!views) return { rule: 'payload_inspection_limit', status: 413, mode };
       body = views[0];
@@ -223,7 +224,8 @@ function createInspector(options = {}) {
     if (!isMultipart(req)) body = asText(body);
     // Where the finding came from, so the route's saved inputs can review it.
     let source = 'payload';
-    let found = JSON.parse(wasm.sql_inspect(Buffer.from(raw), body, maxBytes));
+    // One byte over the budget is refused as the whole body is, without copying it all to the engine.
+    let found = JSON.parse(wasm.sql_inspect(Buffer.from(raw), body.subarray(0, maxBytes + 1), maxBytes));
     if (!found && !raw && req.query && typeof req.query === 'object') {
       const query = bodyBytes(req.query);
       found = query === null

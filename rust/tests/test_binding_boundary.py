@@ -843,3 +843,19 @@ def test_set_bot_ranges_replaces_and_restores_a_bots_ranges():
     finally:
         aiwaf_rust.set_bot_ranges("yandexbot")
     assert status() == "dns"
+
+
+def test_multipart_scanner_gives_the_parts_to_check_and_what_cant_be_checked():
+    part = b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n%s\r\n'
+    attack = b"1' OR '1'='1"
+    body = part % b"one" + part % attack + b"--b--\r\n"
+    for size in (1, 7, len(body)):
+        for inspect, expected in ((False, [b"one", attack]), (True, [attack])):
+            scanner = aiwaf_rust.MultipartScanner(b"b", 1000, True, inspect)
+            given = [form for at in range(0, len(body), size) for form in scanner.feed(body[at:at + size])]
+            assert given == [part % value + b"--b--\r\n" for value in expected]
+            assert scanner.finish() == []
+    shape = aiwaf_rust.MultipartScanner(b"b", 1000, False, False)
+    assert shape.feed(body + b"--b") == [None]
+    assert aiwaf_rust.policy_multipart_boundary("multipart/form-data; boundary=b") == b"b"
+    assert aiwaf_rust.policy_multipart_boundary("multipart/form-data; boundary=b; boundary=c") is None

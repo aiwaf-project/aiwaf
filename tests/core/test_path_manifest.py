@@ -273,3 +273,61 @@ def test_routes_are_static_only_when_a_file_view_answers_them():
         assert entry["category"] != "static"
         assert entry["protections"]["header_validation"] == {"enabled": True}
     assert classify_route("/static/<path>", metadata={"static_handler": True})["category"] == "static"
+
+
+def test_current_path_rules_are_reused_until_the_manifest_or_settings_change(tmp_path):
+    import json
+    import os
+
+    from aiwaf.core.path_manifest import current_path_rules
+
+    manifest = tmp_path / "paths.json"
+    explicit = [{"PREFIX": "/api/", "DISABLE": ["honeypot"]}]
+
+    def write(name, age):
+        manifest.write_text(json.dumps({"routes": {"/x": {"protections": {name: {"enabled": False}}}}}), encoding="utf-8")
+        when = manifest.stat().st_mtime - age
+        os.utime(manifest, (when, when))
+
+    def disabled():
+        return [rule["DISABLE"] for rule in current_path_rules(explicit, manifest_path=manifest)]
+
+    assert disabled() == [["honeypot"]]
+    write("rate_limit", 60)
+    assert disabled() == [["honeypot"], ["rate_limit"]]
+    assert current_path_rules(explicit, manifest_path=manifest) is current_path_rules(list(explicit), manifest_path=manifest)
+    # A rule edited in place, as the settings of a running app can be.
+    explicit[0]["DISABLE"].append("logging")
+    assert disabled() == [["honeypot", "logging"], ["rate_limit"]]
+    # A name of the same length, so only the file's times tell. A file just written is always read.
+    write("ai_anomaly", 30)
+    assert disabled()[1] == ["ai_anomaly"]
+    for name in ("rate_limit", "ai_anomaly", "rate_limit"):
+        write(name, 0)
+        assert disabled()[1] == [name]
+    manifest.unlink()
+    assert disabled() == [["honeypot", "logging"]]
+
+
+def test_current_path_rules_are_read_again_after_a_failed_read(tmp_path, monkeypatch):
+    import json
+    import os
+    from pathlib import Path
+
+    from aiwaf.core.path_manifest import current_path_rules
+
+    manifest = tmp_path / "paths.json"
+    manifest.write_text(json.dumps({"routes": {"/login": {"protections": {"rate_limit": {"requests": 3}}}}}), encoding="utf-8")
+    os.utime(manifest, (1_700_000_000, 1_700_000_000))
+
+    def failing(*_args, **_kwargs):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", failing)
+        assert current_path_rules([], manifest_path=manifest) == []
+    rules = current_path_rules([], manifest_path=manifest)
+    assert rules == [{"PREFIX": "/login/", "RATE_LIMIT": {"MAX": 3}}]
+    # Once read, the rules outlast a later failure.
+    monkeypatch.setattr(Path, "read_text", failing)
+    assert current_path_rules([], manifest_path=manifest) is rules

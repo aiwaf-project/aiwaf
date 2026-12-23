@@ -843,8 +843,9 @@ impl Engine {
                 .iter()
                 .any(|p| {
                     // Whole segments: /health covers /health and /health/live, not /healthcare.
+                    // / alone is only the home page.
                     let base = p.trim_end_matches('/');
-                    if base.is_empty() { !p.is_empty() } else {
+                    if base.is_empty() { !p.is_empty() && r.path == "/" } else {
                         r.path == base || r.path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
                     }
                 });
@@ -2014,6 +2015,21 @@ mod tests {
         let mut other: Value = serde_json::from_str(&request("8.8.4.6", "/api", "GET", 100.0, json!(null))).unwrap();
         other["headers"]["HTTP_X_FORWARDED_FOR"] = json!("127.0.0.1' AND SLEEP(5)--");
         assert_eq!(begin(&mut engine, other.to_string())["status"], 403);
+    }
+
+    #[test]
+    fn an_exempt_root_is_only_the_home_page() {
+        let status = |exempt: &str, path: &str| {
+            let profile = json!({"enabled":["ip_keyword_block"], "exempt_paths":[exempt]}).to_string();
+            let mut r: Value = serde_json::from_str(&request("8.8.4.9", path, "GET", 100.0, json!(null))).unwrap();
+            r["query"] = json!("q=1' OR '1'='1");
+            begin(&mut Engine::new(&profile).unwrap(), r.to_string())["status"].clone()
+        };
+        assert_ne!(status("/", "/"), 403);
+        assert_eq!(status("/", "/admin"), 403);
+        assert_eq!(status("", "/"), 403);
+        assert_ne!(status("/open/", "/open/x"), 403);
+        assert_eq!(status("/open", "/opened"), 403);
     }
 
     #[test]

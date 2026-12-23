@@ -7,7 +7,7 @@ from ..core.exemptions import (
     is_path_exempt as core_is_path_exempt,
     normalize_paths as core_normalize_paths,
 )
-from ..core.path_manifest import get_effective_path_rules
+from ..core.path_manifest import current_path_rules
 from ..core.route_plan import get_route_execution_plan
 from ..core.utils import ip_in_allowlist
 from ..core.request_context import extract_ip_from_django_request
@@ -89,7 +89,7 @@ def get_path_rule_for_path(path):
     """Return the most specific PATH_RULES entry matching the path."""
     if not path:
         return None
-    rules = get_effective_path_rules(
+    rules = current_path_rules(
         _configured_path_rules(),
         manifest_path=getattr(settings, "AIWAF_PATH_MANIFEST", ".aiwaf/paths.json"),
     )
@@ -104,7 +104,7 @@ def is_middleware_disabled(request, middleware_name):
 def _get_request_route_plan(request):
     path = getattr(request, "path", "")
     settings_block = getattr(settings, "AIWAF_SETTINGS", {}) or {}
-    rules = get_effective_path_rules(
+    rules = current_path_rules(
         _configured_path_rules(),
         manifest_path=getattr(settings, "AIWAF_PATH_MANIFEST", ".aiwaf/paths.json"),
     ) or _EMPTY_PATH_RULES

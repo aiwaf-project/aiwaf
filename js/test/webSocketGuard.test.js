@@ -80,6 +80,10 @@ test('one message can be checked directly, and the package exports the guards', 
   expect(inspectMessage('x;id')).toMatchObject({ rule: 'rce_command_injection', status: 403 });
   expect(inspectMessage('hello')).toBeNull();
   expect(inspectMessage({ a: 1 })).toBeNull();
+  const engine = jest.spyOn(require('../lib/wasmChecks').get(), 'sql_inspect');
+  expect(inspectMessage(Buffer.alloc(1000000, 65))).toEqual({ rule: 'payload_inspection_limit', status: 413 });
+  expect(engine.mock.calls[0][1]).toHaveLength(65537);
+  engine.mockRestore();
   const cyclic = {};
   cyclic.self = cyclic;
   expect(inspectMessage(cyclic)).toEqual({ rule: 'payload_inspection_limit', status: 413 });

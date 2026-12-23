@@ -44,6 +44,20 @@ describe('exemptions DB integration', () => {
     expect(deleted).toBeGreaterThanOrEqual(2);
   });
 
+  it('exempts only the home page for /, configured or stored', async () => {
+    const exemptions = require('../lib/exemptions');
+    const exempt = path => exemptions.isExemptRequest('198.51.120.22', path);
+    exemptions.init({ AIWAF_EXEMPT_PATHS: ['/'], AIWAF_EXEMPTIONS_DB: false });
+    expect([await exempt('/'), await exempt('/admin'), await exempt('//')]).toEqual([true, false, false]);
+    exemptions.init({ AIWAF_EXEMPT_PATHS: [''], AIWAF_EXEMPTIONS_DB: false });
+    expect(await exempt('/')).toBe(false);
+    await exemptionStore.initialize();
+    await exemptionStore.clear();
+    await exemptionStore.addPath('/', 'home');
+    expect([await exemptionStore.isPathExempt('/'), await exemptionStore.isPathExempt('/admin')]).toEqual([true, false]);
+    await exemptionStore.clear();
+  });
+
   it('stores nested path exemptions independently of parent prefixes', async () => {
     await exemptionStore.initialize();
     await exemptionStore.clear();

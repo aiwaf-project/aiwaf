@@ -10,7 +10,32 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.2 / Node.js 1.4.3 / Java 1.4.3 / aiwaf-rust 0.2.24 / WASM 0.2.19 — prepared
+## Python 1.4.3 / Node.js 1.4.4 / aiwaf-rust 0.2.25 / WASM 0.2.20 — prepared
+
+- **Release note:** tag `rust-v0.2.25` and `wasm-v0.2.20` first. Once `aiwaf-wasm` 0.2.20 is on npm, raise
+  the minimum in `js/package.json` to `^0.2.20` and update the lockfile, then tag `python-v1.4.3` and
+  `js-v1.4.4`. Java and PHP don't change.
+- **Multipart forms are read in Rust.** Python and Node.js each had their own copy of the code that
+  finds a form's parts as an upload streams past, and of the rules for its boundary and for which parts
+  are files. Both now use one in the engine, so they can't come to disagree. In a local test, checking a
+  form with 20 text fields took about 40% less time, and a 1 MB upload about 35% less in Python and
+  20% less in Node.js.
+- **A file name made only of non-ASCII spaces doesn't make a part a file.** Its content is checked as a
+  text field, as it already was for an empty name.
+- **Python now requires `aiwaf-rust>=0.2.25`,** and Node.js needs `aiwaf-wasm` 0.2.20. With an older engine,
+  the request checks stop with a message that says what to install.
+- **Behavior change in Node.js: exempting `/` exempts only the home page,** as in Python. It turned AIWAF
+  off for the whole site, in regular and native mode, from `AIWAF_EXEMPT_PATHS`, `exempt_paths` or a stored
+  path exemption. If you used it to switch AIWAF off, remove the middleware instead.
+- **Regular mode is faster in Flask and Django.** Each protection built the path rules from the manifest
+  again on every request; they're now kept until the manifest file or the settings change. Flask also works
+  out the client's address once per request. In a local test with a 100-route manifest, a Flask request took
+  1.7 ms instead of 14, and Django's path rule lookups 0.1 ms instead of 8. Without a manifest, a Flask
+  request took about 30% less time. Native mode already read the manifest once.
+- **The Python `rust` extra is removed.** `pip install aiwaf` has installed `aiwaf-rust` since 1.3.0. An old
+  `aiwaf[rust]` requirement still installs both, but pip warns that the extra doesn't exist.
+
+## Python 1.4.2 / aiwaf-rust 0.2.24 / WASM 0.2.19 — published; Node.js 1.4.3 / Java 1.4.3 — prepared
 
 - **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.3` and `java-v1.4.3`.
   Java 1.4.3 also carries the changes of the next section.

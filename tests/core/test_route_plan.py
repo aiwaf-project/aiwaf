@@ -1,4 +1,17 @@
-from aiwaf.core.route_plan import RoutePlanCache, RoutePolicyCache, get_route_execution_plan
+import json
+from pathlib import Path
+
+import pytest
+
+from aiwaf.core.exemptions import get_path_rule_for_path
+from aiwaf.core.native_runtime import native_override
+from aiwaf.core.route_plan import (
+    MIDDLEWARE_NAMES,
+    RoutePlanCache,
+    RoutePolicyCache,
+    clear_route_plan_cache,
+    get_route_execution_plan,
+)
 
 
 def test_route_plan_is_reused_for_identical_policy_inputs():
@@ -102,4 +115,22 @@ def test_clear_route_plan_cache_clears_both_layers():
     plans._plans["x"] = object()
     plans.clear()
     assert plans._plans == {}
+    clear_route_plan_cache()
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_path_rules_match_the_cases_shared_with_nodejs(native):
+    shared = json.loads((Path(__file__).parents[1] / "fixtures" / "path_rule_cases.json").read_text(encoding="utf-8"))
+    rules = shared["rules"]
+    with native_override(native):
+        clear_route_plan_cache()
+        for case in shared["cases"]:
+            plan = get_route_execution_plan(case["path"], rules)
+            rule = get_path_rule_for_path(case["path"], rules)
+            assert {
+                "path": case["path"],
+                "rule": next((index for index, item in enumerate(rules) if item is rule), None),
+                "off": sorted(set(MIDDLEWARE_NAMES) - plan.enabled_middlewares),
+                "rate": plan.get_rate_limit_overrides(),
+            } == case
     clear_route_plan_cache()

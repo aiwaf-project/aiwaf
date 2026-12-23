@@ -577,6 +577,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
       }
       throw error;
     }
+    // Uploads are read with the rest of the engine's checks, so an engine without them can't be used.
+    await wasmChecks.load();
     if (!profile.enabled || profile.enabled.includes('logging')) {
       log = writer(path.resolve(options.logPath || path.join(dataDir, 'native_requests.csv')), LOG_HEADER, !!options.logFsync); opened.push(log);
     }
@@ -747,14 +749,15 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // Both have settings of their own, so they read JSON and form bodies with sql_mode off too.
   const readsRoutes = !!(observeRisks || schemaObserver);
   const routePath = schemaObserver && native.supports?.('route_path');
-  // The rest of the engine's checks: an older one, without them, only reads fewer character sets.
-  const checks = (async () => wasmChecks.load())();
-  await (observeRisks || schemaObserver ? checks : checks.catch(() => null));
   const formText = native.supports?.('form_bytes') ? 'latin1' : 'utf8';
   const inspectText = text => JSON.parse(native.inspect_payload(JSON.stringify(['', text, null])));
   const inspectPart = part => inspectText(part.toString(formText));
   // What the route checks read of a body that no parser has read yet. They skip multipart forms.
   const unparsed = (req, read) => (req.body === undefined && !isMultipart(req) ? read.raw ?? read.body ?? undefined : undefined);
+  // A body too large to check is refused without the route checks, which would copy it to the
+  // engine, whose memory never shrinks.
+  const refusesLarge = !profile.monitor && !['off', 'monitor'].includes(profile.sql_mode);
+  const routeRisk = (req, read) => (!observeRisks || (read.exhausted && refusesLarge) ? null : observeRisks(req, unparsed(req, read)));
   function payload(req, b = safeBody(req, maxBytes, inspectPart, formText, inspectText)) {
     const query = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
     if (b.exhausted && profile.sql_mode !== 'off') {
@@ -885,7 +888,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
       const body = req[DEFER_BODY] ? {body:null,exhausted:false} : safeBody(req, maxBytes, inspectPart, formText, inspectText);
       if (observeRisks && plan.shouldApply('ip_keyword_block')
           && (!profile.enabled || profile.enabled.includes('ip_keyword_block'))) {
-        const riskFinding = observeRisks(req, unparsed(req, body));
+        const riskFinding = routeRisk(req, body);
         if (riskFinding) {
           if (profile.monitor) {
             recordMonitor({ status: riskFinding.status, reason: riskFinding.rule, stage: 'ip_keyword_block' }, req);
@@ -996,7 +999,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
     if (profile.enabled && !profile.enabled.includes('ip_keyword_block')) return null;
     if (!routePlan(req).plan.shouldApply('ip_keyword_block')) return null;
     const body = safeBody(req, maxBytes, inspectPart, formText, inspectText);
-    const finding = (observeRisks ? observeRisks(req, unparsed(req, body)) : null) || payload(req, body);
+    const finding = routeRisk(req, body) || payload(req, body);
     if (finding && profile.monitor) {
       recordMonitor({ status: finding.status, reason: finding.rule, stage: 'ip_keyword_block' }, req);
       return null;
@@ -1035,7 +1038,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
     return finish({ body: bytes }, plain, !bytes);
   };
   const checkBody = (req, captured) => {
-    const risk = observeRisks && !req[EXEMPT] && stageOn(routePlan(req), 'ip_keyword_block') ? observeRisks(req, unparsed(req, captured)) : null;
+    const risk = !req[EXEMPT] && stageOn(routePlan(req), 'ip_keyword_block') ? routeRisk(req, captured) : null;
     if (risk && !profile.monitor) return risk;
     if (risk) recordMonitor({ status: risk.status, reason: risk.rule, stage: 'ip_keyword_block' }, req);
     const parsed = reviewed(JSON.parse(native.inspect_body(req[contextKey], JSON.stringify(captured.body), captured.exhausted,

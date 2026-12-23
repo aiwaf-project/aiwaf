@@ -39,161 +39,50 @@ function peekBody(req, limit) {
   });
 }
 
-const MAX_PART_HEADERS = 16384;
-
-// formidable refuses more field data than this by default (maxFieldsSize).
-const MAX_UNTYPED = 20 * 1024 * 1024;
-// The engine refuses a longer text that starts with <, as many binary pieces do.
-const MAX_PIECE = 32000;
+// WebAssembly memory never shrinks, so a large chunk is copied into it a slice at a time.
+const SLICE = 65536;
 
 const LIMIT = { rule: 'payload_inspection_limit', status: 413 };
 
-// The form's boundary, or null when parsers could disagree on it: more than one, an extended one
-// (boundary*=), or one with characters that need quoting but have none.
+// The form's boundary, or null when parsers could disagree on it.
 function boundaryOf(req) {
-  const type = String(req.headers?.['content-type'] || '');
-  if ((type.match(/boundary[\s*\d]*=/gi) || []).length !== 1) return null;
-  const found = /;\s*boundary=(?:"([!#-:<-[\]-~]{1,200})"|([\w!#$%&'*+.^`|~-]{1,200}))\s*(?:;|$)/i.exec(type);
-  return found ? Buffer.from(found[1] || found[2], 'latin1') : null;
-}
-
-// True when a parameter outside any quoted value names a file. Some parsers read a text field when
-// the name is empty, has a space before its =, needs quotes it doesn't have, or is only there in the
-// extended form, filename*=.
-// escapes reads \" in quotes as a quote character, which only some parsers do.
-function namesFile(line, escapes) {
-  const files = line.replace(escapes ? /"((?:\\[\s\S]|[^"\\])*)(?:"|$)/g : /"([^"]*)(?:"|$)/g, (_, value) => (value.trim() ? '"' : ''))
-    .split(';').slice(1).map(part => /^\s*(filename[^=]*)=(.*)$/is.exec(part)).filter(Boolean);
-  return files.some(([, name]) => name.toLowerCase() === 'filename')
-    && files.every(([, name, value]) => (name.toLowerCase() === 'filename' ? /^\s*(?:"|[\w!#$%&'*+.^`|~-]+\s*$)/.test(value)
-      : name.trim().toLowerCase() === 'filename*' && /^(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+$/i.test(value.trim())));
-}
-
-// True when every parser takes the part for a file: one Content-Disposition, with a filename.
-// aiwaf-rust's is_file does the same.
-function isFile(headers) {
-  const lines = headers.toString('latin1').split(/[\r\n]/).filter(line => /^\s*content-disposition/i.test(line));
-  // Parsers also differ on \\" in quotes, and on a quote that isn't closed.
-  return lines.length === 1 && !lines[0].includes('\\\\"') && lines[0].replaceAll('\\"', '').split('"').length % 2 === 1
-    && [false, true].every(escapes => namesFile(lines[0], escapes));
-}
-
-// True when a part names its type. The last Content-Type wins in formidable, so none may be empty.
-function hasType(headers) {
-  const lines = headers.toString('latin1').split('\r\n').filter(line => /^\s*content-type/i.test(line));
-  return lines.length > 0 && lines.every(line => /^content-type:[ \t]*[^ \t]/i.test(line));
+  const found = wasmChecks.get().multipart_boundary(String(req.headers?.['content-type'] || ''));
+  return found ? Buffer.from(found) : null;
 }
 
 /**
- * A multipart form's parts, each checked as a form of its own: its headers, and the value of a
- * part without a filename. Only the start of a body fits the check's budget, and the client
- * chooses the order of the parts, so a text field after a large file is checked here, as the
- * application reads it. Nothing is kept but the part being read.
- *
- * Parsers disagree on a boundary outside its own CRLF-delimited line, on one after the closing
- * boundary, and on bare CR or LF in headers. No ordinary client sends these, so they are refused.
- *
- * formidable gives the app a part with a filename but no Content-Type as a text field, so such a
- * part's content is checked as text too, in overlapping pieces, since other parsers save it as a
- * file of any size. With untypedOnly, for a form the engine checks whole, only these are checked.
+ * Reads a multipart form's parts, with aiwaf-wasm's MultipartScanner. Returns feed(chunk), which
+ * gives the first finding or null, and close(), which frees the scanner. check(part) returns a
+ * finding or null for one part, as a form of its own. Without check, aiwaf-wasm's own check runs.
+ * With untypedOnly, for a form the engine checks whole, only its shape and files without a type are
+ * checked.
  */
 function multipartFields(boundary, check, maxBytes, untypedOnly = false) {
-  const mark = Buffer.concat([Buffer.from('--'), boundary]);
-  let buffer = Buffer.from('\r\n');
-  let state = 'body';
-  let closed = false;
-  let headers = null;
-  let text = false;
-  let untyped = false;
-  let value = [];
-  let size = 0;
+  const wasm = wasmChecks.get();
+  const inspect = check || (part => JSON.parse(wasm.sql_inspect(new Uint8Array(0), part, maxBytes)));
+  let scanner = new wasm.MultipartScanner(boundary, maxBytes, !untypedOnly, !check);
   let finding = null;
-  const before = Buffer.concat([mark, Buffer.from('\r\nContent-Disposition: form-data; name="file"\r\n\r\n')]);
-  const after = Buffer.concat([Buffer.from('\r\n'), mark, Buffer.from('--\r\n')]);
-  const piece = Math.min(MAX_PIECE, maxBytes - before.length - after.length);
-  let untypedBytes = 0;
-  // Bytes outside ASCII become spaces, so a binary file is read as the text in it.
-  const checkText = data => check(Buffer.concat([before, Buffer.from(data.toString('latin1').replace(/[^\x01-\x7f]/g, ' ')), after]));
-  const take = data => {
-    if (headers === null || !(text || untyped) || !data.length) return;
-    if (untyped && (untypedBytes += data.length) > MAX_UNTYPED) return;
-    value.push(Buffer.from(data));
-    size += data.length;
-    if (text) {
-      if (size + headers.length > maxBytes) finding = LIMIT;
-    } else if (piece < 2) {
-      finding = LIMIT;
-    } else if (size > piece) {
-      let rest = Buffer.concat(value);
-      while (rest.length > piece && !finding) {
-        finding = checkText(rest.subarray(0, piece));
-        rest = rest.subarray(piece >> 1);
-      }
-      value = [Buffer.from(rest)];
-      size = rest.length;
-    }
-  };
-  const endPart = () => {
-    if (headers !== null && !finding && untyped && size) finding = checkText(Buffer.concat(value));
-    if (headers !== null && !finding && !untypedOnly) {
-      finding = check(Buffer.concat([mark, Buffer.from('\r\n'), headers, Buffer.from('\r\n\r\n'),
-        text ? Buffer.concat(value) : Buffer.alloc(0), Buffer.from('\r\n'), mark, Buffer.from('--\r\n')]));
-    }
-    headers = null;
-    value = [];
-    size = 0;
-  };
-  return chunk => {
-    if (finding || !chunk?.length) return finding;
-    buffer = Buffer.concat([buffer, chunk]);
-    while (!finding) {
-      if (state === 'body') {
-        const at = buffer.indexOf(mark);
-        if (at < 0) {
-          const keep = mark.length + 1;
-          if (buffer.length > keep) {
-            take(buffer.subarray(0, buffer.length - keep));
-            buffer = Buffer.from(buffer.subarray(buffer.length - keep));
-          }
-          break;
-        }
-        if (closed || at < 2 || buffer[at - 2] !== 0x0d || buffer[at - 1] !== 0x0a) { finding = LIMIT; break; }
-        take(buffer.subarray(0, at - 2));
-        endPart();
-        buffer = buffer.subarray(at + mark.length);
-        state = 'delimiter';
-      } else if (state === 'delimiter') {
-        if (buffer.length < 2) break;
-        if (buffer[0] === 0x2d && buffer[1] === 0x2d) { buffer = buffer.subarray(2); state = 'body'; closed = true; continue; }
-        if (buffer[0] !== 0x0d || buffer[1] !== 0x0a) { finding = LIMIT; break; }
-        buffer = buffer.subarray(2);
-        state = 'headers';
-      } else {
-        let end = 0;
-        let skip = 2;
-        if (!(buffer[0] === 0x0d && buffer[1] === 0x0a)) { end = buffer.indexOf('\r\n\r\n'); skip = 4; }
-        if (end < 0) {
-          if (buffer.length > MAX_PART_HEADERS) finding = LIMIT;
-          break;
-        }
-        headers = Buffer.from(buffer.subarray(0, end));
-        if (/\r(?!\n)|(?<!\r)\n/.test(headers.toString('latin1'))) { finding = LIMIT; break; }
-        buffer = buffer.subarray(end + skip);
-        text = !untypedOnly && !isFile(headers);
-        untyped = isFile(headers) && !hasType(headers);
-        state = 'body';
+  const close = () => { scanner?.free(); scanner = null; };
+  const feed = chunk => {
+    for (let at = 0; scanner && at < (chunk?.length || 0); at += SLICE) {
+      for (const part of scanner.feed(chunk.subarray(at, at + SLICE))) {
+        finding = part ? inspect(Buffer.from(part.buffer, part.byteOffset, part.byteLength)) : LIMIT;
+        if (finding) { close(); break; }
       }
     }
     return finding;
   };
+  return { feed, close };
 }
 
 // A finding about a multipart body that is all here, for what the engine's own check of it misses:
 // its shape, and files without a type.
-function wholeForm(req, body, maxBytes, check) {
+function wholeForm(req, body, maxBytes, check = null) {
   if (!body.length) return null;
   const boundary = boundaryOf(req);
-  return boundary ? multipartFields(boundary, check, maxBytes, true)(body) : LIMIT;
+  if (!boundary) return LIMIT;
+  const fields = multipartFields(boundary, check, maxBytes, true);
+  try { return fields.feed(body); } finally { fields.close(); }
 }
 
 // A multipart body from its first boundary on. The engine takes the boundary from the body's
@@ -377,20 +266,23 @@ function asText(body) {
  * Checks the parts of a multipart body that run past its peeked start as the application reads
  * them. Returns a finding in the peeked bytes at once. A finding later calls onFinding, then cuts
  * the body off there, so the field never reaches the application, unless onFinding returns false
- * (monitor mode). check(part) returns a finding or null for one part, as a form of its own. source
+ * (monitor mode). check is as in multipartFields. source
  * has the headers, when req is a stream without them.
  */
 function watchFields(req, prefix, maxBytes, check, onFinding, source = req) {
   const boundary = boundaryOf(source);
   if (!boundary) return LIMIT;
   if (typeof req.push !== 'function') return null;
-  const feed = multipartFields(boundary, check, maxBytes);
+  const { feed, close } = multipartFields(boundary, check, maxBytes);
   const early = feed(prefix);
-  if (early || req._readableState?.ended) return early;
+  if (early || req._readableState?.ended) { close(); return early; }
+  // An upload cut off by the client never reaches push(null).
+  req.once('close', close);
   const push = req.push;
   let stopped = false;
   req.push = function watched(chunk, encoding) {
     if (stopped) return true;
+    if (chunk === null) close();
     if (chunk !== null && chunk !== undefined) {
       const finding = feed(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
       if (finding) {

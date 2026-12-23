@@ -1,6 +1,12 @@
-// The native adapter must keep working with older published aiwaf-wasm builds.
+// The native adapter must keep working with an engine whose pipeline lacks optional features. The
+// request checks aren't optional: without them it must refuse to start.
 const mockProfiles = [];
+let mockWithoutScanner = false;
 jest.mock('../lib/wasmAdapter', () => ({
+  loadWasm: async () => {
+    const real = await jest.requireActual('../lib/wasmAdapter').loadWasm();
+    return mockWithoutScanner ? { ...real, MultipartScanner: undefined } : real;
+  },
   createRequestPipeline: async profile => {
     mockProfiles.push(profile);
     // Older engines reject monitor mode when they're constructed.
@@ -18,6 +24,17 @@ const path = require('path');
 const createNative = require('../lib/nativePipeline');
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aiwaf-native-compat-'));
+
+test('an engine without the multipart scanner fails at startup, not on each upload', async () => {
+  mockWithoutScanner = true;
+  const open = jest.spyOn(fs, 'openSync');
+  const close = jest.spyOn(fs, 'closeSync');
+  try {
+    await expect(createNative({ dataDir: temp(), manifestPath: path.join(temp(), 'missing.json') })).rejects.toThrow('need aiwaf-wasm 0.2.20 or newer');
+    expect(open).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
+  } finally { mockWithoutScanner = false; open.mockRestore(); close.mockRestore(); }
+});
 
 test('path rules without RATE_LIMIT work with an older engine', async () => {
   const middleware = await createNative({ dataDir: temp(), persistBlocks: false, profile: { enabled: [] },

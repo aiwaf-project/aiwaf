@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Dict, Iterable, Optional
 
 from .utils import _joined_header, get_ip_from_headers, get_ip_from_meta, resolve_client_ip
@@ -33,9 +34,28 @@ def extract_ip_from_django_request(request) -> str:
 
 
 def extract_ip_from_flask_request(request) -> str:
-    headers = getattr(request, "headers", {}) or {}
     remote_addr = getattr(request, "remote_addr", None)
-    return get_ip_from_headers(headers, remote_addr, _flask_trusted_proxies())
+    environ = getattr(request, "environ", None)
+    if not isinstance(environ, dict):
+        return get_ip_from_headers(getattr(request, "headers", {}) or {}, remote_addr, _flask_trusted_proxies())
+    from flask import current_app, has_app_context
+
+    config = current_app.config if has_app_context() else {}
+    trusted = config.get("AIWAF_TRUSTED_PROXIES")
+    # Every middleware asks for the address, so it's worked out once per request and set of inputs.
+    inputs = (
+        remote_addr,
+        environ.get("HTTP_X_FORWARDED_FOR"),
+        environ.get("HTTP_X_REAL_IP"),
+        trusted if trusted is None or isinstance(trusted, str) else tuple(trusted),
+        config.get("AIWAF_PROXY_HEADER"),
+        os.environ.get("AIWAF_TRUSTED_PROXIES"),
+        os.environ.get("AIWAF_PROXY_HEADER"),
+    )
+    known = environ.get("aiwaf.client_ip")
+    if known is None or known[0] != inputs:
+        known = environ["aiwaf.client_ip"] = (inputs, resolve_client_ip(*inputs[:4]))
+    return known[1]
 
 
 def extract_ip_from_fastapi_request(request) -> str:

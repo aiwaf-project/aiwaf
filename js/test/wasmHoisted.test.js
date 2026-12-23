@@ -55,6 +55,19 @@ adapter.loadWasm().then(mod => {
   expect(result).toMatchObject({ sql: true, routes: true });
 });
 
+test('a Node.js that can\'t import .wasm files gets everything the engine exports', () => {
+  const missing = run(`
+require('module').registerHooks({ resolve(name, context, next) {
+  if (name.endsWith('.wasm')) throw new Error('Unknown file extension ".wasm"');
+  return next(name, context);
+} });
+const adapter = require('aiwaf/lib/wasmAdapter');
+Promise.all([adapter.loadWasm(), import('aiwaf-wasm/aiwaf_wasm_bg.js')]).then(([mod, engine]) => {
+  console.log(typeof mod.sql_inspect, Object.keys(engine).filter(name => mod[name] !== engine[name]).join());
+});`);
+  expect(missing).toBe('function');
+});
+
 test('wasmPackageDir is null when aiwaf-wasm is not installed', () => {
   fs.renameSync(path.join(app, 'node_modules', 'aiwaf-wasm'), path.join(app, 'aiwaf-wasm-away'));
   try {
