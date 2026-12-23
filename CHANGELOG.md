@@ -10,11 +10,10 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.3 / aiwaf-rust 0.2.25 / WASM 0.2.20 — published; WASM 0.2.21 / Node.js 1.4.4 — prepared
+## Python 1.4.3 / aiwaf-rust 0.2.25 / WASM 0.2.21 — published; Node.js 1.4.4 — prepared
 
-- **Release note:** tag `wasm-v0.2.21` first. Once `aiwaf-wasm` 0.2.21 is on npm, raise the minimum in
-  `js/package.json` to `^0.2.21` and update the lockfile, then tag `js-v1.4.4`. Python, Java and PHP
-  don't change.
+- **Release note:** `js/package.json` and the lockfile now require `aiwaf-wasm` 0.2.21. Tag
+  `js-v1.4.4`. Python, Java and PHP don't change.
 - **Security fix: Node.js native mode checks bodies as Python and regular mode do.** It had a check of its
   own that read a plus sign as a space, so some attacks holding one weren't refused in a JSON body, a form
   or a query. It now uses the shared check, which also stops some false alarms on raw JSON text. Needs
