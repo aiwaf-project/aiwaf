@@ -10,11 +10,12 @@
   theirs (see NOTICE). Package metadata, the Maven POM, the Rust crates and the WASM packaging
   now declare `Apache-2.0`.
 
-## Python 1.4.2 / Node.js 1.4.2 / Java 1.4.3 / aiwaf-rust 0.2.24 / WASM 0.2.19 — prepared
+## Python 1.4.2 / Node.js 1.4.3 / Java 1.4.3 / aiwaf-rust 0.2.24 / WASM 0.2.19 — prepared
 
-- **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.2` and `java-v1.4.3`.
-  Node.js 1.4.2 and Java 1.4.3 also carry the changes of the next section, which Python 1.4.1,
-  aiwaf-rust 0.2.23 and WASM 0.2.18 already published.
+- **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.3` and `java-v1.4.3`.
+  Java 1.4.3 also carries the changes of the next section.
+- **Node.js 1.4.2 on npm has none of the changes in this section.** It was built from the code of the
+  next section, so update to 1.4.3. That also requires `aiwaf-wasm` 0.2.19, which has the engine's fixes.
 - **Python now requires `aiwaf-rust>=0.2.24`,** so upgrading `aiwaf` also brings the engine's fixes below.
 - **Fix: a list of empty settings is no longer taken for SQL.** Text that starts with a number and joins
   empty `NAME=` entries with `||` got a 403. No SQL dialect accepts an `=` followed straight by `||`.
@@ -136,7 +137,7 @@
   Express's router and, through the Fastify and hapi plugins, from their route tables; other
   frameworks' routes aren't known. An older aiwaf-wasm,
   which can't skip route words, runs native mode without learning.
-  Node.js 1.4.1 and aiwaf-wasm 0.2.18 and earlier are affected.
+  Node.js 1.4.2 and aiwaf-wasm 0.2.18 and earlier are affected.
 - **Fix (Node.js): the UUID check blocked visitors to `/user/<name>` routes.** It refuses any
   path under `/user/` that isn't a UUID, and where AIWAF can't list the app's routes (Fastify,
   for one) it ran even with no UUID routes, so every visitor to a route such as `/user/:name`
@@ -149,7 +150,7 @@
   `/health-admin`, which then skipped every check. Native mode set up on its own exempts `/health`,
   `/robots.txt` and `/sitemap.xml` by default, so an injection to `/healthcare/records` passed.
   A path is now exempt when it is the exempt path or below it, as in Python, Java and PHP: in
-  regular mode, the exemption store, aiwaf-wasm and native mode's rate count. Node.js 1.4.1 and
+  regular mode, the exemption store, aiwaf-wasm and native mode's rate count. Node.js 1.4.2 and
   aiwaf-wasm 0.2.18 and earlier are affected.
 - **Security (Node.js): geo rules followed the country a client claimed.** The bundled IP
   database was never read: it was opened with maxmind's `openSync`, which maxmind 4 replaced and
@@ -159,7 +160,7 @@
   opened with `new Reader(...)` and read by either field, and the header is believed only from a
   trusted proxy, as Java reads `X-Country`. The regular geo check also now finds the client address
   with `AIWAF_TRUSTED_PROXIES` and `AIWAF_PROXY_HEADER`, as the rest of the middleware does.
-  Node.js 1.4.1 and earlier are affected, regular and native mode.
+  Node.js 1.4.2 and earlier are affected, regular and native mode.
 - **Security (Java): behind a proxy on a private network, no request was checked.** Java trusted
   only loopback proxies by default, so a container or Kubernetes ingress at a private address was
   taken for the client, and private addresses are exempt by default: every request behind it,
@@ -182,7 +183,7 @@
   Python and Node.js now read a POST, PUT, PATCH or DELETE body of any other type, as PHP does,
   and check it when it fits the inspection budget and starts with `{`, `[` or `<`; binary uploads
   pass as before. Java reads every body but forms the container parses, with the size limits any
-  raw body has. Python 1.4.1, Node.js 1.4.1 and Java 1.4.2 and earlier are affected.
+  raw body has. Python 1.4.1, Node.js 1.4.2 and Java 1.4.2 and earlier are affected.
 - **Security: Flask and FastAPI rate-limit memory no longer grows without limit.** Their default
   in-process store ignored expiry, and the `memory` backend dropped an entry only when its key came
   back. Rate limits count by address and path, so a client requesting distinct URLs left an entry
@@ -410,7 +411,7 @@
     new key (262 µs per request before).
   - Python builds the exempt-path rules once per exempt list, about 40 µs less per request in Flask.
 
-## Python 1.4.1 / aiwaf-rust 0.2.23 / WASM 0.2.18 — published; Node.js 1.4.2 / Java 1.4.3 — carried into the release above
+## Python 1.4.1 / Node.js 1.4.2 / aiwaf-rust 0.2.23 / WASM 0.2.18 — published; Java 1.4.3 — carried into the release above
 
 - **Release note:** tag `rust-v0.2.23` and `wasm-v0.2.18` first, then `python-v1.4.1`, `js-v1.4.2`
   and `java-v1.4.3`. Python and Node.js also run with the older native packages, matching bots in

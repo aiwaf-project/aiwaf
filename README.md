@@ -39,12 +39,12 @@ the supported Redis backends when sharing limits across workers.
 
 Each package is versioned and released independently.
 
-Python 1.4.2, Node.js 1.4.2, Java 1.4.3 and Rust/Python 0.2.24 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
+Python 1.4.2, Node.js 1.4.3, Java 1.4.3 and Rust/Python 0.2.24 are the next releases. See the package table below and [CHANGELOG](CHANGELOG.md) for release changes.
 
 | Runtime | Package | Repository version | Primary use |
 | --- | --- | ---: | --- |
 | Python | [`aiwaf`](https://pypi.org/project/aiwaf/) | `1.4.2` | Django, Flask, and FastAPI protection |
-| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.2` | Express and Node framework middleware |
+| Node.js | [`aiwaf`](https://www.npmjs.com/package/aiwaf) | `1.4.3` | Express and Node framework middleware |
 | Rust/Python | [`aiwaf-rust`](https://pypi.org/project/aiwaf-rust/) | `0.2.24` | Native Python acceleration and JSON model inference |
 | WebAssembly | [`aiwaf-wasm`](https://www.npmjs.com/package/aiwaf-wasm) | `0.2.19` | Rust detection and model primitives for JavaScript |
 | Java | `io.github.aiwaf-project:aiwaf-java` | `1.4.3` | Spring MVC and Jakarta Servlet protection |
@@ -2372,7 +2372,7 @@ Release versions and tags must match the relevant manifest.
 | Package | Manifest | Tag | Workflow |
 | --- | --- | --- | --- |
 | Python `aiwaf` | `pyproject.toml` | `python-v1.4.2` | `python-publish.yml` |
-| npm `aiwaf` | `js/package.json` | `js-v1.4.2` | `npm-publish.yml` |
+| npm `aiwaf` | `js/package.json` | `js-v1.4.3` | `npm-publish.yml` |
 | PyPI `aiwaf-rust` | `rust/pyproject.toml` + `rust/Cargo.toml` | `rust-v0.2.24` | `rust-publish.yml` |
 | npm `aiwaf-wasm` | `rust/crates/aiwaf_wasm/Cargo.toml` | `wasm-v0.2.19` | `wasm-publish.yml` |
 | Maven `aiwaf-java` | `java/pom.xml` | `java-v1.4.3` | `java-publish.yml` |
@@ -2383,10 +2383,10 @@ Java publishing uses the protected `maven-publish` environment plus `GPG_PRIVATE
 
 Registry releases are immutable. Increment the relevant manifest version before publishing another release.
 
-The next release is Python `aiwaf 1.4.2`, npm `aiwaf 1.4.2`, Java `aiwaf-java 1.4.3` and
+The next release is Python `aiwaf 1.4.2`, npm `aiwaf 1.4.3`, Java `aiwaf-java 1.4.3` and
 `aiwaf-rust 0.2.24`: rate limits count an IPv6 client by its /64 network, and Java judges
 exemptions by the path the servlet container serves and reads every `X-Forwarded-For` line. npm
-`aiwaf 1.4.2` and Java 1.4.3 also confirm search crawlers and AI bots by the IP ranges their
+`aiwaf 1.4.2` and Java 1.4.3 confirm search crawlers and AI bots by the IP ranges their
 providers publish (see [Search crawlers and AI bots](#search-crawlers-and-ai-bots)). Java 1.4.3
 also carries the Java changes of the releases before it. Publish `aiwaf-rust` first.
 

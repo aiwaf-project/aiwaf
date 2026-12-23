@@ -523,7 +523,7 @@ def _compressed_cases():
         ("deflate", zlib.compress(bad), 403), ("gzip", bad, 403), ("deflate", bad, 403),
         ("gzip", gzip.compress(bad) + bytes(8), 403), ("GZip ", gzip.compress(bad) + b"junk", 413),
         ("x-gzip", gzip.compress(bad)[:-4], 413), ("deflate", zlib.compress(bad)[:-4], 413),
-        ("deflate", zlib.compress(bad, wbits=-15), 413), ("gzip", gzip.compress(b" " * 200000), 413),
+        ("deflate", _raw_deflate(bad), 413), ("gzip", gzip.compress(b" " * 200000), 413),
         ("deflate", raw.compress(bad) + raw.flush(zlib.Z_SYNC_FLUSH), 413),
         ("gzip", gzip.compress(bad) + gzip.compress(b"x"), 413),
         ("gzip", gzip.compress(b"\xef\xbb\xbf" + bad) + gzip.compress(b"x"), 413),
@@ -531,6 +531,12 @@ def _compressed_cases():
         ("gzip", gzip.compress(good), None), ("gzip", gzip.compress(good[:5]) + gzip.compress(good[5:]), None),
         ("deflate", zlib.compress(good), None), ("gzip", good, None), ("deflate", good, None), ("gzip", b"", None),
     ]
+
+
+def _raw_deflate(data):
+    # zlib.compress takes wbits only from Python 3.11.
+    packer = zlib.compressobj(wbits=-15)
+    return packer.compress(data) + packer.flush()
 
 
 def test_a_compressed_body_that_cant_be_inflated_is_refused():
@@ -567,7 +573,7 @@ def _other_type_cases():
     file = b"\x01" + random.Random(1).randbytes(200000)
     return [
         ("gzip", gzip.compress(bad), 403), ("gzip", gzip.compress(b"") + gzip.compress(bad), 403), ("deflate", zlib.compress(bad), 403),
-        ("deflate", zlib.compress(bad, wbits=-15), 403), ("deflate", unfinished, 403), ("zstd", bad, 403), ("gzip", bad, 403),
+        ("deflate", _raw_deflate(bad), 403), ("deflate", unfinished, 403), ("zstd", bad, 403), ("gzip", bad, 403),
         ("gzip", gzip.compress(b"[" + file), 413), ("gzip", gzip.compress(b"") * 5000 + gzip.compress(bad), 413),
         ("gzip", gzip.compress(bad) + gzip.compress(b"x"), 413), ("gzip, identity", gzip.compress(bad), 403),
         ("gzip, gzip", gzip.compress(gzip.compress(bad)), 413),
