@@ -1,7 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
-const { ensureTable, once } = require('./dbTables');
+const { ensureTable, link } = require('./dbTables');
 
 const headers = [
   'id',
@@ -18,39 +18,24 @@ const headers = [
 ];
 const csvPath = process.env.AIWAF_REQUEST_LOGS_CSV_PATH || path.join('logs', 'storage', 'request_logs.csv');
 
-let initialized = false;
-let dbAvailable = true;
-
-const start = once(async () => {
-  try {
-    await ensureTable(db, 'request_logs', table => {
-      table.increments('id').primary();
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.string('ip_address');
-      table.string('method');
-      table.string('path');
-      table.integer('status');
-      table.integer('response_time_ms');
-      table.boolean('blocked').defaultTo(false);
-      table.string('reason');
-      table.string('country', 2);
-      table.string('user_agent');
-    });
-    dbAvailable = true;
-  } catch (err) {
-    dbAvailable = false;
-  }
-
-  if (!dbAvailable) {
-    csvStore.writeRows(csvPath, headers, csvStore.readRows(csvPath, headers));
-  }
-
-  initialized = true;
+const database = link(async () => {
+  await ensureTable(db, 'request_logs', table => {
+    table.increments('id').primary();
+    table.timestamp('created_at').defaultTo(db.fn.now());
+    table.string('ip_address');
+    table.string('method');
+    table.string('path');
+    table.integer('status');
+    table.integer('response_time_ms');
+    table.boolean('blocked').defaultTo(false);
+    table.string('reason');
+    table.string('country', 2);
+    table.string('user_agent');
+  });
 });
 
 async function initialize() {
-  if (!initialized) await start();
-  return dbAvailable;
+  return database.ready();
 }
 
 function rows() {
@@ -92,7 +77,7 @@ module.exports = {
         });
         return;
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -107,7 +92,7 @@ module.exports = {
       try {
         return await db('request_logs').select('*').orderBy('created_at', 'desc').limit(normalizedLimit);
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -130,7 +115,7 @@ module.exports = {
           .orderBy('requests', 'desc')
           .limit(normalizedLimit);
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -156,7 +141,7 @@ module.exports = {
       try {
         return await db('request_logs').del();
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 

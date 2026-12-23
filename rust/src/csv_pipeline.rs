@@ -318,6 +318,8 @@ struct Facts {
     query: String,
     /// The rule a route-specific check matched, found by the adapter with the shared checker.
     route_rule: Option<String>,
+    /// The path as the manifest may have it, without the prefix the app is served under, best first.
+    route_paths: Vec<String>,
     /// Rate window, limit and flood threshold for this path, after any path-rule override.
     rate: (f64, i64, i64),
     /// With policy_store "host": whether the host's blocklist has this IP, its learned keywords
@@ -763,10 +765,12 @@ impl NativeCSVPipeline {
             if let Some(rule) = &f.route_rule {
                 return Ok((403, json!({"error":rule}), rule.clone()));
             }
-            if p.sql_mode != "off" {
+            if p.sql_mode != "off" || self.schema.is_some() {
                 let found = py.detach(|| {
                     use aiwaf_core::route_risks::Source;
-                    let found = aiwaf_core::payload::inspect_sql(&query, &body, p.max_bytes, exhausted)
+                    // The route's saved inputs have a mode of their own.
+                    let checked = p.sql_mode != "off";
+                    let found = checked.then(|| aiwaf_core::payload::inspect_sql(&query, &body, p.max_bytes, exhausted)
                         .map(|found| (found, Source::Payload))
                         .or_else(|| {
                             aiwaf_core::payload::inspect_sql_headers(
@@ -775,17 +779,22 @@ impl NativeCSVPipeline {
                             )
                             .map(|found| (found, Source::Headers))
                         })
-                        .or_else(|| aiwaf_core::payload::inspect_sql_path(&f.path, p.max_bytes).map(|found| (found, Source::Path)));
+                        .or_else(|| aiwaf_core::payload::inspect_sql_path(&f.path, p.max_bytes).map(|found| (found, Source::Path)))).flatten();
                     // The route's saved inputs review the finding: see AIWAF_ROUTE_SCHEMA_MODE.
                     let Some(schema) = self.schema.as_ref().filter(|_| !exhausted) else {
                         return (found.map(|(found, _)| found), None);
                     };
                     let query_text = String::from_utf8_lossy(&query);
-                    let review = schema.review_found_method(
+                    let own = f.route_paths.iter().find(|path| schema.routed(path)).unwrap_or(&f.path);
+                    // A finding in the path is about the whole of it.
+                    let path = if matches!(found, Some((_, Source::Path))) && p.sql_mode != "monitor" { &f.path } else { own };
+                    let run = if p.sql_mode == "monitor" { aiwaf_core::route_risks::RouteRisks::review_monitored } else { aiwaf_core::route_risks::RouteRisks::review_found_method };
+                    let review = run(
+                        schema,
                         &f.method,
-                        &f.path,
+                        path,
                         &query_text,
-                        &body,
+                        &aiwaf_core::route_risks::sent_as(f.headers.get("CONTENT_TYPE").map_or("", String::as_str), &body),
                         p.max_bytes,
                         found.as_ref().filter(|((_, status), _)| *status == 403).map(|((rule, _), source)| (rule.as_str(), *source)),
                     );
@@ -805,7 +814,7 @@ impl NativeCSVPipeline {
                 let (found, event) = found;
                 *schema_event = event;
                 if let Some((rule, status)) = found {
-                    if p.sql_mode == "monitor" {
+                    if p.sql_mode == "monitor" && !aiwaf_core::route_risks::schema_rule(&rule) {
                         *monitored = Some(rule);
                     } else {
                         return Ok((status, json!({"error":rule}), rule));
@@ -1334,6 +1343,7 @@ impl NativeCSVPipeline {
     fn supports(feature: &str) -> bool {
         [
             "route_rule",
+            "route_paths",
             "crawler_fact",
             "route_schema",
             "strict_inputs",
@@ -1420,7 +1430,7 @@ impl NativeCSVPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (ip, path, method, headers, query, body, exists, accepts_get, accepts_post, accepts_method, authenticated, disabled, exempt, now, date, exhausted=false, route_rule=None, rate_window=None, rate_max=None, rate_flood=None, uuid=None, blocked=None, dynamic_keywords=None, geo_countries=None))]
+    #[pyo3(signature = (ip, path, method, headers, query, body, exists, accepts_get, accepts_post, accepts_method, authenticated, disabled, exempt, now, date, exhausted=false, route_rule=None, rate_window=None, rate_max=None, rate_flood=None, uuid=None, blocked=None, dynamic_keywords=None, geo_countries=None, route_paths=None))]
     fn begin(
         &self,
         py: Python<'_>,
@@ -1448,6 +1458,7 @@ impl NativeCSVPipeline {
         blocked: Option<bool>,
         dynamic_keywords: Option<Vec<String>>,
         geo_countries: Option<HashSet<String>>,
+        route_paths: Option<Vec<String>>,
     ) -> PyResult<(NativePipelineRequest, i32, String)> {
         if !now.is_finite() {
             return Err(PyValueError::new_err("Request time must be finite"));
@@ -1490,6 +1501,7 @@ impl NativeCSVPipeline {
             exempt,
             query: String::from_utf8_lossy(&query).to_lowercase(),
             route_rule: route_rule.filter(|rule| !rule.is_empty()),
+            route_paths: route_paths.unwrap_or_default(),
             rate,
             blocked,
             dynamic_keywords,

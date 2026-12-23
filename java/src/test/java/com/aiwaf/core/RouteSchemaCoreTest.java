@@ -95,6 +95,25 @@ class RouteSchemaCoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void everyFieldIsReviewedHoweverManyComeFirst() throws Exception {
+        Map<String, Object> manifest = new LinkedHashMap<>(MAPPER.convertValue(fixture().get("manifest"), Map.class));
+        RouteSchemaCore.Schemas schemas = new RouteSchemaCore.Schemas(manifest);
+        String padding = "a=1&".repeat(600);
+        Map<String, String> query = new LinkedHashMap<>();
+        for (int i = 0; i < 600; i++) query.put("a" + i, "1");
+        query.put("q", "1 OR 1=1");
+        assertNull(schemas.review("/search", Map.of(), padding + "q=1 OR 1=1", 65536, "sql_breakout_numeric"));
+        assertNull(schemas.review("/search", query, "", 65536, "sql_breakout_numeric"));
+        query.put("page", "x");
+        assertEquals("mismatch", schemas.review("/search", query, "", 65536, null).action());
+        assertEquals("mismatch", schemas.review("/search", Map.of(), padding + "page=x", 65536, null).action());
+        assertEquals("mismatch", schemas.review("/search", Map.of(), "{\"page\": [" + "1,".repeat(600) + "\"x\"]}", 65536, null).action());
+        manifest.put("strict_inputs", Map.of());
+        assertEquals("unexpected", new RouteSchemaCore.Schemas(manifest).review("/search", Map.of(), "q=1&".repeat(600) + "role=x", 65536, null).action());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void sharedStrictCases() throws Exception {
         JsonNode cases = fixture();
         Map<String, Object> manifest = new LinkedHashMap<>(MAPPER.convertValue(cases.get("manifest"), Map.class));
@@ -162,6 +181,51 @@ class RouteSchemaCoreTest {
         Map<String, String> headers = Map.of("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept", "text/html",
                 "Accept-Language", "en-US", "Accept-Encoding", "gzip", "Connection", "keep-alive", "Content-Type", "application/json");
         return new AiwafRequest("POST", path, "198.51.100.91", "US", headers, Map.of(), System.currentTimeMillis(), Set.of(), body);
+    }
+
+    @Test
+    void aFormThatStartsLikeJsonAndAByteOrderMarkAreReviewed() throws Exception {
+        AiwafConfig strict = config("enforce");
+        strict.strictInputs = true;
+        for (String body : List.of("{=1&body=a&role=b", "[=1&role=b", "{\"body\":\"a\"}&role=b", "\ufeff{\"role\":\"b\"}")) {
+            assertEquals("schema_unexpected_input", RouteSchemaCore.apply(post("/comments", body), strict, (String) null), body);
+        }
+        assertNull(RouteSchemaCore.apply(post("/comments", "{\"body\":\"a=b\"}\n{\"body\":\"c\"}"), strict, (String) null));
+    }
+
+    @Test
+    void oddBodiesAndPathsAreReviewedWithTheGeneralCheckOnOrOff() throws Exception {
+        AiwafConfig strict = config("enforce");
+        strict.strictInputs = true;
+        for (String mode : List.of("block", "off", "monitor")) {
+            strict.sqlInjectionMode = mode;
+            AiwafEngine engine = new AiwafEngine(strict);
+            for (String body : List.of("<=1&body=a&role=b", "-=1&body=a&role=b", "--x\r\n\r\n&role=b", "{\"body\":\"&role=b&\"}", "[\"&role=b&\"]")) {
+                AiwafRequest json = post("/comments", body);
+                Map<String, String> headers = new java.util.HashMap<>(json.headers());
+                headers.put("Content-Type", "application/x-www-form-urlencoded");
+                AiwafRequest form = new AiwafRequest("POST", "/comments", json.ip(), "US", headers, Map.of(), json.nowEpochMillis(), Set.of(), body);
+                assertEquals("schema_unexpected_input", engine.evaluate(form).reason(), mode + body);
+            }
+            for (String path : List.of("/comments", "/%63omments", "//comments", "/comments;a=b")) {
+                AiwafRequest request = post(path, "{\"body\":\"a\"}\n{\"role\":\"b\"}");
+                assertFalse(engine.payloadUnchecked(request));
+                assertEquals("schema_unexpected_input", engine.evaluate(request).reason(), mode + path);
+            }
+        }
+        // With the general check only logging, its finding in a header hides no name.
+        strict.sqlInjectionMode = "monitor";
+        AiwafRequest plain = post("/comments", "{\"role\":\"b\"}");
+        Map<String, String> cookie = new java.util.HashMap<>(plain.headers());
+        cookie.put("Cookie", "a=1' UNION SELECT password FROM users--");
+        for (String body : List.of("{\"role\":\"b\"}", "{\"body\":\"b\"}")) {
+            AiwafDecision decision = new AiwafEngine(strict).evaluate(new AiwafRequest("POST", "/comments", plain.ip(), "US", cookie, Map.of(), plain.nowEpochMillis(), Set.of(), body));
+            assertEquals(body.contains("role") ? "schema_unexpected_input" : "allowed", decision.allowed() ? "allowed" : decision.reason());
+        }
+        // Only what the review saw can be cleared.
+        strict.sqlInjectionMode = "block";
+        assertFalse(new AiwafEngine(strict).evaluate(post("/comments", "{\"body\":\"a\"}\nsleep(5)")).allowed());
+        assertFalse(new AiwafEngine(strict).evaluate(post("/comments;a=sleep(5)", "")).allowed());
     }
 
     @Test

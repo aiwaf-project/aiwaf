@@ -14,14 +14,14 @@ import re
 from . import rust_backend
 
 LOGGER = logging.getLogger("aiwaf.payload")
-_RUST_NEEDED = ("policy_sql_inspect", "policy_sql_inspect_headers", "policy_sql_inspect_path", "policy_sql_tokenizer", "policy_route_rule", "RouteRiskChecker")
+_RUST_NEEDED = ("policy_sql_inspect", "policy_body_readings", "policy_body_start", "policy_sql_inspect_headers", "policy_sql_inspect_path", "policy_sql_tokenizer", "policy_route_rule", "RouteRiskChecker")
 
 
 def rust():
     """Return aiwaf-rust, which these checks require whatever AIWAF_USE_RUST says."""
     module = rust_backend.aiwaf_rust
     if module is None or not all(hasattr(module, name) for name in _RUST_NEEDED):
-        raise RuntimeError("AIWAF's request checks need aiwaf-rust 0.2.8 or newer. Run: pip install -U 'aiwaf-rust>=0.2.8'")
+        raise RuntimeError("AIWAF's request checks need aiwaf-rust 0.2.24 or newer. Run: pip install -U 'aiwaf-rust>=0.2.24'")
     return module
 
 
@@ -40,6 +40,10 @@ def _as_bytes(value):
 class Finding:
     rule: str
     status: int = 403
+
+
+# Rules from a route's saved inputs: AIWAF_ROUTE_SCHEMA_MODE decides on them, not AIWAF_SQL_INJECTION_MODE.
+SCHEMA_RULES = ("schema_type_mismatch", "schema_unexpected_input")
 
 
 class SQLInjectionPolicy:
@@ -83,16 +87,21 @@ class SQLInjectionPolicy:
         return Finding(*found) if found else None
 
     def enforce(self, finding):
-        if finding and self.mode == "monitor":
+        if finding and self.mode == "monitor" and finding.rule not in SCHEMA_RULES:
             LOGGER.warning("aiwaf.payload rule=%s mode=monitor", finding.rule)
             return None
         return finding
 
 
+# Types of JSON records, as in NDJSON. The first can be a number or a string, so a body's start
+# doesn't show that it's JSON.
+_JSON_RECORDS = re.compile(r"(?:application|text)/(?:(?:x-)?(?:ndjson|jsonl|jsonlines|json-lines|json-seq)|[^/]+\+json-seq)")
+
+
 def inspectable_content_type(content_type):
     media = (content_type or "").split(";", 1)[0].strip().lower()
     return (media in ("application/json", "application/x-www-form-urlencoded", "application/xml", "text/xml")
-            or media.endswith(("+json", "+xml")))
+            or media.endswith(("+json", "+xml")) or bool(_JSON_RECORDS.fullmatch(media)))
 
 
 def _multipart(content_type):
@@ -104,53 +113,61 @@ def _read_body(content_type):
     return inspectable_content_type(content_type) or _multipart(content_type)
 
 
-# aiwaf-rust reads gzip and deflate bodies inflated. Other encodings, as in br, can't be read.
+# aiwaf-rust decompresses gzip and deflate bodies. Other encodings, as in br, can't be read.
 _READABLE_ENCODINGS = ("", "identity", "gzip", "x-gzip", "deflate")
 
 
 _SNIFFED_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
 
-def _sniffed(content_type, encoding, method, declared=False):
+def _sniffed(content_type, method, declared=False):
     """A body of another or missing type that is read anyway, as PHP's adapter reads it: many
     apps decode JSON whatever the header says (json.loads(request.body), get_json(force=True)),
     so a text/plain body would otherwise reach them unchecked. Only a body that starts with {, [
-    or < is checked, and refused past the budget (see _sniffed_body); binary uploads pass. Other
+    or <, or with lines of JSON values that lead to one of the first two, compressed or not, is checked, and refused past the budget; binary uploads pass. Other
     methods, such as GET or OPTIONS, are read when they declare a body."""
-    return (not _read_body(content_type) and (str(method or "").upper() in _SNIFFED_METHODS or declared)
-            and (encoding or "").strip().lower() in ("", "identity"))
+    return not _read_body(content_type) and (str(method or "").upper() in _SNIFFED_METHODS or declared)
 
 
-def _sniffed_body(body, policy):
-    if not body:
-        return None
-    # Whitespace, a byte-order mark, and the NUL bytes of UTF-16 or UTF-32 come before the first
-    # character, however many there are.
-    start = body.lstrip(b" \t\n\r\x0b\x0c\x00\xef\xbb\xbf\xff\xfe")[:1]
-    if not start and len(body) > policy.max_bytes and re.search(rb"[ \t\n\r]", body):
-        return body  # Blank for the whole budget, so what follows can't be told: refused.
-    return body if start in (b"{", b"[", b"<") else None
+def _sniffed_body(encoding, body, policy, more):
+    """The body to check, decompressed, or None. more says that body is only its start."""
+    return rust().policy_body_start(encoding or "", bytes(body), policy.max_bytes, more) or None if body else None
+
+
+def _decoded_body(encoding, body, policy):
+    """A gzip or deflate body as the app reads it, or None when it can't be read or is too large."""
+    if not body or (encoding or "").strip().lower() in ("", "identity"):
+        return body
+    decoded = rust().policy_decoded_body(encoding, bytes(body), policy.max_bytes) if len(body) <= policy.max_bytes else None
+    return decoded if decoded is None or len(decoded) <= policy.max_bytes else None
 
 
 def _unreadable(content_type, encoding):
     return _read_body(content_type) and (encoding or "").strip().lower() not in _READABLE_ENCODINGS
 
 
-_CHARSET = re.compile(r'[;\s]charset(\*[^=;]*)?\s*=\s*(?:"([^"]*)"?|([^;]*))', re.I)
-_READABLE_CHARSET = re.compile(r"(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\d{1,2}|latin[-_]?1|(?:windows-|cp)125\d|koi8-[ru])?", re.I)
-
-
-def _unreadable_charset(content_type):
-    """True when a Content-Type names a character set in which ASCII isn't itself, as in UTF-7 or
-    EBCDIC: Django and Starlette decode a form with it, and an attack looks like ordinary text
-    here. aiwaf-rust reads UTF-16 and UTF-32 itself, but not inside a form."""
-    media = (content_type or "").split(";", 1)[0].strip().lower()
-    form = media in ("multipart/form-data", "application/x-www-form-urlencoded")
-    for extended, quoted, plain in _CHARSET.findall(content_type or ""):
-        name = (quoted or plain).strip()
-        if extended or not (_READABLE_CHARSET.fullmatch(name) or not form and re.fullmatch(r"utf-(?:16|32)(?:le|be)?", name, re.I)):
-            return True
-    return False
+def _read_as_text(content_type, encoding, body, policy, observer):
+    """Checks a body in an East Asian character set each way an application may read it. Returns a
+    finding, the body the general check still has to read, and the decoded one."""
+    if not body or _multipart(content_type):
+        return None, body, body
+    compressed = (encoding or "").strip().lower() not in ("", "identity")
+    views = [body] if len(body) > policy.max_bytes else rust().policy_body_readings(content_type or "", bytes(body), compressed)
+    if views is None:
+        return Finding("payload_inspection_limit", 413), body, body
+    if len(views) == 1:
+        return None, views[0], views[0]
+    # Read as UTF-8, one of its bytes takes up to three, and JSON is counted twice. The limit is for
+    # the body as sent.
+    budget = policy.max_bytes * 6 + 1
+    for n, view in enumerate(views):
+        found = rust().policy_sql_inspect(b"", as_text(view), budget)
+        # Only the decoded body has the names a route's saved inputs know.
+        if found or n == 1:
+            finding = _reviewed(observer, b"", _sent_as(content_type, as_text(view)), Finding(*found) if found else None, policy, budget)
+            if finding:
+                return finding, b"", views[1]
+    return None, b"", views[1]
 
 
 def _checked_body(body, query, policy, content_type):
@@ -162,10 +179,18 @@ def _checked_body(body, query, policy, content_type):
     return body[:max(0, policy.max_bytes - used)]
 
 
-def _reviewed(observer, query, body, finding, policy):
+def _sent_as(content_type, body):
+    """A body marked with a leading & when it was sent as a form, so that the review reads it as one
+    whatever it starts with or holds. JSON sent with a form's type is read as JSON, and with an & both ways."""
+    form = (content_type or "").split(";", 1)[0].strip().lower() == "application/x-www-form-urlencoded"
+    start = bytes(body).lstrip()[:1] if body and form else b""
+    return b"&" + bytes(body) if start and (start not in b"{[" or b"&" in body) else body
+
+
+def _reviewed(observer, query, body, finding, policy, budget=None):
     """The general check's finding, after the route's saved inputs review it, when there are any."""
     review = getattr(observer, "review", None)
-    return review(query, body, finding, policy.max_bytes) if review is not None else finding
+    return review(query, body, finding, budget or policy.max_bytes) if review is not None else finding
 
 
 def _wsgi_headers(request, django):
@@ -206,18 +231,33 @@ def _boundary(content_type):
     return (found[1] or found[2]).encode("ascii") if found else None
 
 
-def _params(line, escapes):
-    """The parameter names outside any quoted value. escapes reads \" in quotes as a quote
-    character, which only some parsers do."""
-    quoted = rb'"(?:\\.|[^"\\])*(?:"|$)' if escapes else rb'"[^"]*(?:"|$)'
-    return {part.split(b"=", 1)[0].strip().lower()
-            for part in re.sub(quoted, b"", line, flags=re.S).split(b";")[1:] if b"=" in part}
+def _names_file(line, escapes):
+    """True when a parameter outside any quoted value names a file. Some parsers read a text field
+    when the name is empty, has a space before its =, needs quotes it doesn't have, or is only there
+    in the extended form, filename*=. escapes reads \" in quotes as a quote character, which only some parsers do."""
+    quoted = rb'"((?:\\.|[^"\\])*)(?:"|$)' if escapes else rb'"([^"]*)(?:"|$)'
+    line = re.sub(quoted, lambda found: b'"' if found[1].strip() else b"", line, flags=re.S)
+    plain = False
+    for name, equals, value in (part.partition(b"=") for part in line.split(b";")[1:]):
+        known = name.strip().lower()
+        if not equals or not known.startswith(b"filename"):
+            continue
+        if known == b"filename" and name == name.rstrip() and (
+                value.lstrip().startswith(b'"') or re.fullmatch(rb"[\w!#$%&'*+.^`|~-]+", value.strip())):
+            plain = True
+        elif known != b"filename*" or not re.fullmatch(rb"""(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+""", value.strip(), re.I):
+            return False
+    return plain
 
 
 def _is_file(headers):
-    """True when every parser takes the part for a file: one Content-Disposition, with a filename."""
+    """True when every parser takes the part for a file: one Content-Disposition, with a filename.
+    aiwaf-rust's is_file does the same."""
     lines = [line for line in re.split(rb"[\r\n]", headers) if line.strip().lower().startswith(b"content-disposition")]
-    return len(lines) == 1 and all({b"filename", b"filename*"} & _params(lines[0], escapes) for escapes in (False, True))
+    # Parsers also differ on \\" in quotes, and on a quote that isn't closed.
+    if len(lines) != 1 or b'\\\\"' in lines[0] or lines[0].replace(b'\\"', b"").count(b'"') % 2:
+        return False
+    return all(_names_file(lines[0], escapes) for escapes in (False, True))
 
 
 class MultipartFields:
@@ -338,7 +378,7 @@ def _form(content_type, body, read, whole, policy, observer):
 
     def check(body):
         finding = _reviewed(observer, b"", body, inspect(b"", body), policy)
-        if finding and getattr(policy, "mode", "block") == "monitor":
+        if finding and getattr(policy, "mode", "block") == "monitor" and finding.rule not in SCHEMA_RULES:
             LOGGER.warning("aiwaf.payload rule=%s mode=monitor", finding.rule)
             return None
         return policy.enforce(finding)
@@ -409,6 +449,19 @@ def _read_start(stream, size):
     return b"".join(chunks)
 
 
+class _Unchecked:
+    """Reads a body as the general check does, without that check: for route checks when it's off."""
+    mode = "unchecked"
+
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+
+    def inspect(self, query=None, body=None):
+        return None
+
+    enforce = inspect
+
+
 def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, observer=None):
     """Read at most budget+1 bytes and prepend them for the application's parser.
 
@@ -416,7 +469,15 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
     """
     if policy.mode == "off":
         if observer is not None:
-            finding = observer(request.META.get("QUERY_STRING", "") if django else request.query_string, None)
+            # The route checks have a setting of their own. They don't read multipart forms.
+            read = [None]
+            if not _multipart(request.META.get("CONTENT_TYPE", "") if django else request.content_type):
+                inspect_wsgi_request(request, _Unchecked(policy.max_bytes), django=django,
+                                     observer=lambda _query, body, _type: read.__setitem__(0, body))
+            query = request.META.get("QUERY_STRING", "") if django else request.query_string
+            content_type = request.META.get("CONTENT_TYPE", "") if django else request.content_type
+            finding = observer(query, read[0], content_type) or _reviewed(
+                observer, query, _sent_as(content_type, read[0]), None, policy)
             if finding:
                 return finding
         if evaluator is not None:
@@ -438,7 +499,7 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
     method = request.META.get("REQUEST_METHOD", "") if django else getattr(request, "method", "")
     meta = request.META if django else (getattr(request, "environ", None) or {})
     declared = str(meta.get("CONTENT_LENGTH") or "0").strip() not in ("", "0") or bool(meta.get("HTTP_TRANSFER_ENCODING"))
-    sniffed = _sniffed(content_type, encoding, method, declared)
+    sniffed = _sniffed(content_type, method, declared)
     read = None
     if _read_body(content_type) or sniffed:
         if cached is not None:
@@ -447,11 +508,12 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
             body = read = _read_start(request, policy.max_bytes + 1)
         else:
             body = read = _read_start(request.stream, policy.max_bytes + 1)
-        if sniffed:
-            body = _sniffed_body(body, policy)
+        body = _sniffed_body(encoding, body, policy, len(body) > policy.max_bytes) if sniffed else _decoded_body(encoding, body, policy)
+    damaged = body is None and bool(read) and not sniffed
+    whole = cached is not None or len(read or b"") <= policy.max_bytes
+    decoded = read if sniffed else body
     body = _checked_body(body, query, policy, content_type)
-    finding, body, fields = _form(content_type, body, read, cached is not None or len(read or b"") <= policy.max_bytes,
-                                  policy, observer)
+    finding, body, fields = _form(content_type, body, decoded, whole, policy, observer)
     if read is not None and cached is None:
         kind = "django" if django else "wsgi"
         if django:
@@ -460,17 +522,23 @@ def inspect_wsgi_request(request, policy, *, django=False, evaluator=None, obser
         else:
             request.stream = io.BufferedReader(_PrefixStream(read, request.stream, fields, kind))
     # Some clients name a character set on every request, so only one with a body is refused.
-    if read and _unreadable_charset(content_type):
+    if read and rust().policy_unreadable_content_type(content_type or ""):
+        return policy.enforce(Finding("payload_inspection_limit", 413))
+    if damaged:
         return policy.enforce(Finding("payload_inspection_limit", 413))
     if finding:
         return finding
+    found, body, decoded = _read_as_text(content_type, "" if sniffed else encoding, body, policy, observer)
+    found = policy.enforce(found)
+    if found:
+        return found
     if not _multipart(content_type):
-        body = as_text(body)
+        body, decoded = as_text(body), as_text(decoded)
     if observer is not None:
-        finding = observer(query, body)
+        finding = observer(query, decoded, content_type)
         if finding:
             return finding
-    finding = _reviewed(observer, query, body, (evaluator or policy.inspect)(query, body), policy)
+    finding = _reviewed(observer, query, _sent_as(content_type, body), (evaluator or policy.inspect)(query, body), policy)
     if not finding:
         path = (getattr(request, "path_info", None) or getattr(request, "path", "")) if django else getattr(request, "path", "")
         finding = _check_headers_and_path(policy, _wsgi_headers(request, django), path, observer)
@@ -481,7 +549,14 @@ async def inspect_asgi_request(request, policy, *, evaluator=None, observer=None
     """Replay exact ASGI messages, including an over-budget monitor-mode prefix."""
     if policy.mode == "off":
         if observer is not None:
-            finding = observer(request.scope.get("query_string", b""), None)
+            # As for WSGI.
+            read = [None]
+            if not _multipart(request.headers.get("content-type")):
+                await inspect_asgi_request(request, _Unchecked(policy.max_bytes),
+                                           observer=lambda _query, body, _type: read.__setitem__(0, body))
+            query = request.scope.get("query_string", b"")
+            finding = observer(query, read[0], request.headers.get("content-type")) or _reviewed(
+                observer, query, _sent_as(request.headers.get("content-type"), read[0]), None, policy)
             if finding:
                 return finding
         if evaluator is not None:
@@ -492,7 +567,8 @@ async def inspect_asgi_request(request, policy, *, evaluator=None, observer=None
         return policy.enforce(Finding("payload_inspection_limit", 413))
     body = None
     declared = (request.headers.get("content-length") or "0").strip() not in ("", "0") or bool(request.headers.get("transfer-encoding"))
-    sniffed = _sniffed(content_type, request.headers.get("content-encoding"), request.scope.get("method"), declared)
+    encoding = request.headers.get("content-encoding")
+    sniffed = _sniffed(content_type, request.scope.get("method"), declared)
     exhausted = False
     if _read_body(content_type) or sniffed:
         if hasattr(request, "_body"):
@@ -539,28 +615,34 @@ async def inspect_asgi_request(request, policy, *, evaluator=None, observer=None
             request._receive = replay
             body = b"".join(chunks)
         # As for WSGI, only a request with a body is refused for its character set.
-        if (body or exhausted) and _unreadable_charset(content_type) or exhausted and not _multipart(content_type) and not sniffed:
+        if (body or exhausted) and rust().policy_unreadable_content_type(content_type or "") or exhausted and not _multipart(content_type) and not sniffed:
             return policy.enforce(Finding("payload_inspection_limit", 413))
         if sniffed:
-            body = _sniffed_body(body, policy)
-            if exhausted and body:
-                return policy.enforce(Finding("payload_inspection_limit", 413))
+            body = _sniffed_body(encoding, body, policy, exhausted or len(body) > policy.max_bytes)
     query = request.scope.get("query_string", b"")
+    whole = hasattr(request, "_body") or not exhausted and len(body or b"") <= policy.max_bytes
+    if body and not sniffed:
+        body = _decoded_body(encoding, body, policy)
+        if body is None:
+            return policy.enforce(Finding("payload_inspection_limit", 413))
     read = body
     body = _checked_body(body, query, policy, content_type)
-    whole = hasattr(request, "_body") or not exhausted and len(read or b"") <= policy.max_bytes
     finding, body, fields = _form(content_type, body, read, whole, policy, observer)
     if finding:
         return finding
     if fields is not None:
         late.append(fields)
+    found, body, decoded = _read_as_text(content_type, "" if sniffed else encoding, body, policy, observer)
+    found = policy.enforce(found)
+    if found:
+        return found
     if not _multipart(content_type):
-        body = as_text(body)
+        body, decoded = as_text(body), as_text(decoded)
     if observer is not None:
-        finding = observer(query, body)
+        finding = observer(query, decoded, content_type)
         if finding:
             return finding
-    finding = _reviewed(observer, query, body, (evaluator or policy.inspect)(query, body), policy)
+    finding = _reviewed(observer, query, _sent_as(content_type, body), (evaluator or policy.inspect)(query, body), policy)
     if not finding:
         finding = _check_headers_and_path(policy, list(request.headers.items()), request.scope.get("path", ""), observer)
     return policy.enforce(finding)

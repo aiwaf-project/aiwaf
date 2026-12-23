@@ -11,7 +11,8 @@ import java.util.regex.Pattern;
 /** Reads XML and HTML for the payload check, as aiwaf-rust's payload::markup_values does. */
 final class MarkupCore {
     private static final Pattern READABLE = Pattern.compile(
-            "(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\\d{1,2}|latin[-_]?1|(?:windows-|cp)125\\d|koi8-[ru])?", Pattern.CASE_INSENSITIVE);
+            "(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\\d{1,2}|latin[-_]?1|(?:windows-|cp)125\\d|koi8-[ru]"
+            + "|(?:x[-_])?tis[-_]?620(?:[-_.]?25\\d\\d)?|(?:x[-_])?(?:windows|cp|ms|ibm)[-_]?874|macintosh|(?:x[-_]?)?mac[-_]?(?:roman|cyrillic|ukrain(?:e|ian)|ce|centraleurope|latin2|greek|turkish|iceland(?:ic)?|croatian|romania(?:n)?|thai))?", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHARSET = Pattern.compile("[;\\s]charset(\\*[^=;]*)?\\s*=\\s*(?:\"([^\"]*)\"?|([^;]*))", Pattern.CASE_INSENSITIVE);
     private static final Pattern DOCTYPE = Pattern.compile("<!DOCTYPE", Pattern.CASE_INSENSITIVE);
     private static final Pattern ENTITY = Pattern.compile("<!ENTITY", Pattern.CASE_INSENSITIVE);
@@ -31,14 +32,22 @@ final class MarkupCore {
         Matcher matcher = CHARSET.matcher(contentType == null ? "" : contentType);
         while (matcher.find()) {
             String name = (matcher.group(2) != null ? matcher.group(2) : matcher.group(3)).trim();
+            // BodyCharset reads these, but not in a multipart form's text part.
+            if (unicode && matcher.group(1) == null && BodyCharset.known(name)) continue;
             if (matcher.group(1) != null || !READABLE.matcher(name).matches() && !(unicode && UNICODE.contains(name.toLowerCase(java.util.Locale.ROOT)))) return true;
         }
         return false;
     }
 
+    /** The character sets a Content-Type names. */
+    static java.util.List<String> charsets(String contentType) {
+        return CHARSET.matcher(contentType == null ? "" : contentType).results()
+                .map(match -> (match.group(2) != null ? match.group(2) : match.group(3)).trim()).toList();
+    }
+
     /** True for an XML document that defines its own entities, or names such a character set. */
     static boolean unreadableXml(String text) {
-        String start = start(text);
+        String start = start(text.replace("\ufffd", "")); // Some applications drop bytes that aren't UTF-8.
         if (!start.startsWith("<")) return false;
         // Two searches, not one pattern with .* between them, which takes quadratic time on repeated DOCTYPEs.
         Matcher doctype = DOCTYPE.matcher(start);

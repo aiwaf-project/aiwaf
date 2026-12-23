@@ -2,6 +2,7 @@ const createExpressMiddleware = require('./wafMiddleware');
 
 function createExpressLikeResponse(ctx) {
   const res = {
+    raw: ctx.res,
     locals: {},
     on: (...args) => ctx.res.on(...args),
     get statusCode() {

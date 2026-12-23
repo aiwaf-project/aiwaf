@@ -12,6 +12,18 @@ from .geoip import get_country_for_ip
 _ANY_METHOD = {"GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT"}
 
 
+def route_paths(scope):
+    """The request's path as the manifest may have it, best first: below the prefix the server adds,
+    below the app's own mount too, and whole."""
+    path, root = scope.get("path", "/"), scope.get("root_path", "")
+
+    def below(prefix):
+        prefix = (prefix or "").rstrip("/")
+        return path[len(prefix):] or "/" if (path + "/").startswith(prefix + "/") else path
+
+    return below(scope.get("app_root_path", root)), below(root), path
+
+
 def route_facts(router, scope):
     """Resolve mounts without treating every descendant as an existing endpoint."""
     methods, exists = set(), False
@@ -148,7 +160,7 @@ class NativeAIWAFMiddleware:
         ip = resolve_ip_from_fastapi_request(request)
         query, body, exhausted = await self.pipeline.capture_asgi(request)
         headers = environ_headers(request.headers, "HTTP/" + scope.get("http_version", "1.1"))
-        begin = partial(self.pipeline.begin, ip=ip, path=scope.get("path", "/"), method=request.method,
+        begin = partial(self.pipeline.begin, ip=ip, path=scope.get("path", "/"), route_paths=route_paths(scope), method=request.method,
             headers=headers,
             query=query, body=body, exists=exists, methods=methods, endpoint=endpoint,
             country=(fact_value(self.country_lookup, ip) if self.country_lookup else get_country_for_ip(ip)) if self.pipeline.needs_country else "",

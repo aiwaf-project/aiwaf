@@ -24,8 +24,9 @@ pub const STAGES: [&str; 8] = [
 ];
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 /// Optional request facts this engine accepts, for `NativeRequestPipeline::supports`.
-pub const FEATURES: [&str; 24] = [
+pub const FEATURES: [&str; 25] = [
     "form_bytes",
+    "route_path",
     "rate_overrides",
     "route_schema",
     "strict_inputs",
@@ -272,6 +273,10 @@ struct Request {
     /// the header checks, "unverified" is refused (without blocklisting).
     #[serde(default)]
     crawler: Option<String>,
+    /// The path as the route manifest has it, when the middleware is mounted on a prefix that path
+    /// leaves out. It keeps its case.
+    #[serde(default)]
+    route_path: Option<String>,
 }
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -337,16 +342,23 @@ enum Verdict {
 fn reviewed(
     schema: Option<&aiwaf_core::route_risks::RouteRisks>,
     profile: &Profile,
-    method: &str,
-    path: &str,
-    query: &str,
+    r: &Request,
     body: &Value,
     found: Option<(&str, aiwaf_core::route_risks::Source)>,
 ) -> (Verdict, Option<Value>) {
     use aiwaf_core::route_risks::Review;
     let Some(schema) = schema else { return (Verdict::Keep, None) };
-    let review = schema.review_found_method(method, path, query, &body_bytes(body), profile.max_bytes, found);
-    let event = review.as_ref().map(|review| review.event(&profile.route_schema_mode, method));
+    let path = r.route_path.as_ref().filter(|path| schema.routed(path)).unwrap_or(&r.path);
+    let bytes = body_bytes(body);
+    // A body that the host's parser has read isn't text any more.
+    let sent = if body.is_string() { r.headers.get("CONTENT_TYPE").map_or("", String::as_str) } else { "" };
+    let sent = aiwaf_core::route_risks::sent_as(sent, &bytes);
+    let review = if profile.sql_mode == "monitor" {
+        schema.review_monitored(&r.method, path, &r.query, &sent, profile.max_bytes, found)
+    } else {
+        schema.review_found_method(&r.method, path, &r.query, &sent, profile.max_bytes, found)
+    };
+    let event = review.as_ref().map(|review| review.event(&profile.route_schema_mode, &r.method));
     let enforce = profile.route_schema_mode == "enforce";
     let verdict = match review {
         Some(Review::Mismatch { .. }) if enforce => Verdict::Mismatch,
@@ -711,13 +723,10 @@ impl Engine {
     /// Reviews a payload finding, by where it came from, against the route's saved inputs.
     fn reviewed(
         &self,
-        method: &str,
-        path: &str,
-        query: &str,
-        body: &Value,
+        r: &Request,
         found: Option<(&str, aiwaf_core::route_risks::Source)>,
     ) -> (Verdict, Option<Value>) {
-        reviewed(self.schema.as_ref(), &self.profile, method, path, query, body, found)
+        reviewed(self.schema.as_ref(), &self.profile, r, &r.body, found)
     }
     pub fn set_model(&mut self, model: IsolationForest) -> Result<(), String> {
         let state = model.to_state();
@@ -877,9 +886,7 @@ impl Engine {
                         .get(&r.ip)
                         .is_some_and(|expiry| *expiry == 0.0 || *expiry > r.now))
         } else {
-            self.blocks
-                .get(&r.ip)
-                .is_some_and(|expiry| *expiry == 0.0 || *expiry > r.now)
+            self.is_blocked(&r.ip, r.now)
         };
         let mut status = 0u16;
         let mut reason = String::new();
@@ -907,9 +914,12 @@ impl Engine {
             } else if let Some(k) = validate_url(&r.path).or_else(|| validate_url(&r.query)) {
                 status = 403;
                 reason = k.into();
-            } else if p.sql_mode != "off" {
+            } else if p.sql_mode != "off" || self.schema.is_some() {
                 use aiwaf_core::route_risks::Source;
-                let found: Option<(u16, String, Source)> = if r.payload_exhausted {
+                // The route's saved inputs have a mode of their own.
+                let found: Option<(u16, String, Source)> = if p.sql_mode == "off" {
+                    None
+                } else if r.payload_exhausted {
                     Some((413, "payload_inspection_limit".into(), Source::Payload))
                 } else if let Some((s, k)) =
                     inspect(&json!([r.query, r.body, r.parsed_query]), p.max_bytes)
@@ -933,10 +943,7 @@ impl Engine {
                     (Verdict::Keep, None)
                 } else {
                     self.reviewed(
-                        &r.method,
-                        &r.path,
-                        &r.query,
-                        &r.body,
+                        &r,
                         found.as_ref().filter(|(s, _, _)| *s == 403).map(|(_, k, source)| (k.as_str(), *source)),
                     )
                 };
@@ -948,7 +955,7 @@ impl Engine {
                     Verdict::Unexpected => Some((403, "schema_unexpected_input".into())),
                 };
                 match finding {
-                    Some((_, rule)) if p.sql_mode == "monitor" => monitor = Some(rule),
+                    Some((_, rule)) if p.sql_mode == "monitor" && !aiwaf_core::route_risks::schema_rule(&rule) => monitor = Some(rule),
                     Some((s, rule)) => {
                         status = s;
                         reason = rule;
@@ -1186,18 +1193,19 @@ impl Engine {
         let mut monitored = None;
         let mut schema = None;
         let mut inspect_stage: &'static str = "";
-        if item.apply.contains("ip_keyword_block") && self.profile.sql_mode != "off" {
-            finding = if limit || exhausted {
+        let off = self.profile.sql_mode == "off";
+        if item.apply.contains("ip_keyword_block") && (!off || self.schema.is_some()) {
+            finding = if off {
+                None
+            } else if limit || exhausted {
                 Some((413, "payload_inspection_limit"))
             } else {
                 inspect(&json!([body]), self.profile.max_bytes)
             };
             if !(limit || exhausted) && self.schema.is_some() {
                 // The deferred body, reviewed against the route's saved inputs.
-                let r = &item.request;
                 let found = finding.filter(|(s, _)| *s == 403).map(|(_, k)| (k, aiwaf_core::route_risks::Source::Payload));
-                let (method, path, query) = (r.method.clone(), r.path.clone(), r.query.clone());
-                let (verdict, event) = reviewed(self.schema.as_ref(), &self.profile, &method, &path, &query, &body, found);
+                let (verdict, event) = reviewed(self.schema.as_ref(), &self.profile, &item.request, &body, found);
                 schema = event;
                 match verdict {
                     Verdict::Keep => {}
@@ -1206,7 +1214,7 @@ impl Engine {
                     Verdict::Unexpected => finding = Some((403, "schema_unexpected_input")),
                 }
             }
-            if self.profile.sql_mode == "monitor" {
+            if self.profile.sql_mode == "monitor" && !finding.is_some_and(|(_, rule)| aiwaf_core::route_risks::schema_rule(rule)) {
                 monitored = finding.take();
             } else if finding.is_some() {
                 inspect_stage = "ip_keyword_block";
@@ -1463,6 +1471,11 @@ impl Engine {
             .map(|(reason, expiry, _)| json!({"ip":r.ip,"reason":reason,"expires_at":expiry}));
         Ok(json!({"log_csv":log,"block_csv":block_csv,"keyword_csv":keyword_csv,"block":block_effect,"keyword":learned,"keywords":node_learned}).to_string())
     }
+    pub fn is_blocked(&self, ip: &str, now: f64) -> bool {
+        self.blocks
+            .get(ip)
+            .is_some_and(|expiry| *expiry == 0.0 || *expiry > now)
+    }
     pub fn diagnostics(&self) -> String {
         json!({"native":true,"engine":"wasm","monitor":self.profile.monitor,"model":self.model.is_some(),"processed_requests":self.processed,"model_predictions":self.predictions,"clients":self.clients.len(),"pending":self.pending.len(),"blocked":self.blocks.len(),"learned_keywords":self.learned.len()}).to_string()
     }
@@ -1520,6 +1533,36 @@ fn decode(text: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+fn json_value(tree: aiwaf_core::payload::JsonTree) -> Value {
+    use aiwaf_core::payload::JsonTree;
+    match tree {
+        JsonTree::Scalar => Value::Null,
+        JsonTree::Text(text) => Value::String(text),
+        JsonTree::Array(items) => Value::Array(items.into_iter().map(json_value).collect()),
+        // A name that is there again goes into another object, kept under U+FFFD in the first.
+        JsonTree::Object(items) => {
+            let mut objects = vec![serde_json::Map::new()];
+            let mut seen: HashMap<String, usize> = HashMap::new();
+            for (key, value) in items {
+                let count = seen.entry(key.clone()).or_default();
+                if *count == objects.len() {
+                    objects.push(serde_json::Map::new());
+                }
+                objects[*count].insert(key, json_value(value));
+                *count += 1;
+            }
+            let mut first = objects.remove(0);
+            if !objects.is_empty() {
+                let mut name = "\u{fffd}".to_owned();
+                while first.contains_key(&name) {
+                    name.push('\u{fffd}');
+                }
+                first.insert(name, Value::Array(objects.into_iter().map(Value::Object).collect()));
+            }
+            Value::Object(first)
+        }
+    }
+}
 /// Checks a list of inputs, as in [query, body, parsed query]. Only one of these strings can be a
 /// multipart form: a form-shaped value inside a body is the application's text.
 fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
@@ -1529,6 +1572,8 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
         nodes: &mut usize,
         bytes: &mut usize,
         max: usize,
+        dropped: bool, // Whether bytes that aren't UTF-8 were taken out already.
+        nested: &mut aiwaf_core::payload::Nested,
     ) -> Option<(u16, &'static str)> {
         *nodes += 1;
         if *nodes > 4096 || depth > 16 {
@@ -1536,27 +1581,26 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
         }
         match v {
             Value::String(s) => {
-                let raw = if depth == 1 { form_bytes(s) } else { s.as_bytes().into() };
+                let raw = if depth == 1 && !dropped { form_bytes(s) } else { s.as_bytes().into() };
                 *bytes += raw.len();
                 if *bytes > max {
                     return Some((413, "payload_inspection_limit"));
                 }
                 // A multipart form, part by part: its shape, then each text field as one value.
                 // Zero bytes are ordinary in a file, and refused anywhere else.
-                let form = if depth == 1 { aiwaf_core::payload::multipart_parts(&raw) } else { None };
+                let form = if depth == 1 && !dropped { aiwaf_core::payload::multipart_parts(&raw) } else { None };
                 if let Some(parts) = form {
                     let unreadable = aiwaf_core::payload::unreadable_form(&parts);
                     for part in parts {
-                        if part.headers.contains('\0') || part.filename.is_none() && part.content.contains(&0) {
+                        if part.headers.contains('\0') || !part.file && part.content.contains(&0) {
                             return Some((403, "content_nul_byte"));
                         }
                         if let Some(rule) = aiwaf_core::payload::part_rule(&part) {
                             return Some((403, rule));
                         }
-                        if part.filename.is_none() {
-                            let value = String::from_utf8_lossy(&part.content);
-                            if let Some(rule) = aiwaf_core::rce::classify(&value).or_else(|| aiwaf_core::sql::classify(&value)) {
-                                return Some((403, rule));
+                        if !part.file {
+                            if let Some((rule, status)) = aiwaf_core::payload::inspect_field(&part.content, max * 2, nested) {
+                                return Some((status as u16, rule));
                             }
                         }
                     }
@@ -1569,10 +1613,41 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
                     return Some((403, "content_nul_byte"));
                 }
                 let normalized = decode(&decode(s));
-                if normalized.trim_start().starts_with(['{', '[']) {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&normalized) {
-                        if let Some(k) = visit(&parsed, depth + 1, nodes, bytes, max) {
-                            return Some(k);
+                // Read as it was sent when that works: decoded, a %22 in a string would end it.
+                let candidates = if normalized == *s { vec![s.as_str()] } else { vec![s.as_str(), &normalized] };
+                let mut parsed = false;
+                for text in &candidates {
+                    if parsed || !aiwaf_core::payload::starts_as_json(text) {
+                        continue;
+                    }
+                    match aiwaf_core::payload::parse_json(text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')) {
+                        Ok(Some(tree)) => {
+                            parsed = true;
+                            if let Some(k) = visit(&json_value(tree), depth + 1, nodes, bytes, max, dropped, nested) {
+                                return Some(k);
+                            }
+                        }
+                        Err(()) => return Some((413, "payload_inspection_limit")),
+                        Ok(None) => (),
+                    }
+                }
+                if !parsed {
+                    // Records, as in NDJSON, and a raw form's fields that hold JSON, each with counts of its own.
+                    let mut documents = aiwaf_core::payload::documents_either_way(s, &normalized, depth == 1);
+                    if depth == 1 {
+                        documents.extend(aiwaf_core::payload::field_documents(s).into_iter().map(|document| (document, false)));
+                    }
+                    nested.allow(s);
+                    for (document, quoted) in documents {
+                        match nested.enter(&document, dropped, quoted) {
+                            Ok(true) => (),
+                            Ok(false) => continue,
+                            Err(()) => return Some((413, "payload_inspection_limit")),
+                        }
+                        let found = visit(&Value::String(document), depth + 1, &mut 0, &mut 0, max * 2, dropped, nested);
+                        nested.leave();
+                        if found.is_some() {
+                            return found;
                         }
                     }
                 }
@@ -1592,18 +1667,30 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
                 if let Some(rule) = aiwaf_core::sql::classify_fields(&normalized) {
                     return Some((403, rule));
                 }
+                // Bytes that aren't UTF-8, which some applications drop: see payload::text_rule. Once
+                // only, and with counts of its own, as the text was counted.
+                if !dropped && normalized.contains('\u{fffd}') {
+                    let text = Value::String(normalized.replace('\u{fffd}', ""));
+                    if let Some(k) = visit(&text, depth, &mut 0, &mut 0, max, true, nested) {
+                        return Some(k);
+                    }
+                }
             }
             Value::Array(items) => {
                 for v in items {
-                    if let Some(k) = visit(v, depth + 1, nodes, bytes, max) {
+                    if let Some(k) = visit(v, depth + 1, nodes, bytes, max, dropped, nested) {
                         return Some(k);
                     }
                 }
             }
             Value::Object(items) => {
                 // {"__proto__": {...}} or {"constructor": {"prototype": {...}}}.
-                if items.contains_key("__proto__")
-                    || items.get("constructor").and_then(Value::as_object).is_some_and(|c| c.contains_key("prototype"))
+                let named = |items: &serde_json::Map<String, Value>, name: &str| items.keys().any(|key| aiwaf_core::payload::without_invalid(key) == name);
+                if !nested.is_quoted()
+                    && (named(items, "__proto__")
+                        || items.iter().any(|(key, value)| {
+                            aiwaf_core::payload::without_invalid(key) == "constructor" && value.as_object().is_some_and(|c| named(c, "prototype"))
+                        }))
                 {
                     return Some((403, "rce_prototype_pollution"));
                 }
@@ -1614,8 +1701,10 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
                         nodes,
                         bytes,
                         max,
+                        dropped,
+                        nested,
                     )
-                    .or_else(|| visit(v, depth + 1, nodes, bytes, max))
+                    .or_else(|| visit(v, depth + 1, nodes, bytes, max, dropped, nested))
                     {
                         return Some(k);
                     }
@@ -1625,7 +1714,69 @@ fn inspect(value: &Value, max_bytes: usize) -> Option<(u16, &'static str)> {
         }
         None
     }
-    visit(value, 0, &mut 0, &mut 0, max_bytes)
+    visit(value, 0, &mut 0, &mut 0, max_bytes, false, &mut Default::default())
+}
+
+#[cfg(test)]
+mod dropped_byte_tests {
+    use super::*;
+
+    #[test]
+    fn text_with_invalid_bytes_is_checked_once_more() {
+        // Each layer shows another invalid byte once decoded.
+        let mut layers = String::new();
+        for k in 0.. {
+            if layers.len() > 30_000 { break; }
+            layers += &format!("%{}FF", "25".repeat(k));
+        }
+        let text = Value::String(layers + &"a'b=c ".repeat(5_000));
+        let started = std::time::Instant::now();
+        assert_eq!(inspect(&json!(["", text, null]), 65_536), None);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        // Records are checked one by one.
+        let escaped = "{\"q\":\"1\\u0027 \\u004fR 1=1--\"}\n{\"b\":2}";
+        assert_eq!(inspect(&json!(["", escaped, null]), 65_536).map(|k| k.0), Some(403));
+        for first in ["\"a\":\"%22\"", "\"a\":NaN"] {
+            let document = format!("{{{first},\"q\":\"1\\u0027 \\u004fR 1=1--\"}}");
+            for body in [json!(format!("{document}\n{{}}")), json!({"d": document}), json!(format!("\u{feff}{document}")), json!(format!("d={}", document.replace('%', "%25")))] {
+                assert_eq!(inspect(&json!(["", body, null]), 65_536).map(|k| k.0), Some(403), "{body}");
+            }
+        }
+        assert_eq!(inspect(&json!(["", "{\"a\":[1,2,3,4,5,6,7,8,9]}\n".repeat(1_000), null]), 65_536), None);
+        // A repeated name, and JSON that only lenient parsers read.
+        let attack = "\"q\":\"1\\u0027 \\u004fR 1=1--\"";
+        for body in [format!("{{{attack},\"q\":\"a\"}}"), format!("{{\"q\":1,{attack},\"\u{fffd}\":1}}"), format!("{{{attack},}}"), "{\"constructor\":1,\"constructor\":{\"prototype\":1}}".to_owned()] {
+            assert_eq!(inspect(&json!(["", body, null]), 65_536).map(|k| k.0), Some(403), "{body}");
+        }
+        // A multipart text field is read as any other value.
+        let field = |value: &str| json!(format!("--b\r\nContent-Disposition: form-data; name=\"d\"\r\n\r\n{value}\r\n--b--\r\n"));
+        for value in ["{\"q\":\"1\\u0027 \\u004fR 1=1--\"}", "\"1\\u0027 \\u004fR 1=1--\"", "{\"__proto__\":{\"a\":1}}", "<b>1&#39; OR 1=1--</b>", "1' O\u{fffd}R 1=1--"] {
+            assert_eq!(inspect(&json!(["", field(value), null]), 65_536).map(|k| k.0), Some(403), "{value}");
+        }
+        for value in ["{\"q\":\"it's\"}".to_owned(), "a = b & c = d".to_owned(), "it's fine. ".repeat(5_000)] {
+            assert_eq!(inspect(&json!(["", field(&value), null]), 65_536), None);
+        }
+        // Code quoted in a value isn't a document, but a value that is one can be.
+        for (value, status) in [("Why?\n{ __proto__: null }\nThanks", None), ("Use:\n{\"__proto__\": null}\nThanks", None), ("{ __proto__: null }", Some(403)), ("{\"a\":1}\n{__proto__:{},}", Some(403))] {
+            for body in [json!({"body": value}), json!(json!({"body": value}).to_string()), field(value)] {
+                assert_eq!(inspect(&json!(["", body, null]), 65_536).map(|k| k.0), status, "{body}");
+            }
+        }
+        // Records in records, each level read in two ways.
+        let mut nested = "a'b=c ".repeat(8_000);
+        for _ in 0..9 { nested = format!("[{}]\n[1,\r2]", serde_json::to_string(&nested).unwrap()); }
+        let started = std::time::Instant::now();
+        inspect(&json!(["", nested, null]), 65_536);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        // Damaged words count once, parsed or not.
+        let words = json!(vec!["caf\u{fffd}"; 3_000]);
+        assert_eq!(inspect(&json!(["", words, null]), 65_536), None);
+        assert_eq!(inspect(&json!(["", words.to_string(), null]), 65_536), None);
+        for attack in [json!({"__pro\u{fffd}to__": {"a": 1}}), json!({"constr\u{fffd}uctor": {"prototype": 1}}), json!("{\u{fffd}\"q\":\"1' O\u{fffd}R 1=1--\"}"),
+            json!("\u{fffd}--b\r\nContent-Disposition: form-data; name=\"q\"; filename=\"x\"\r\n\r\n1' O\u{fffd}R 1=1--\r\n--b--")] {
+            assert!(inspect(&json!(["", attack, null]), 65_536).is_some(), "{attack}");
+        }
+    }
 }
 
 /// A path counts in the form path rules match it (the path is already lowercase): routers that

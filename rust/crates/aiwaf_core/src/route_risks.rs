@@ -12,11 +12,12 @@ use crate::payload::{JsonTree, decode, parse_json};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 const MAX_VALUE_CHARS: usize = 4096;
-const MAX_ITEMS: usize = 512;
-const MAX_DEPTH: usize = 8;
+/// The payload check refuses JSON nested deeper.
+const MAX_DEPTH: usize = 16;
 const COMMANDS: &str = "cat|curl|wget|nc|ncat|bash|sh|zsh|cmd|powershell|rm|id|whoami|uname|ping|ls|echo|sleep|nslookup|python|perl";
 const NOSQL: &str = "where|ne|eq|gt|gte|lt|lte|in|nin|regex|exists|or|and|nor|not|expr";
 
@@ -88,8 +89,13 @@ fn check(sink: &str, text: &str) -> Option<String> {
 
 /// Returns the first rule for this operation that matches the value.
 pub fn rule_for(sink: &str, value: &str) -> Option<String> {
-    let text: String = value.chars().take(MAX_VALUE_CHARS).collect();
-    check(sink, &text).or_else(|| if text.contains('%') { check(sink, &decode(text.as_bytes())) } else { None })
+    check(sink, value).or_else(|| if value.contains('%') { check(sink, &decode(value.as_bytes())) } else { None })
+}
+
+/// Whether a rule comes from a route's saved inputs, which have a mode of their own, so the general
+/// check's monitor mode doesn't apply to it.
+pub fn schema_rule(rule: &str) -> bool {
+    matches!(rule, "schema_type_mismatch" | "schema_unexpected_input")
 }
 
 /// A route pattern compiled from Flask, Django, FastAPI, Express or Spring syntax.
@@ -132,37 +138,47 @@ pub fn compile_route(path: &str) -> CompiledRoute {
     CompiledRoute { pattern: Regex::new(&pattern).unwrap(), names }
 }
 
-fn input_name(name: &str) -> String {
-    name.split('[').next().unwrap_or_default().to_owned()
+/// A name without the brackets around its first part: Express reads [id] as id, and [user][role] as
+/// user[role].
+fn plain_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match name.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((first, rest)) if !first.is_empty() && !first.contains('[') => format!("{first}{rest}").into(),
+        _ => name.into(),
+    }
 }
 
-fn pairs(text: &str, items: &mut Vec<(String, String)>) {
+fn input_name(name: &str) -> String {
+    plain_name(name).split('[').next().unwrap_or_default().to_owned()
+}
+
+/// A field name and a value. Names are shared: a long one can hold many values.
+type Input = (Rc<str>, String);
+
+fn pairs(text: &str, items: &mut Vec<Input>) {
     for part in text.split('&').filter(|part| !part.is_empty()) {
-        if items.len() >= MAX_ITEMS {
-            return;
-        }
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
         let key = decode(key.as_bytes());
-        let name = input_name(&key);
+        let name: Rc<str> = input_name(&key).into();
         items.push((name.clone(), key));
         items.push((name, decode(value.as_bytes())));
     }
 }
 
 // Nested values also count as the top-level field that holds them, as in {"user": {"$ne": 1}}.
-fn walk(value: &JsonTree, name: &str, root: &str, items: &mut Vec<(String, String)>, depth: usize) {
-    if items.len() >= MAX_ITEMS || depth > MAX_DEPTH {
+fn walk(value: &JsonTree, name: &Rc<str>, root: &Rc<str>, items: &mut Vec<Input>, depth: usize) {
+    if depth > MAX_DEPTH {
         return;
     }
     match value {
         JsonTree::Object(entries) => {
             for (key, item) in entries {
-                let top = if root.is_empty() { key.as_str() } else { root };
-                items.push((key.clone(), key.clone()));
-                if top != key {
-                    items.push((top.to_owned(), key.clone()));
+                let name: Rc<str> = key.as_str().into();
+                let top = if root.is_empty() { &name } else { root };
+                items.push((name.clone(), key.clone()));
+                if *top != name {
+                    items.push((top.clone(), key.clone()));
                 }
-                walk(item, key, top, items, depth + 1);
+                walk(item, &name, top, items, depth + 1);
             }
         }
         JsonTree::Array(entries) => {
@@ -171,34 +187,71 @@ fn walk(value: &JsonTree, name: &str, root: &str, items: &mut Vec<(String, Strin
             }
         }
         JsonTree::Text(text) => {
-            items.push((name.to_owned(), text.clone()));
+            items.push((name.clone(), text.clone()));
             if !root.is_empty() && root != name {
-                items.push((root.to_owned(), text.clone()));
+                items.push((root.clone(), text.clone()));
             }
         }
         JsonTree::Scalar => {}
     }
 }
 
-/// Returns (name, value) pairs from a raw query string and a buffered body.
-pub fn request_inputs(query: &str, body: &[u8]) -> Vec<(String, String)> {
+/// A body that starts as JSON does, in any encoding its bytes tell, without its byte order mark.
+fn json_text(body: &[u8]) -> Option<String> {
+    let text = crate::payload::body_text(body);
+    crate::payload::starts_as_json(&text).then(|| text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').to_owned())
+}
+
+/// The name=value pairs after the first & in JSON. Sent with a form's type, as {"q":"&id=1&"}, it's a form
+/// with an id to a form parser.
+fn later_pairs(text: &str) -> impl Iterator<Item = &str> {
+    text.split('&').skip(1).filter(|pair| pair.contains('='))
+}
+
+/// The JSON records in a body that starts as JSON or holds nothing else.
+fn record_texts(text: &str) -> Vec<String> {
+    if crate::payload::starts_as_json(text) || crate::payload::all_records(text) { crate::payload::records(text) } else { Vec::new() }
+}
+
+/// A body sent as a form, marked with a leading & so that it's read as one whatever it starts with:
+/// `fields` takes one that starts with < or - for XML or a multipart form, and one that isn't UTF-8
+/// for a file. JSON sent with a form's type, as curl -d does, is read as JSON, and with an & both ways.
+pub fn sent_as<'a>(content_type: &str, body: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    let form = content_type.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded");
+    let start = body.trim_ascii_start();
+    let json = start.starts_with(b"{") || start.starts_with(b"[");
+    if form && !start.is_empty() && (!json || body.contains(&b'&')) { [b"&", body].concat().into() } else { body.into() }
+}
+
+/// Returns (name, value) pairs from a raw query string and a buffered body, marked as `sent_as` does.
+fn request_inputs(query: &str, body: &[u8]) -> Vec<Input> {
     let mut items = Vec::new();
     pairs(query, &mut items);
-    let text = String::from_utf8_lossy(body);
-    if !text.is_empty() {
-        let stripped = text.trim_start();
-        if stripped.starts_with(['{', '[']) {
-            match parse_json(stripped) {
-                Ok(Some(tree)) => walk(&tree, "", "", &mut items, 0),
-                _ => items.push((String::new(), text.into_owned())),
+    let (form, body) = body.strip_prefix(b"&").map_or((false, body), |sent| (true, sent));
+    let document = json_text(body);
+    if let Some(Ok(Some(tree))) = document.as_deref().map(parse_json) {
+        walk(&tree, &"".into(), &"".into(), &mut items, 0);
+        if form {
+            for pair in later_pairs(&String::from_utf8_lossy(body)) {
+                pairs(pair, &mut items);
             }
-        } else if text.contains('=') {
-            pairs(&text, &mut items);
-        } else {
-            items.push((String::new(), text.into_owned()));
+        }
+        return items;
+    }
+    let text = String::from_utf8_lossy(body);
+    // Several records, as in NDJSON: each one's fields.
+    for record in record_texts(document.as_deref().unwrap_or(&text)) {
+        if let Ok(Some(tree)) = parse_json(&record) {
+            walk(&tree, &"".into(), &"".into(), &mut items, 0);
         }
     }
-    items.truncate(MAX_ITEMS);
+    // Not JSON after all: a form can start with a { too, as in {=1&id=2.
+    if text.contains('=') {
+        pairs(&text, &mut items);
+    }
+    if !text.is_empty() && (document.is_some() || !text.contains('=')) {
+        items.push(("".into(), text.into_owned()));
+    }
     items
 }
 
@@ -211,6 +264,8 @@ struct Risk {
 struct RiskRoute {
     path: String,
     compiled: CompiledRoute,
+    /// With `ignore_case`, the pattern that heeds case, for routes that differ only in it.
+    exact: Option<Regex>,
     risks: Vec<Risk>,
     /// The inputs `init` found the route reads, with their types, and whether that list is
     /// complete. None when the audit couldn't tell.
@@ -289,6 +344,7 @@ struct Strict {
 /// A form name's key inside its input, as role in user[role]; None for a plain name.
 fn bracket_key(raw: &str) -> Option<(String, String)> {
     let key = decode(raw.split('=').next().unwrap_or_default().as_bytes());
+    let key = plain_name(&key);
     let (top, rest) = key.split_once('[')?;
     let inner = rest.split(']').next()?;
     (!top.is_empty() && !inner.is_empty()).then(|| (top.to_owned(), inner.to_owned()))
@@ -382,7 +438,7 @@ fn deep_unexpected(nested: &HashMap<String, HashSet<String>>, allow: &[String], 
         }
         Value::Array(items) => {
             let item_path = format!("{path}[]");
-            for item in items.iter().take(256) {
+            for item in items {
                 if let (Some(keys), Some(object)) = (nested.get(&item_path), item.as_object()) {
                     if let Some(key) = object.keys().find(|key| !keys.contains(*key) && !allowed(allow, &format!("{item_path}.{key}"))) {
                         return Some(format!("{item_path}.{key}"));
@@ -427,23 +483,29 @@ fn fits(kind: &str, value: &Value) -> bool {
                 }
         }
         // A list of values, as in ?id=1&id=2 or {"ids": [1, 2]}.
-        Value::Array(items) => items.iter().take(MAX_ITEMS).all(|item| !item.is_object() && fits(kind, item)),
+        Value::Array(items) => items.iter().all(|item| !item.is_object() && fits(kind, item)),
         Value::Object(_) => kind == "text",
         _ => true,
     }
 }
 
-/// A request's top-level fields, as (name, value, raw form pair or JSON key), and whether its
+/// Every top-level field of a request: an attack in one left out would be cleared. Each is
+/// (name, value, raw form pair or JSON key). Also whether its
 /// body has a shape the review can read: none, a form or a JSON object.
 struct Fields {
     query: Vec<(String, Value, String)>,
     body: Option<BodyFields>,
+    /// Whether the body reads the same to every parser, so that a finding in it can be cleared.
+    certain: bool,
+    /// The form fields in a JSON body sent as a form.
+    also: Vec<(String, Value, String)>,
 }
 
 enum BodyFields {
     Empty,
     Form(Vec<(String, Value, String)>),
-    Json(serde_json::Map<String, Value>),
+    /// An object, or each one in a body of several records.
+    Json(Vec<serde_json::Map<String, Value>>),
     /// A multipart form's parts, with text parts' values; a file part's value is null.
     Multipart(Vec<(String, Value, String)>),
 }
@@ -451,7 +513,6 @@ enum BodyFields {
 fn form_fields(text: &str) -> Vec<(String, Value, String)> {
     text.split('&')
         .filter(|part| !part.is_empty())
-        .take(MAX_ITEMS)
         .map(|part| {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             (input_name(&decode(key.as_bytes())), Value::String(decode(value.as_bytes())), part.to_owned())
@@ -463,28 +524,69 @@ fn fields(query: &str, body: &[u8]) -> Fields {
     if let Some(parts) = crate::payload::multipart_parts(body) {
         let items = parts
             .into_iter()
-            .take(MAX_ITEMS)
             .filter(|part| !part.name.is_empty())
             .map(|part| {
                 let value = match part.filename {
-                    Some(_) => Value::Null,
-                    None => Value::String(String::from_utf8_lossy(&part.content[..part.content.len().min(MAX_VALUE_CHARS)]).into_owned()),
+                    // A file input left empty has an empty file name, and no content.
+                    Some(_) if part.file || part.content.is_empty() => Value::Null,
+                    _ => Value::String(String::from_utf8_lossy(&part.content[..part.content.len().min(MAX_VALUE_CHARS)]).into_owned()),
                 };
                 (input_name(&part.name), value, part.name)
             })
             .collect();
-        return Fields { query: form_fields(query), body: Some(BodyFields::Multipart(items)) };
+        return Fields { query: form_fields(query), body: Some(BodyFields::Multipart(items)), certain: false, also: Vec::new() };
     }
-    let body = match std::str::from_utf8(body) {
-        Ok(text) if text.trim().is_empty() => Some(BodyFields::Empty),
-        Ok(text) if text.trim_start().starts_with('{') => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Object(map)) => Some(BodyFields::Json(map)),
-            _ => None,
-        },
-        Ok(text) if text.contains('=') && !text.trim_start().starts_with(['[', '<', '-']) => Some(BodyFields::Form(form_fields(text))),
-        _ => None,
+    if let Some(sent) = body.strip_prefix(b"&") {
+        // A form: see sent_as.
+        if json_text(sent).is_some() {
+            let read = fields(query, sent);
+            if !matches!(read.body, Some(BodyFields::Form(_))) {
+                let also = later_pairs(&String::from_utf8_lossy(sent)).flat_map(form_fields).collect();
+                return Fields { certain: false, also, ..read };
+            }
+        }
+        let text = String::from_utf8_lossy(body);
+        let certain = matches!(text, std::borrow::Cow::Borrowed(_)) && !text.trim_start_matches(['&', ' ', '\t', '\r', '\n']).starts_with(['{', '[', '<', '-']);
+        return Fields { query: form_fields(query), body: Some(BodyFields::Form(form_fields(&text))), certain, also: Vec::new() };
+    }
+    let document = json_text(body);
+    let mut certain = true;
+    let whole = document.as_deref().and_then(|text| {
+        serde_json::from_str::<Value>(text).ok().or_else(|| {
+            // Applications read NaN, 1e999 and half an emoji too.
+            certain = false;
+            parse_json(text).ok().flatten().map(plain_value)
+        })
+    });
+    let body = match (std::str::from_utf8(body), whole) {
+        (_, Some(Value::Object(map))) => Some(BodyFields::Json(vec![map])),
+        (_, Some(_)) => None,
+        (Ok(text), _) if text.trim().is_empty() => Some(BodyFields::Empty),
+        // A form can start with a { too, as in {=1&id=2. Lines of JSON aren't one.
+        (Ok(text), _) if text.contains('=') && !text.trim_start().starts_with(['<', '-']) && !crate::payload::all_records(text) => Some(BodyFields::Form(form_fields(text))),
+        (text, _) => {
+            certain = false;
+            let maps: Vec<_> = record_texts(document.as_deref().or(text.ok()).unwrap_or_default())
+                .iter()
+                .filter_map(|record| match parse_json(record).ok().flatten().map(plain_value) {
+                    Some(Value::Object(map)) => Some(map),
+                    _ => None,
+                })
+                .collect();
+            (!maps.is_empty()).then_some(BodyFields::Json(maps))
+        }
     };
-    Fields { query: form_fields(query), body }
+    Fields { query: form_fields(query), body, certain, also: Vec::new() }
+}
+
+/// A parsed document's names and texts. Its numbers, which carry no text, are null.
+fn plain_value(tree: JsonTree) -> Value {
+    match tree {
+        JsonTree::Scalar => Value::Null,
+        JsonTree::Text(text) => Value::String(text),
+        JsonTree::Array(items) => Value::Array(items.into_iter().map(plain_value).collect()),
+        JsonTree::Object(entries) => Value::Object(entries.into_iter().map(|(key, value)| (key, plain_value(value))).collect()),
+    }
 }
 
 fn high_confidence(value: &str, budget: usize) -> Option<String> {
@@ -515,6 +617,8 @@ fn text_field(value: &Value, key: &str) -> String {
 impl RouteRisks {
     pub fn new(manifest: &Value) -> Self {
         let mut routes = Vec::new();
+        // Node.js sets it: Express, for one, matches routes without regard to case.
+        let ignore_case = manifest.get("ignore_case").and_then(Value::as_bool) == Some(true);
         if let Some(entries) = manifest.get("routes").and_then(Value::as_object) {
             for (path, entry) in entries {
                 let saved = entry.get("injection_risks").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -608,9 +712,15 @@ impl RouteRisks {
                             }).collect()
                         })
                         .unwrap_or_default();
+                    let mut compiled = compile_route(path);
+                    let exact = ignore_case.then(|| compiled.pattern.clone());
+                    if let Some(exact) = &exact {
+                        compiled.pattern = Regex::new(&format!("(?i){}", exact.as_str())).unwrap();
+                    }
                     routes.push(RiskRoute {
                         path: path.clone(),
-                        compiled: compile_route(path),
+                        compiled,
+                        exact,
                         risks,
                         inputs,
                         complete,
@@ -658,7 +768,14 @@ impl RouteRisks {
 
     fn route(&self, path: &str) -> Option<&RiskRoute> {
         let path = if path.is_empty() { "/" } else { path };
-        self.routes.iter().find(|route| route.compiled.pattern.is_match(path))
+        let found = self.routes.iter().find(|route| route.compiled.pattern.is_match(path))?;
+        let exact = |route: &&RiskRoute| route.compiled.names.len() == found.compiled.names.len() && route.exact.as_ref().is_some_and(|exact| exact.is_match(path));
+        Some(self.routes.iter().find(exact).unwrap_or(found))
+    }
+
+    /// Whether the manifest has a route for this path.
+    pub fn routed(&self, path: &str) -> bool {
+        self.route(path).is_some()
     }
 
     /// Reviews the payload check's finding, by where it came from, or a request with none. A
@@ -684,6 +801,14 @@ impl RouteRisks {
             Some((_, Source::Headers)) => None,
             Some((rule, Source::Path)) => self.review_path(path, budget, rule),
         }
+    }
+
+    /// As `review_found_method` with the general check in monitor mode. A finding in a header or the
+    /// path is only logged then, so it can't keep the query and body from being reviewed.
+    pub fn review_monitored(&self, method: &str, path: &str, query: &str, body: &[u8], budget: usize, found: Option<(&str, Source)>) -> Option<Review> {
+        let elsewhere = matches!(found, Some((_, Source::Headers | Source::Path)));
+        elsewhere.then(|| self.review_method(method, path, query, body, budget, None)).flatten()
+            .or_else(|| self.review_found_method(method, path, query, body, budget, found))
     }
 
     /// Reviews a finding from the URL path, as in /posts/use-sleep(5)-in-queries. The route's
@@ -747,9 +872,10 @@ impl RouteRisks {
         let in_query = all.len();
         match &fields.body {
             Some(BodyFields::Form(items) | BodyFields::Multipart(items)) => all.extend(items.iter().map(|(name, value, _)| (name, value))),
-            Some(BodyFields::Json(map)) => all.extend(map.iter()),
+            Some(BodyFields::Json(maps)) => all.extend(maps.iter().flatten()),
             _ => (),
         }
+        all.extend(fields.also.iter().map(|(name, value, _)| (name, value)));
         for (index, (name, value)) in all.iter().enumerate() {
             // Each value against its own location's type: the query's, or the body's.
             let location = if index < in_query { "query" } else { "body" };
@@ -782,8 +908,8 @@ impl RouteRisks {
             let inner = |top: &str, key: &str| {
                 route.nested.get(top).is_some_and(|keys| !keys.contains(key) && !allowed(allow, &format!("{top}.{key}")))
             };
-            if let Some(BodyFields::Json(map)) = &fields.body {
-                for (top, value) in map {
+            if let Some(BodyFields::Json(maps)) = &fields.body {
+                for (top, value) in maps.iter().flatten() {
                     if let Some(key) = value.as_object().and_then(|object| object.keys().find(|key| inner(top, key))) {
                         return Some(Review::Unexpected { route: route.path.clone(), input: format!("{top}.{key}") });
                     }
@@ -793,7 +919,7 @@ impl RouteRisks {
                     }
                 }
             }
-            let raw_pairs = fields.query.iter().map(|(_, _, raw)| raw.as_str()).chain(match &fields.body {
+            let raw_pairs = fields.query.iter().chain(&fields.also).map(|(_, _, raw)| raw.as_str()).chain(match &fields.body {
                 Some(BodyFields::Form(items) | BodyFields::Multipart(items)) => items.iter().map(|(_, _, raw)| raw.as_str()).collect::<Vec<_>>(),
                 _ => Vec::new(),
             });
@@ -807,7 +933,7 @@ impl RouteRisks {
         if !RELAXED_RULES.contains(&found) || !route.complete || route.risks.iter().any(|risk| risk.input.is_empty()) {
             return None;
         }
-        let body_fields = fields.body.as_ref()?;
+        let body_fields = fields.body.as_ref().filter(|_| fields.certain)?;
         // A finding from headers or the path isn't the query's or body's to clear.
         crate::payload::inspect_sql(query.as_bytes(), body, budget, false)?;
         let reaches = |name: &str| route.risks.iter().any(|risk| risk.input == name);
@@ -843,9 +969,9 @@ impl RouteRisks {
                 }
                 kept.join("&")
             }
-            BodyFields::Json(map) => {
+            BodyFields::Json(maps) => {
                 let mut kept = serde_json::Map::new();
-                for (name, value) in map {
+                for (name, value) in maps.iter().flatten() {
                     if !cleared(name, value).ok()? {
                         kept.insert(name.clone(), value.clone());
                     }
@@ -862,40 +988,37 @@ impl RouteRisks {
     /// Checks one request. Returns every distinct match on the first route the path matches.
     pub fn inspect(&self, path: &str, query: &str, body: &[u8]) -> Vec<Event> {
         let path = if path.is_empty() { "/" } else { path };
-        for route in &self.routes {
-            let Some(captures) = route.compiled.pattern.captures(path) else {
-                continue;
-            };
-            let mut items = request_inputs(query, body);
-            for (index, name) in route.compiled.names.iter().enumerate() {
-                if let Some(value) = captures.get(index + 1).filter(|m| !m.as_str().is_empty()) {
-                    items.push((name.clone(), value.as_str().to_owned()));
-                }
+        let Some((route, captures)) = self.route(path).and_then(|route| Some((route, route.compiled.pattern.captures(path)?))) else {
+            return Vec::new();
+        };
+        let mut items = request_inputs(query, body);
+        for (index, name) in route.compiled.names.iter().enumerate() {
+            if let Some(value) = captures.get(index + 1).filter(|m| !m.as_str().is_empty()) {
+                items.push((name.as_str().into(), value.as_str().to_owned()));
             }
-            let mut events = Vec::new();
-            let mut seen = HashSet::new();
-            for risk in &route.risks {
-                for (name, value) in &items {
-                    if !risk.input.is_empty() && name != &risk.input {
-                        continue;
-                    }
-                    if let Some(rule) = rule_for(&risk.sink, value) {
-                        if seen.insert((risk.sink.clone(), risk.input.clone(), rule.clone())) {
-                            // The input name comes from the manifest, because request names are untrusted.
-                            events.push(Event {
-                                route: route.path.clone(),
-                                sink: risk.sink.clone(),
-                                input: risk.input.clone(),
-                                rule,
-                                confidence: risk.confidence.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-            return events;
         }
-        Vec::new()
+        let mut events = Vec::new();
+        let mut seen = HashSet::new();
+        for risk in &route.risks {
+            for (name, value) in &items {
+                if !risk.input.is_empty() && **name != *risk.input {
+                    continue;
+                }
+                if let Some(rule) = rule_for(&risk.sink, value) {
+                    if seen.insert((risk.sink.clone(), risk.input.clone(), rule.clone())) {
+                        // The input name comes from the manifest, because request names are untrusted.
+                        events.push(Event {
+                            route: route.path.clone(),
+                            sink: risk.sink.clone(),
+                            input: risk.input.clone(),
+                            rule,
+                            confidence: risk.confidence.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        events
     }
 }
 
@@ -1129,6 +1252,23 @@ mod tests {
     }
 
     #[test]
+    fn every_field_is_reviewed_however_many_come_first() {
+        let mut cases: Value = serde_json::from_str(include_str!("../../../../tests/fixtures/route_schema_cases.json")).unwrap();
+        cases["manifest"]["strict_inputs"] = json!({});
+        let strict = RouteRisks::new(&cases["manifest"]);
+        cases["manifest"].as_object_mut().unwrap().remove("strict_inputs");
+        let risks = RouteRisks::new(&cases["manifest"]);
+        let padded = |field: &str| "a=1&".repeat(600) + field;
+        for (query, body) in [(padded("q=1 OR 1=1"), String::new()), (String::new(), padded("q=1 OR 1=1"))] {
+            assert_eq!(schema_outcome(&risks, "/search", &query, body.as_bytes()).0, "block");
+        }
+        assert_eq!(schema_outcome(&risks, "/search", &padded("page=x"), b"").0, "mismatch");
+        let list = format!(r#"{{"page": [{}"1 OR 1=1"]}}"#, "1,".repeat(600));
+        assert_eq!(schema_outcome(&risks, "/search", "", list.as_bytes()).0, "mismatch");
+        assert_eq!(schema_outcome(&strict, "/search", &("q=1&".repeat(600) + "role=x"), b"").0, "unexpected");
+    }
+
+    #[test]
     fn shared_schema_cases() {
         let cases: Value = serde_json::from_str(include_str!("../../../../tests/fixtures/route_schema_cases.json")).unwrap();
         let risks = RouteRisks::new(&cases["manifest"]);
@@ -1168,11 +1308,79 @@ mod tests {
     }
 
     #[test]
-    fn inputs_are_bounded() {
+    fn odd_bodies_hide_no_field() {
+        let manifest = serde_json::json!({"strict_inputs": {"allow": []}, "routes": {
+            "/s": {"inputs": {"q": "text", "page": "int"}, "inputs_complete": true, "inputs_nested": {"q": ["a"]}},
+            "/c": {"injection_risks": [{"sink": "path", "input": "id", "confidence": "high"}]},
+        }});
+        let risks = super::RouteRisks::new(&manifest);
+        let form = "application/x-www-form-urlencoded; charset=utf-8";
+        let review = |kind: &str, body: &[u8]| risks.review("/s", "", &super::sent_as(kind, body), 65536, None);
+        for body in [b"<=1&q=1&role=a".as_slice(), b"-=1&q=1&role=a", b"--x\r\n\r\n&role=a", b"q=\xff&role=a", b"{=1&role=a", b"{\"q\": \"&role=a&\"}", b"[\"&role=a\"]", b"{\"q\": \"&q[b]=1&\"}"] {
+            assert!(matches!(review(form, body), Some(super::Review::Unexpected { .. })), "{body:?}");
+        }
+        for body in [br#"{"role": "a", "q": NaN}"#.as_slice(), br#"{"role": 1e999}"#, br#"{"role": "a", "q": "\ud800"}"#, b"{\"q\": 1}\n{\"role\": 1}", b"1\n{\"role\": 1}", br#"{"q": {"b": NaN}}"#] {
+            assert!(matches!(review("application/json", body), Some(super::Review::Unexpected { .. })), "{body:?}");
+            assert!(review(form, body).is_some(), "{body:?}");
+        }
+        for (kind, body) in [("text/xml", b"<a b=\"1\">x</a>".as_slice()), ("application/octet-stream", b"\xff\xfe=1&x"), (form, b"&q=1&page=2"), (form, b" "), (form, b"{\"q\": \"R&D & more\"}"), ("application/json", b"{\"q\": \"&role=a\"}"), ("", b"{\"q\": NaN}\n{\"page\": 1}")] {
+            assert_eq!(review(kind, body), None, "{body:?}");
+        }
+        // Only a body that every parser reads the same can be cleared.
+        assert!(matches!(risks.review("/s", "", b"q=sleep(5)", 65536, Some("sql_function")), Some(super::Review::Relax { .. })));
+        assert_eq!(risks.review("/s", "", b"&q=sleep(5)\xff", 65536, Some("sql_function")), None);
+        for (query, body) in [("[id]=../../etc/passwd", ""), ("", "[id]=../../etc/passwd"), ("", "{\"id\": \"a\"}\n{\"id\": \"../../etc/passwd\"}")] {
+            assert!(!risks.inspect("/c", query, body.as_bytes()).is_empty(), "{query}{body}");
+        }
+        assert_eq!(super::bracket_key("[q][b]=1"), Some(("q".into(), "b".into())));
+    }
+
+    #[test]
+    fn routes_match_without_regard_to_case_when_asked() {
+        let mut manifest = serde_json::json!({"routes": {
+            "/Cfg": {"injection_risks": [{"sink": "path", "input": "id"}]},
+            "/a": {"inputs": {"x": "int"}}, "/A": {"inputs": {"x": "text"}},
+        }});
+        let risks = super::RouteRisks::new(&manifest);
+        assert!(risks.routed("/Cfg") && !risks.routed("/cFG"));
+        manifest["ignore_case"] = true.into();
+        let risks = super::RouteRisks::new(&manifest);
+        assert!(!risks.inspect("/cFG", "id=../../etc/passwd", b"").is_empty());
+        for (path, mismatch) in [("/a", true), ("/A", false)] {
+            assert_eq!(risks.review(path, "x=b", b"", 65536, None).is_some(), mismatch, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_body_is_read_as_the_application_reads_it() {
+        let cases: Value = serde_json::from_str(include_str!("../../../../tests/fixtures/route_schema_cases.json")).unwrap();
+        let mut manifest = cases["manifest"].clone();
+        manifest["strict_inputs"] = json!({});
+        let strict = RouteRisks::new(&manifest);
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let json = r#"{"id":"../x","role":"a"}"#;
+        for body in [
+            b"{=1&id=../x&role=a".to_vec(), b"[=1&id=../x&role=a".to_vec(), b"{}=1&id=../x&role=a".to_vec(), json.into(),
+            format!("\u{feff}{json}").into(), wide(json), wide(&format!("\u{feff}{json}")),
+        ] {
+            assert!(request_inputs("", &body).contains(&("id".into(), "../x".into())), "{body:?}");
+            assert_eq!(schema_outcome(&strict, "/search", "", &body).0, "unexpected", "{body:?}");
+        }
+        assert_eq!(schema_outcome(&strict, "/search", "", b"{\"q\":\"a=b\"}\n{\"q\":\"c\"}").0, "pass");
+        // The pairs in a JSON text are inputs only when the body was sent as a form.
+        let url = br#"{"q":"/?x=1&id=../x"}"#;
+        assert!(!request_inputs("", url).iter().any(|(name, _)| &**name == "id"));
+        assert!(request_inputs("", &sent_as("application/x-www-form-urlencoded", url)).iter().any(|(name, _)| &**name == "id"));
+    }
+
+    #[test]
+    fn every_input_is_read_however_far_in() {
         let query = (0..5000).map(|i| format!("k{i}=v")).collect::<Vec<_>>().join("&");
-        assert!(request_inputs(&query, b"").len() <= MAX_ITEMS);
+        assert!(request_inputs(&query, b"").contains(&("k4999".into(), "v".into())));
+        let list = format!(r#"{{"id": [{}"../x"]}}"#, r#""a","#.repeat(5000));
+        assert!(request_inputs("", list.as_bytes()).contains(&("id".into(), "../x".into())));
         let deep = format!("{}\"x\"{}", "{\"a\":".repeat(20), "}".repeat(20));
         assert!(!request_inputs("", deep.as_bytes()).contains(&("a".into(), "x".into())));
-        assert_eq!(rule_for("path", &format!("{}../x", "a".repeat(5000))), None);
+        assert_eq!(rule_for("path", &format!("{}/../x", "a".repeat(5000))).as_deref(), Some("path_traversal"));
     }
 }

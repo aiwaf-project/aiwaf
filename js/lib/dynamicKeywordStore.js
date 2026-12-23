@@ -1,37 +1,25 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
-const { ensureTable, once } = require('./dbTables');
+const { ensureTable, link, withKnown, remember } = require('./dbTables');
 
 const headers = ['id', 'keyword', 'count', 'updated_at'];
 const csvPath = process.env.AIWAF_DYNAMIC_KEYWORDS_CSV_PATH || path.join('logs', 'storage', 'dynamic_keywords.csv');
 
-let initialized = false;
-let dbAvailable = true;
+// The keywords as last listed, used while the database can't be read.
+const known = new Map();
 
-const start = once(async () => {
-  try {
-    await ensureTable(db, 'dynamic_keywords', table => {
-      table.increments('id').primary();
-      table.string('keyword').notNullable().unique();
-      table.integer('count').notNullable().defaultTo(0);
-      table.timestamp('updated_at').defaultTo(db.fn.now());
-    });
-    dbAvailable = true;
-  } catch (err) {
-    dbAvailable = false;
-  }
-
-  if (!dbAvailable) {
-    csvStore.writeRows(csvPath, headers, csvStore.readRows(csvPath, headers));
-  }
-
-  initialized = true;
+const database = link(async () => {
+  await ensureTable(db, 'dynamic_keywords', table => {
+    table.increments('id').primary();
+    table.string('keyword').notNullable().unique();
+    table.integer('count').notNullable().defaultTo(0);
+    table.timestamp('updated_at').defaultTo(db.fn.now());
+  });
 });
 
 async function initialize() {
-  if (!initialized) await start();
-  return dbAvailable;
+  return database.ready();
 }
 
 function rows() {
@@ -47,16 +35,18 @@ module.exports = {
     const normalizedLimit = Number(limit) > 0 ? Number(limit) : 1000;
     if (await initialize()) {
       try {
-        return await db('dynamic_keywords')
+        const listed = await db('dynamic_keywords')
           .select('*')
           .orderBy('count', 'desc')
           .limit(normalizedLimit);
+        remember(known, listed, 'keyword');
+        return listed;
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
-    return rows()
+    return withKnown(rows(), known, 'keyword')
       .map(row => ({ ...row, count: Number(row.count || 0) }))
       .sort((a, b) => b.count - a.count)
       .slice(0, normalizedLimit);
@@ -78,7 +68,7 @@ module.exports = {
         }
         return;
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -116,7 +106,7 @@ module.exports = {
         }
         return;
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -140,12 +130,13 @@ module.exports = {
     const normalized = String(keyword || '').toLowerCase();
     if (!normalized) return;
 
+    known.delete(normalized);
     if (await initialize()) {
       try {
         await db('dynamic_keywords').where('keyword', normalized).del();
         return;
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
@@ -154,11 +145,12 @@ module.exports = {
   },
 
   async clear() {
+    known.clear();
     if (await initialize()) {
       try {
         return await db('dynamic_keywords').del();
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 

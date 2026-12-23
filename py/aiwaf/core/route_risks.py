@@ -18,7 +18,7 @@ from typing import Any, Iterable, Mapping, Optional
 from .path_manifest import DEFAULT_MANIFEST_PATH, compute_policy_hash, load_manifest, now_utc_iso, write_manifest
 from .input_schema import merge_into
 from . import input_sources
-from .sql_injection import Finding, _as_bytes, rust
+from .sql_injection import Finding, _as_bytes, _sent_as, rust
 
 LOGGER = logging.getLogger("aiwaf.injection_risk")
 SCHEMA_LOGGER = logging.getLogger("aiwaf.route_schema")
@@ -90,6 +90,10 @@ class RouteRisks:
     def empty(self) -> bool:
         return self._checker.empty
 
+    def routed(self, path: str) -> bool:
+        """Whether the manifest has a route for this path."""
+        return self._checker.routed(str(path or "/"))
+
     def inspect(self, path: str, query: Any = None, body: Any = None) -> list[dict[str, str]]:
         if isinstance(query, (bytes, bytearray)):
             query = bytes(query).decode("utf-8", errors="replace")
@@ -121,9 +125,12 @@ def clear_cache() -> None:
 MODES = ("block", "log", "off")
 
 
-def observer_for(mode: Any, manifest_path: Any, path: str, method: str = "", schema_mode: Any = None,
+def observer_for(mode: Any, manifest_path: Any, path: Any, method: str = "", schema_mode: Any = None,
                  strict: Any = None, strict_allow: Any = None, strict_exempt: Any = None):
-    """Return a callable taking (query, body), or None when there's nothing to check.
+    """Return a callable taking (query, body, content_type), or None when there's nothing to check.
+
+    ``path`` is the request's path, or several ways to write it, best first: the manifest has the
+    routes without the prefix the app is served under. The first that it has a route for is used.
 
     The callable returns a blocking Finding in block mode, and None otherwise. Its ``review``
     attribute, when set, takes (query, body, finding, max_bytes) after the general check and
@@ -148,11 +155,15 @@ def observer_for(mode: Any, manifest_path: Any, path: str, method: str = "", sch
     if not risks.has_inputs:
         schema = "off"
 
-    def observe(query: Any, body: Any) -> Optional[Finding]:
+    if not isinstance(path, str):
+        paths = list(path) or ["/"]
+        path = next(filter(risks.routed, paths), paths[0])
+
+    def observe(query: Any, body: Any, content_type: Any = None) -> Optional[Finding]:
         if selected == "off":
             return None
         try:
-            events = risks.inspect(path, query, body)
+            events = risks.inspect(path, query, _sent_as(content_type, body))
             for event in events:
                 LOGGER.warning("%s", json.dumps({"event": "aiwaf.injection_risk", "mode": selected, "method": str(method), **event}, sort_keys=True))
         except Exception:

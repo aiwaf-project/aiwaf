@@ -1,4 +1,6 @@
 'use strict';
+const zlib = require('zlib');
+const wasmChecks = require('./wasmChecks');
 
 // Reading the start of a request body without consuming it, for checks that run before the
 // application's body parser.
@@ -55,18 +57,25 @@ function boundaryOf(req) {
   return found ? Buffer.from(found[1] || found[2], 'latin1') : null;
 }
 
-// The parameter names outside any quoted value. escapes reads \" in quotes as a quote character,
-// which only some parsers do.
-function paramNames(line, escapes) {
-  return line.replace(escapes ? /"(?:\\[\s\S]|[^"\\])*(?:"|$)/g : /"[^"]*(?:"|$)/g, '').split(';').slice(1)
-    .filter(part => part.includes('=')).map(part => part.split('=', 1)[0].trim().toLowerCase());
+// True when a parameter outside any quoted value names a file. Some parsers read a text field when
+// the name is empty, has a space before its =, needs quotes it doesn't have, or is only there in the
+// extended form, filename*=.
+// escapes reads \" in quotes as a quote character, which only some parsers do.
+function namesFile(line, escapes) {
+  const files = line.replace(escapes ? /"((?:\\[\s\S]|[^"\\])*)(?:"|$)/g : /"([^"]*)(?:"|$)/g, (_, value) => (value.trim() ? '"' : ''))
+    .split(';').slice(1).map(part => /^\s*(filename[^=]*)=(.*)$/is.exec(part)).filter(Boolean);
+  return files.some(([, name]) => name.toLowerCase() === 'filename')
+    && files.every(([, name, value]) => (name.toLowerCase() === 'filename' ? /^\s*(?:"|[\w!#$%&'*+.^`|~-]+\s*$)/.test(value)
+      : name.trim().toLowerCase() === 'filename*' && /^(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+$/i.test(value.trim())));
 }
 
 // True when every parser takes the part for a file: one Content-Disposition, with a filename.
+// aiwaf-rust's is_file does the same.
 function isFile(headers) {
   const lines = headers.toString('latin1').split(/[\r\n]/).filter(line => /^\s*content-disposition/i.test(line));
-  return lines.length === 1
-    && [false, true].every(escapes => paramNames(lines[0], escapes).some(name => name === 'filename' || name === 'filename*'));
+  // Parsers also differ on \\" in quotes, and on a quote that isn't closed.
+  return lines.length === 1 && !lines[0].includes('\\\\"') && lines[0].replaceAll('\\"', '').split('"').length % 2 === 1
+    && [false, true].every(escapes => namesFile(lines[0], escapes));
 }
 
 // True when a part names its type. The last Content-Type wins in formidable, so none may be empty.
@@ -195,30 +204,164 @@ function fromBoundary(req, body) {
   return at > 0 ? body.subarray(at) : body;
 }
 
+// Types of JSON records, as in NDJSON. The first can be a number or a string, so a body's start
+// doesn't show that it's JSON.
+const jsonRecords = media => /^(?:application|text)\/(?:(?:x-)?(?:ndjson|jsonl|jsonlines|json-lines|json-seq)|[^/]+\+json-seq)$/.test(media);
+
+const contentType = req => String(req.headers?.['content-type'] || '');
+const recordType = req => jsonRecords(contentType(req).split(';', 1)[0].trim().toLowerCase());
+
 // True when the Content-Type names a character set in which ASCII isn't itself, as in UTF-7 or
-// EBCDIC: a body parser decodes it, and an attack looks like ordinary text here. The engine reads
-// UTF-16 and UTF-32 itself, but not inside a form.
+// EBCDIC: a body parser decodes it, and an attack looks like ordinary text here. An engine older than
+// 0.2.19 can't tell, so any but the usual ones is refused.
 function unreadableCharset(req) {
-  const type = String(req.headers?.['content-type'] || '');
-  const form = /^\s*(?:multipart\/form-data|application\/x-www-form-urlencoded)\s*(?:;|$)/i.test(type);
-  for (const [, extended, quoted, plain] of type.matchAll(/[;\s]charset(\*[^=;]*)?\s*=\s*(?:"([^"]*)"?|([^;]*))/gi)) {
-    const name = (quoted ?? plain).trim();
-    if (extended !== undefined || !(/^(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\d{1,2}|latin[-_]?1|(?:windows-|cp)125\d|koi8-[ru])?$/i.test(name)
-      || (!form && /^utf-(?:16|32)(?:le|be)?$/i.test(name)))) return true;
-  }
-  return false;
+  const engine = wasmChecks.loadedModule() || {};
+  if (engine.unreadable_content_type) return engine.unreadable_content_type(contentType(req));
+  return /[;\s]charset(?!\s*=\s*"?(?:utf-?8|us-ascii|iso-8859-\d+|windows-125\d)?"?\s*(?:;|$))/i.test(contentType(req));
 }
 
-const BLANK = new Set([0x20, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0x00, 0xef, 0xbb, 0xbf, 0xff, 0xfe]);
+// The ways an application may read a body in an East Asian character set, the one sent first. Null
+// when it can't be read, as when it's still compressed.
+function readBody(req, body) {
+  const engine = wasmChecks.loadedModule() || {};
+  if (!engine.body_readings) return [body];
+  const encoding = req[INFLATED] ? 'identity' : encodingOf(req);
+  return engine.body_readings(contentType(req), body, ['gzip', 'x-gzip', 'deflate'].includes(encoding))?.map(view => Buffer.from(view)) ?? null;
+}
+
+const encodingOf = req => String(req.headers?.['content-encoding'] || 'identity').trim().toLowerCase();
+// Set once a request's peeked body has been decompressed.
+const INFLATED = Symbol('aiwaf.inflated');
+
+/**
+ * The start of a compressed body, up to limit + 1 bytes of it, from the bytes peekBody read. For a
+ * body whose type isn't one that is checked: only its first character tells whether it is JSON or
+ * XML. Empty when it isn't, or can't be decompressed, but JSON records are given whatever they start with. Longer than limit when it is, and is too large,
+ * or when the bytes read don't reach that character. aiwaf-rust's body_start does the same,
+ * and refuses gzip parts that Node joins and other libraries don't.
+ */
+async function inflateStart(req, prefix, limit, encoding = encodingOf(req)) {
+  req[INFLATED] = true;
+  const names = encoding.split(',').map(name => name.trim().toLowerCase()).filter(name => name && name !== 'identity');
+  // Compressed more than once.
+  if (names.length > 1 && ((prefix[0] === 0x1f && prefix[1] === 0x8b) || (zlibHeader(prefix) && !isText(prefix)))) return Buffer.alloc(limit + 1, ' ');
+  // Without its end, a body still gives what came before.
+  const deflate = { finishFlush: zlib.constants.Z_SYNC_FLUSH };
+  const br = { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH };
+  const gunzip = () => zlib.createGunzip(deflate);
+  // By its first bytes: zlib.unzip and others read gzip and zlib data whichever of them the header names.
+  let format = names.join();
+  if (['gzip', 'x-gzip', 'deflate'].includes(format)) {
+    if (prefix[0] === 0x1f && prefix[1] === 0x8b) format = 'gzip';
+    else if (format !== 'deflate' && zlibHeader(prefix)) format = 'zlib';
+  }
+  const streams = {
+    gzip: [gunzip], 'x-gzip': [gunzip], zlib: [() => zlib.createInflate(deflate)], br: [() => zlib.createBrotliDecompress(br)],
+    // Sent with or without its header.
+    deflate: [() => zlib.createInflate(deflate), () => zlib.createInflateRaw(deflate)]
+  }[format] || [];
+  const chunks = [];
+  let size = 0;
+  let read = false;
+  for (const create of prefix.length ? streams : []) {
+    const stream = create();
+    stream.end(prefix);
+    try {
+      for await (const chunk of stream) {
+        chunks.push(chunk);
+        size += chunk.length;
+        if (size > limit) break;
+      }
+      read = true;
+    } catch (_) { /* not compressed this way, or damaged: the application can't read it either */ }
+    if (size) break;
+  }
+  const start = Buffer.concat(chunks).subarray(0, limit + 1);
+  const unclear = read && prefix.length > limit && start.length <= limit && blankLength(start, true) === start.length;
+  if (unclear) return Buffer.alloc(limit + 1, ' ');
+  // An application may ignore the header, and read the body as it was sent. Compressed data can start
+  // with a [ or < too, but it isn't text.
+  const plain = looksStructured(prefix, limit) && (!names.length || (streams.length && !read) || isText(prefix));
+  const structured = looksStructured(start, limit);
+  if (!structured && (plain || !recordType(req))) return plain ? prefix : Buffer.alloc(0);
+  if (plain) return Buffer.alloc(limit + 1, ' ');
+  // Records that aren't compressed after all, or are damaged.
+  if (!structured && !read) return !size && isText(prefix) ? prefix : Buffer.alloc(limit + 1, ' ');
+  // The rest of the compressed body wasn't read, so it's too large, whatever this much holds.
+  return prefix.length > limit && start.length <= limit ? Buffer.alloc(limit + 1, start) : start;
+}
+
+// Deflate's zlib header, which text can start like too, as in hb=1.
+const zlibHeader = bytes => (bytes[0] & 0x8f) === 8 && (bytes[0] * 256 + bytes[1]) % 31 === 0;
+
+// True for UTF-8, whose last character may be cut off.
+function isText(bytes) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// With the 0x1E that starts each record of a JSON text sequence.
+const BLANK = new Set([0x20, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0x00, 0x1e, 0xef, 0xbb, 0xbf, 0xff, 0xfe]);
+
+// Other spaces and line ends, which some applications strip, in UTF-8.
+const SPACES = ['\x85', '\xa0', '\u1680', ...Array.from({ length: 11 }, (_, n) => String.fromCharCode(0x2000 + n)), '\u2028', '\u2029', '\u202f', '\u205f', '\u3000'].map(space => Buffer.from(space));
+
+// The length of what a body starts with that is blank. With more, its last character may be cut off.
+function blankLength(body, more) {
+  let at = 0;
+  while (at < body.length) {
+    const byte = body[at];
+    const starts = space => space.every((value, n) => value === body[at + n]);
+    const space = byte >= 0xc2 && byte <= 0xe3 ? SPACES.find(starts) : null;
+    if (space) at += space.length;
+    else if (BLANK.has(byte) || (byte >= 0x1c && byte <= 0x1f)) at += 1;
+    else if (more && body.length - at < 3 && SPACES.some(known => known.length > body.length - at && body.subarray(at).every((value, n) => value === known[n]))) return body.length;
+    else break;
+  }
+  return at;
+}
 
 // True when a body starts as JSON or XML does, past any amount of whitespace, a byte-order mark and
 // the zero bytes of UTF-16 or UTF-32. Also when whitespace fills it past the budget, since what
-// follows can't be told.
+// follows can't be told, and when JSON numbers, strings or words come before one.
 function looksStructured(body, maxBytes) {
-  let at = 0;
-  while (at < body.length && BLANK.has(body[at])) at += 1;
-  if (at === body.length) return at > maxBytes && [0x20, 0x09, 0x0a, 0x0d].some(space => body.includes(space));
-  return body[at] === 0x7b || body[at] === 0x5b || body[at] === 0x3c;
+  const at = blankLength(body, body.length > maxBytes);
+  if (at === body.length) return at > maxBytes && body.some(byte => ![0x00, 0xef, 0xbb, 0xbf, 0xff, 0xfe].includes(byte));
+  return body[at] === 0x7b || body[at] === 0x5b || body[at] === 0x3c
+    || (/["\-\dtfnNI]/.test(String.fromCharCode(body[at])) && holdsRecords(Buffer.from(body).toString('latin1').replace(/\0/g, '')));
+}
+
+// True when JSON numbers, strings or words lead to an object, an array or a string with a \u escape, as
+// records can. Text, lists and one-column CSV files don't. aiwaf-rust's holds_records does the same.
+function holdsRecords(text) {
+  /* eslint-disable no-control-regex */
+  const between = /(?:[ \t\n\r\x0b\x0c\x1c-\x1f,\xef\xbb\xbf\xff\xfe]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80)?/y;
+  /* eslint-enable no-control-regex */
+  const value = /"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\[?[ \t]*(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|NaN|-?Infinity)[ \t]*\]?|\[[ \t]*\]/y;
+  const record = /\{[ \t\n\r\x0b\f]*["}]|\[[ \t\n\r\x0b\f]*(?:["{[]|[-\d.+a-zA-Z]+[ \t\n\r\x0b\f]*,[ \t\n\r\x0b\f]*["{[\-\dtfnNI])/y;
+  const skip = at => {
+    for (;;) {
+      between.lastIndex = at;
+      between.test(text);
+      if (between.lastIndex === at) return at;
+      at = between.lastIndex;
+    }
+  };
+  for (let at = skip(0); ;) {
+    record.lastIndex = value.lastIndex = at;
+    if (record.test(text)) return true;
+    const found = value.exec(text)?.[0];
+    if (!found) return false;
+    if (found[0] === '"' && /\\u[\da-f]{4}/i.test(found)) return true;
+    const end = at + found.length;
+    at = skip(end);
+    // A date such as 2024-01-01 isn't a number.
+    if (at === end && !(at < text.length && '{["'.includes(text[at]))) return false;
+  }
 }
 
 // A body or message that isn't a multipart form, so the engine doesn't read it as one. It tells a
@@ -232,12 +375,13 @@ function asText(body) {
 
 /**
  * Checks the parts of a multipart body that run past its peeked start as the application reads
- * them. Returns a finding in the peeked bytes at once. A finding later calls onFinding, then ends
- * the body there, so the field never reaches the application, unless onFinding returns false
- * (monitor mode). check(part) returns a finding or null for one part, as a form of its own.
+ * them. Returns a finding in the peeked bytes at once. A finding later calls onFinding, then cuts
+ * the body off there, so the field never reaches the application, unless onFinding returns false
+ * (monitor mode). check(part) returns a finding or null for one part, as a form of its own. source
+ * has the headers, when req is a stream without them.
  */
-function watchFields(req, prefix, maxBytes, check, onFinding) {
-  const boundary = boundaryOf(req);
+function watchFields(req, prefix, maxBytes, check, onFinding, source = req) {
+  const boundary = boundaryOf(source);
   if (!boundary) return LIMIT;
   if (typeof req.push !== 'function') return null;
   const feed = multipartFields(boundary, check, maxBytes);
@@ -254,7 +398,8 @@ function watchFields(req, prefix, maxBytes, check, onFinding) {
         if (onFinding(finding) !== false) {
           stopped = true;
           req.push = watched;
-          return push.call(req, null);
+          cutShort(req);
+          return true;
         }
       }
     }
@@ -263,11 +408,27 @@ function watchFields(req, prefix, maxBytes, check, onFinding) {
   return null;
 }
 
+// Ends a request as Node does when the client goes away: 'aborted', an ECONNRESET error if anything
+// listens for one, and 'close', but never 'end', so an application can't take the part it has for a
+// whole upload. The socket stays open for the answer.
+function cutShort(req) {
+  req._destroy = (_error, callback) => {
+    // Defined, not set: an HTTP/2 request's own is read-only, and setting it throws.
+    Object.defineProperty(req, 'aborted', { value: true, configurable: true, enumerable: true, writable: true });
+    req.emit('aborted');
+    callback(req.listenerCount('error') ? Object.assign(new Error('aborted'), { code: 'ECONNRESET' }) : null);
+  };
+  req.destroy();
+}
+
 // Answers a finding made while the application reads the body, if it hasn't answered yet. The
-// connection closes after it, so the rest of the upload isn't read.
-function refuseLate(req, finding) {
-  const res = req.res;
-  if (!res || res.headersSent || res.writableEnded) return;
+// connection closes after it, so the rest of the upload isn't read. An answer already on its way is
+// cut off, as its handler may wait for an 'end' that never comes. response is Node's own, or an
+// adapter's stand-in that has it as raw.
+function refuseLate(response, finding) {
+  const res = response?.raw || response;
+  if (typeof res?.setHeader !== 'function' || res.writableEnded) return;
+  if (res.headersSent) { res.destroy(); return; }
   res.statusCode = finding.status;
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Connection', 'close');
@@ -279,10 +440,17 @@ function refuseLate(req, finding) {
 // when headers are set after they are sent, and in a parser's callback nothing catches that, so the
 // process would exit. What the handler sends now is dropped instead.
 function sealResponse(res) {
+  // Middleware such as express-session sends the answer later, and still needs these to. Until then
+  // the handler can't change the status, or what describes the body.
+  const status = res.statusCode;
+  Object.defineProperty(res, 'statusCode', { configurable: true, enumerable: true, get: () => status, set() {} });
   for (const name of ['setHeader', 'setHeaders', 'appendHeader', 'removeHeader', 'writeHead']) {
     const original = res[name];
-    // Middleware such as express-session sends the answer later, and still needs these to.
-    if (typeof original === 'function') res[name] = (...args) => (res.headersSent ? res : original.apply(res, args));
+    if (typeof original !== 'function') continue;
+    res[name] = (...args) => {
+      if (res.headersSent || (/^(?:set|append)Header$/.test(name) && /^content-(?:type|length)$/i.test(args[0]))) return res;
+      return original.apply(res, name === 'writeHead' ? [status] : args);
+    };
   }
   const done = args => {
     const callback = args.find(arg => typeof arg === 'function');
@@ -292,4 +460,4 @@ function sealResponse(res) {
   res.end = (...args) => { done(args); return res; };
 }
 
-module.exports = { peekBody, isMultipart, watchFields, wholeForm, fromBoundary, asText, refuseLate, unreadableCharset, looksStructured };
+module.exports = { jsonRecords, recordType, peekBody, isMultipart, watchFields, wholeForm, fromBoundary, asText, refuseLate, unreadableCharset, readBody, looksStructured, encodingOf, inflateStart, INFLATED, isText, zlibHeader };

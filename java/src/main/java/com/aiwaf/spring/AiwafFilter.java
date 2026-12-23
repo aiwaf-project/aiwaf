@@ -88,7 +88,19 @@ public final class AiwafFilter extends OncePerRequestFilter implements Ordered {
             filterChain.doFilter(request, response);
             return;
         }
-        BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(request, engine.config());
+        AiwafDecision listed = engine.evaluateBlocklist(ServletRequestMapper.clientIp(request, engine.config()));
+        if (listed != null) {
+            // Refused before the body is read, which a blocked client could send slowly.
+            IOException close = ServletRequestMapper.refuseUnread(request, response, listed.statusCode(), listed.reason());
+            log(ServletRequestMapper.withoutBody(request, disabledMiddlewares, engine.config()), listed,
+                    listed.statusCode(), System.currentTimeMillis() - start);
+            if (close != null) throw close;
+            return;
+        }
+        BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(request, engine.config(), () -> {
+            AiwafRequest unread = ServletRequestMapper.withoutBody(request, disabledMiddlewares, engine.config());
+            return engine.payloadUnchecked(SpringPathManifest.reachesFrameworkServlet(request) ? unread : unread.withoutAutoExemption());
+        });
         if (buffered.tooLarge()) {
             response.sendError(413, "Request body too large");
             return;

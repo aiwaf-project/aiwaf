@@ -130,6 +130,113 @@ const multipartBody = (value, pad) => Buffer.concat([
   Buffer.from('--b0\r\nContent-Disposition: form-data; name="f"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\n'),
   Buffer.alloc(pad, 'A'), Buffer.from(`\r\n--b0\r\nContent-Disposition: form-data; name="q"\r\n\r\n${value}\r\n--b0--\r\n`)]);
 
+test('a compressed body of another type is checked when it holds JSON', async () => {
+  const zlib = require('zlib');
+  const app = express();
+  app.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false }));
+  app.post('/f', express.json({ type: '*/*', limit: '1mb' }), (req, res) => res.json({ q: req.body.q }));
+  const words = 'the quick brown fox '.repeat(20);
+  const bad = Buffer.from(` \n${JSON.stringify({ a: words, q: "1' UNION SELECT password FROM users--" })}`);
+  const good = Buffer.from(JSON.stringify({ a: words, q: 'hello' }));
+  const large = Buffer.from(JSON.stringify({ a: require('crypto').randomBytes(150000).toString('hex'), q: 1 }));
+  const encoders = [['gzip', zlib.gzipSync], ['br', zlib.brotliCompressSync], ['deflate', zlib.deflateSync], ['deflate', zlib.deflateRawSync]];
+  const send = (encoding, body, type = 'text/plain') => earlyPost(app, '/f').set('Content-Type', type).set('Content-Encoding', encoding).serialize(value => value).send(body);
+  for (const [encoding, encode] of encoders) {
+    expect([encoding, (await send(encoding, encode(bad))).status]).toEqual([encoding, 403]);
+    expect([encoding, (await send(encoding, encode(large))).status]).toEqual([encoding, 413]);
+  }
+  for (const [encoding, encode] of [encoders[0], encoders[2]]) expect((await send(encoding, encode(good))).body).toEqual({ q: 'hello' });
+  // Express 4's parser doesn't read br: the 415 is its own.
+  expect((await send('br', zlib.brotliCompressSync(good))).status).toBe(415);
+  expect((await send('gzip', zlib.gzipSync(good), 'text/plain; charset=utf-8')).body).toEqual({ q: 'hello' });
+  const empty = zlib.gzipSync('');
+  const hidden = Buffer.concat([...Array(Math.ceil(300000 / empty.length)).fill(empty), zlib.gzipSync(bad)]);
+  expect((await send('gzip', hidden)).status).toBe(413);
+  // Not JSON: AIWAF passes it, and the app's parser refuses it.
+  expect((await send('gzip', zlib.gzipSync('plain words'))).status).toBe(400);
+});
+
+test('a compressed body with bytes after its end, or without its header, is not let through', async () => {
+  const zlib = require('zlib');
+  const make = parser => {
+    const app = express();
+    if (parser) app.use(parser);
+    app.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false }));
+    app.post('/f', express.json({ limit: '1mb' }), (req, res) => res.json({ ok: true }));
+    return app;
+  };
+  const send = async (app, encoding, body) => (await earlyPost(app, '/f').set('Content-Type', 'application/json')
+    .set('Content-Encoding', encoding).serialize(value => value).send(body)).status;
+  const app = make();
+  const bad = Buffer.from(JSON.stringify({ q: attack }));
+  const good = Buffer.from('{"q":"hello"}');
+  const zeros = Buffer.alloc(8);
+  for (const [name, encoding, body, status] of [
+    ['gzip', 'gzip', zlib.gzipSync(bad), 403],
+    ['zeros after', 'gzip', Buffer.concat([zlib.gzipSync(bad), zeros]), 403],
+    ['other bytes after', 'gzip', Buffer.concat([zlib.gzipSync(bad), Buffer.from('junk')]), 413],
+    ['cut short', 'x-gzip', zlib.gzipSync(bad).subarray(0, -4), 413],
+    ['deflate', 'deflate', Buffer.concat([zlib.deflateSync(bad), zeros]), 403],
+    ['no header', 'deflate', zlib.deflateRawSync(bad), 413],
+    ['no header, too large', 'deflate', zlib.deflateRawSync(Buffer.alloc(200000, ' ')), 413],
+    ['ordinary', 'gzip', zlib.gzipSync(good), 200],
+    ['ordinary, zeros after', 'gzip', Buffer.concat([zlib.gzipSync(good), zeros]), 200],
+    ['ordinary deflate', 'deflate', zlib.deflateSync(good), 200]
+  ]) expect([name, await send(app, encoding, body)]).toEqual([name, status]);
+  // A parser may also hand it over still compressed.
+  const asSent = make((req, _res, next) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk)).on('end', () => { req.body = Buffer.concat(chunks); req._body = true; next(); });
+  });
+  for (const [encoding, body, status] of [['gzip', zlib.gzipSync(bad), 403], ['gzip', zlib.gzipSync(bad).subarray(0, -4), 413],
+    ['deflate', zlib.deflateRawSync(bad), 413], ['gzip', zlib.gzipSync(good), 200],
+    ['deflate', zlib.deflateRawSync(bad, { finishFlush: zlib.constants.Z_SYNC_FLUSH }), 413],
+    ['deflate', zlib.deflateSync(bad).subarray(0, -4), 413]]) {
+    expect([encoding, await send(asSent, encoding, body)]).toEqual([encoding, status]);
+  }
+  // Text and files that only look compressed, once a parser has decompressed them, pass.
+  for (const text of ['x^2 + y^2 = z^2', Buffer.from([0x78, 1, 2, 3, 4, 5, 6]), Buffer.from([0x1f, 0x8b, 8, 0, 1])]) {
+    const reader = express();
+    reader.use(typeof text === 'string' ? express.text({ type: '*/*' }) : express.raw({ type: '*/*' }));
+    reader.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false }));
+    reader.post('/f', (req, res) => res.json({ length: req.body.length }));
+    const answer = await earlyPost(reader, '/f').set('Content-Type', 'text/plain').set('Content-Encoding', 'gzip')
+      .serialize(value => value).send(zlib.gzipSync(text));
+    expect([answer.status, answer.body.length]).toEqual([200, text.length]);
+  }
+  // Forms whose first name looks like a zlib header.
+  const reader = express();
+  reader.use(express.text({ type: '*/*' }));
+  reader.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false }));
+  reader.post('/f', (req, res) => res.json({ body: req.body }));
+  for (const [form, status] of [['hb=1&a=2', 200], ['Xf=1', 200], ['80=1', 200], ['hb', 200], [`hb=${encodeURIComponent(attack)}`, 403]]) {
+    const answer = await earlyPost(reader, '/f').set('Content-Type', 'application/x-www-form-urlencoded').set('Content-Encoding', 'gzip')
+      .serialize(value => value).send(zlib.gzipSync(form));
+    expect([form, answer.status]).toEqual([form, status]);
+  }
+  // Latin-1 forms, which can pass for the start of deflate data without its header.
+  const bytes = express();
+  bytes.use(express.raw({ type: '*/*' }));
+  bytes.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false }));
+  bytes.post('/f', (req, res) => res.json({ length: req.body.length }));
+  for (const form of ['rj=caf\xe9 gf1bf3a', 'ckz=caf\xe9 ede 0032gg0', 'zkoe=caf\xe9 3bc10ff3']) {
+    const answer = await earlyPost(bytes, '/f').set('Content-Type', 'application/x-www-form-urlencoded').set('Content-Encoding', 'deflate')
+      .serialize(value => value).send(zlib.deflateSync(Buffer.from(form, 'latin1')));
+    expect([form, answer.status]).toEqual([form, 200]);
+  }
+  for (const text of ['q=1', '"text"', '"t\x7f"', '{"a":"\xe9"}', '<a>\xe9</a>']) {
+    const body = zlib.deflateRawSync(Buffer.from(text, 'latin1'), { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    expect([text, await send(asSent, 'deflate', body)]).toEqual([text, 413]);
+  }
+  // A parser that ran first has decompressed the body, and the header still names the encoding.
+  for (const parser of [express.raw({ type: '*/*' }), express.text({ type: '*/*' })]) {
+    for (const [encoding, encode] of [['gzip', zlib.gzipSync], ['deflate', zlib.deflateSync]]) {
+      expect(await send(make(parser), encoding, encode(good))).toBe(200);
+      expect(await send(make(parser), encoding, encode(bad))).toBe(403);
+    }
+  }
+});
+
 test('bodies the app has not parsed yet are read and checked', async () => {
   const { app, seen } = earlyApp();
   expect((await earlyPost(app, '/f').send({ q: attack })).status).toBe(403);
@@ -297,6 +404,49 @@ test.each([true, false])('markup and character sets that hide an attack are caug
   expect((await send('/j', 'application/json; charset=utf-7', `{"q":"${utf7}"}`)).status).toBe(413);
   const wide = Buffer.from(JSON.stringify({ q: attack }), 'utf16le').swap16();
   expect((await send('/raw', 'text/plain; charset=utf-16be', wide)).status).toBe(403);
+});
+
+test.each([true, false])('bodies in East Asian character sets are checked as they are decoded (native %s)', async native => {
+  const app = express();
+  app.set('trust proxy', true);
+  if (native === false) app.use('/parsed', express.raw({ type: '*/*' }));
+  app.use(aiwaf({ AIWAF_MIDDLEWARES: ['ip_keyword_block'], AIWAF_WASM_VALIDATION: false, AIWAF_EXEMPTIONS_DB: false, MAX_REQ: 100000, FLOOD_REQ: 100000,
+    AIWAF_NATIVE_PIPELINE: native ? nativeMode() : false }));
+  app.post(['/raw', '/parsed'], express.raw({ type: '*/*' }), (req, res) => res.json({ body: req.body.toString('base64') }));
+  let ip = 0;
+  const send = (path, type, body, headers = {}) => request(app).post(path).set('X-Forwarded-For', `10.${native ? 3 : 4}.${process.pid % 250}.${++ip}`)
+    .set('Content-Type', type).set(headers).serialize(data => data).send(body);
+  for (const [name, type, body, outcome] of [...markup.encoded, ...markup.split]) {
+    for (const path of ['/raw', '/parsed']) {
+      const response = await send(path, type, Buffer.from(body, 'base64'));
+      expect([name, path, response.status]).toEqual([name, path, { attack: 403, refused: 413, ordinary: 200 }[outcome]]);
+      if (outcome === 'ordinary') expect(response.body.body).toBe(body);
+    }
+  }
+  // The decoded text takes more bytes than the body.
+  const large = Buffer.concat([Buffer.from('{"q":"'), Buffer.alloc(native ? 40000 : 60000, Buffer.from([0xba, 0xba])), Buffer.from('"}')]);
+  expect((await send('/raw', 'application/json; charset=gbk', large)).status).toBe(200);
+  expect((await send('/raw', 'application/json; charset=gbk', Buffer.concat([large, large]))).status).toBe(413);
+  // Compressed, or in a multipart form, it can't be read.
+  const zipped = require('zlib').gzipSync(Buffer.from('{"q":"x"}'));
+  expect((await send('/raw', 'application/json; charset=gbk', zipped, { 'Content-Encoding': 'gzip' })).status).toBe(413);
+  expect((await send('/raw', 'multipart/form-data; boundary=b; charset=gbk',
+    Buffer.from('--b\r\nContent-Disposition: form-data; name="q"\r\n\r\nx\r\n--b--\r\n'))).status).toBe(413);
+});
+
+test('an engine without the character set check refuses the unusual ones', () => {
+  const { unreadableCharset, readBody } = require('../lib/bodyPeek');
+  const wasmChecks = require('../lib/wasmChecks');
+  const engine = jest.spyOn(wasmChecks, 'loadedModule').mockReturnValue(null);
+  try {
+    const refused = type => unreadableCharset({ headers: { 'content-type': type } });
+    for (const type of ['application/json', 'application/json; charset=UTF-8', 'text/xml;charset="utf-8"; x=1']) expect([type, refused(type)]).toEqual([type, false]);
+    for (const type of ['application/json; charset=gbk', 'application/json; charset=utf-8; charset=utf-7', "text/xml; charset*=utf-8''utf-7"]) {
+      expect([type, refused(type)]).toEqual([type, true]);
+    }
+    const body = Buffer.from('{}');
+    expect(readBody({ headers: {} }, body)).toEqual([body]);
+  } finally { engine.mockRestore(); }
 });
 
 test.each([true, false])('whitespace before a JSON body of another type does not hide it (native %s)', async native => {

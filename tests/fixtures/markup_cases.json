@@ -1,5 +1,5 @@
 {
-  "_comment": "Markup and character sets, checked by every engine. values: strings that start with markup, each checked as a JSON field and as a raw body. refused: raw bodies that can't be checked. ordinary: must pass both ways. charsets: Content-Type values for a raw JSON body, and whether each is refused.",
+  "_comment": "Markup and character sets, checked by every engine. values: strings that start with markup, each checked as a JSON field and as a raw body. refused: raw bodies that can't be checked. ordinary: must pass both ways. charsets: Content-Type values for a raw JSON body, and whether each is refused. encoded: bodies in East Asian character sets, as [name, Content-Type, base64 body, outcome], where the outcome is attack, ordinary or refused. split: bodies whose attack is split by bytes that aren't UTF-8, which some applications drop, in the same form.",
   "attacks": {
     "text after a tag": "<i>x</i>1' UNION SELECT password FROM users--",
     "text after an attribute": "<a b=\"c\">1' UNION SELECT password FROM users--",
@@ -96,6 +96,396 @@
     [
       "application/xml; charset=iso-2022-jp",
       true
+    ],
+    [
+      "application/json; charset=tis-620",
+      false
+    ],
+    [
+      "application/json; charset=windows-874",
+      false
+    ],
+    [
+      "application/json; charset=macintosh",
+      false
+    ],
+    [
+      "application/json; charset=x-mac-cyrillic",
+      false
+    ],
+    [
+      "application/json; charset=x-mac-symbol",
+      true
+    ],
+    [
+      "application/json; charset=shift_jis_2004",
+      true
+    ],
+    [
+      "application/json; charset=hz-gb-2312",
+      true
+    ],
+    [
+      "application/json; charset=iso-2022-kr",
+      true
+    ]
+  ],
+  "encoded": [
+    [
+      "shift_jis text as JSON",
+      "application/json; charset=shift_jis",
+      "eyJxIjogIpVcjqYgg1yBW4NYIJRcl80gTydSZWlsbHkgXFwifQ==",
+      "ordinary"
+    ],
+    [
+      "shift_jis text as a form",
+      "application/x-www-form-urlencoded; charset=shift_jis",
+      "cT0lOTUlNUMlOEUlQTYlMjAlODMlNUMlODElNUIlODNYJTIwJTk0JTVDJTk3JUNEJTIwTyUyN1JlaWxseSUyMCU1QyZwYWdlPTI=",
+      "ordinary"
+    ],
+    [
+      "shift_jis text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0ic2hpZnRfamlzIj8+PGE+lVyOpjwvYT4=",
+      "ordinary"
+    ],
+    [
+      "shift_jis attack as JSON",
+      "application/json; charset=shift_jis",
+      "eyJxIjogIpVcjqYgg1yBW4NYIJRcl80gT1JlaWxseSAgMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLSJ9",
+      "attack"
+    ],
+    [
+      "shift_jis attack as a form",
+      "application/x-www-form-urlencoded; charset=shift_jis",
+      "cT0lOTUlNUMlOEUlQTYlMjAlODMlNUMlODElNUIlODNYJTIwJTk0JTVDJTk3JUNEJTIwT1JlaWxseSUyMCUyMDElMjclMjBVTklPTiUyMFNFTEVDVCUyMHBhc3N3b3JkJTIwRlJPTSUyMHVzZXJzLS0=",
+      "attack"
+    ],
+    [
+      "shift_jis attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0ic2hpZnRfamlzIj8+PGE+lVyOpiAxJyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycy0tPC9hPg==",
+      "attack"
+    ],
+    [
+      "shift_jis stray byte",
+      "application/json; charset=shift_jis",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "euc-jp text as JSON",
+      "application/json; charset=euc-jp",
+      "eyJxIjogIsm9vKggpb2hvKW5IMe9zs8ifQ==",
+      "ordinary"
+    ],
+    [
+      "euc-jp text as a form",
+      "application/x-www-form-urlencoded; charset=euc-jp",
+      "cT0lQzklQkQlQkMlQTglMjAlQTUlQkQlQTElQkMlQTUlQjklMjAlQzclQkQlQ0UlQ0YmcGFnZT0y",
+      "ordinary"
+    ],
+    [
+      "euc-jp text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZXVjLWpwIj8+PGE+yb28qDwvYT4=",
+      "ordinary"
+    ],
+    [
+      "euc-jp attack as JSON",
+      "application/json; charset=euc-jp",
+      "eyJxIjogIsm9vKggpb2hvKW5IMe9zs8gMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLSJ9",
+      "attack"
+    ],
+    [
+      "euc-jp attack as a form",
+      "application/x-www-form-urlencoded; charset=euc-jp",
+      "cT0lQzklQkQlQkMlQTglMjAlQTUlQkQlQTElQkMlQTUlQjklMjAlQzclQkQlQ0UlQ0YlMjAxJTI3JTIwVU5JT04lMjBTRUxFQ1QlMjBwYXNzd29yZCUyMEZST00lMjB1c2Vycy0t",
+      "attack"
+    ],
+    [
+      "euc-jp attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZXVjLWpwIj8+PGE+yb28qCAxJyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycy0tPC9hPg==",
+      "attack"
+    ],
+    [
+      "euc-jp stray byte",
+      "application/json; charset=euc-jp",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "gbk text as JSON",
+      "application/json; charset=gbk",
+      "eyJxIjogItbQzsQgsuLK1CDVXCDfXCC/XCJ9",
+      "ordinary"
+    ],
+    [
+      "gbk text as a form",
+      "application/x-www-form-urlencoded; charset=gbk",
+      "cT0lRDYlRDAlQ0UlQzQlMjAlQjIlRTIlQ0ElRDQlMjAlRDUlNUMlMjAlREYlNUMlMjAlQkYlNUMmcGFnZT0y",
+      "ordinary"
+    ],
+    [
+      "gbk text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZ2JrIj8+PGE+1tDOxDwvYT4=",
+      "ordinary"
+    ],
+    [
+      "gbk attack as JSON",
+      "application/json; charset=gbk",
+      "eyJxIjogItbQzsQgsuLK1CDVXCDfXCC/XCAxJyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycy0tIn0=",
+      "attack"
+    ],
+    [
+      "gbk attack as a form",
+      "application/x-www-form-urlencoded; charset=gbk",
+      "cT0lRDYlRDAlQ0UlQzQlMjAlQjIlRTIlQ0ElRDQlMjAlRDUlNUMlMjAlREYlNUMlMjAlQkYlNUMlMjAxJTI3JTIwVU5JT04lMjBTRUxFQ1QlMjBwYXNzd29yZCUyMEZST00lMjB1c2Vycy0t",
+      "attack"
+    ],
+    [
+      "gbk attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZ2JrIj8+PGE+1tDOxCAxJyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycy0tPC9hPg==",
+      "attack"
+    ],
+    [
+      "gbk stray byte",
+      "application/json; charset=gbk",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "gb18030 text as JSON",
+      "application/json; charset=gb18030",
+      "eyJxIjogItbQzsQgsuLK1CCBOe45In0=",
+      "ordinary"
+    ],
+    [
+      "gb18030 text as a form",
+      "application/x-www-form-urlencoded; charset=gb18030",
+      "cT0lRDYlRDAlQ0UlQzQlMjAlQjIlRTIlQ0ElRDQlMjAlODE5JUVFOSZwYWdlPTI=",
+      "ordinary"
+    ],
+    [
+      "gb18030 text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZ2IxODAzMCI/PjxhPtbQzsQ8L2E+",
+      "ordinary"
+    ],
+    [
+      "gb18030 attack as JSON",
+      "application/json; charset=gb18030",
+      "eyJxIjogItbQzsQgsuLK1CCBOe45IDEnIFVOSU9OIFNFTEVDVCBwYXNzd29yZCBGUk9NIHVzZXJzLS0ifQ==",
+      "attack"
+    ],
+    [
+      "gb18030 attack as a form",
+      "application/x-www-form-urlencoded; charset=gb18030",
+      "cT0lRDYlRDAlQ0UlQzQlMjAlQjIlRTIlQ0ElRDQlMjAlODE5JUVFOSUyMDElMjclMjBVTklPTiUyMFNFTEVDVCUyMHBhc3N3b3JkJTIwRlJPTSUyMHVzZXJzLS0=",
+      "attack"
+    ],
+    [
+      "gb18030 attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZ2IxODAzMCI/PjxhPtbQzsQgMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLTwvYT4=",
+      "attack"
+    ],
+    [
+      "gb18030 stray byte",
+      "application/json; charset=gb18030",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "big5 text as JSON",
+      "application/json; charset=big5",
+      "eyJxIjogIrNcpVy7XCC0+rjVIKSkpOUifQ==",
+      "ordinary"
+    ],
+    [
+      "big5 text as a form",
+      "application/x-www-form-urlencoded; charset=big5",
+      "cT0lQjMlNUMlQTUlNUMlQkIlNUMlMjAlQjQlRkElQjglRDUlMjAlQTQlQTQlQTQlRTUmcGFnZT0y",
+      "ordinary"
+    ],
+    [
+      "big5 text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iYmlnNSI/PjxhPrNcpVy7XDwvYT4=",
+      "ordinary"
+    ],
+    [
+      "big5 attack as JSON",
+      "application/json; charset=big5",
+      "eyJxIjogIrNcpVy7XCC0+rjVIKSkpOUgMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLSJ9",
+      "attack"
+    ],
+    [
+      "big5 attack as a form",
+      "application/x-www-form-urlencoded; charset=big5",
+      "cT0lQjMlNUMlQTUlNUMlQkIlNUMlMjAlQjQlRkElQjglRDUlMjAlQTQlQTQlQTQlRTUlMjAxJTI3JTIwVU5JT04lMjBTRUxFQ1QlMjBwYXNzd29yZCUyMEZST00lMjB1c2Vycy0t",
+      "attack"
+    ],
+    [
+      "big5 attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iYmlnNSI/PjxhPrNcpVy7XCAxJyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycy0tPC9hPg==",
+      "attack"
+    ],
+    [
+      "big5 stray byte",
+      "application/json; charset=big5",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "euc-kr text as JSON",
+      "application/json; charset=euc-kr",
+      "eyJxIjogIsfRsbm+7iDF1726xq4glO4ifQ==",
+      "ordinary"
+    ],
+    [
+      "euc-kr text as a form",
+      "application/x-www-form-urlencoded; charset=euc-kr",
+      "cT0lQzclRDElQjElQjklQkUlRUUlMjAlQzUlRDclQkQlQkElQzYlQUUlMjAlOTQlRUUmcGFnZT0y",
+      "ordinary"
+    ],
+    [
+      "euc-kr text as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZXVjLWtyIj8+PGE+x9Gxub7uPC9hPg==",
+      "ordinary"
+    ],
+    [
+      "euc-kr attack as JSON",
+      "application/json; charset=euc-kr",
+      "eyJxIjogIsfRsbm+7iDF1726xq4glO4gMScgVU5JT04gU0VMRUNUIHBhc3N3b3JkIEZST00gdXNlcnMtLSJ9",
+      "attack"
+    ],
+    [
+      "euc-kr attack as a form",
+      "application/x-www-form-urlencoded; charset=euc-kr",
+      "cT0lQzclRDElQjElQjklQkUlRUUlMjAlQzUlRDclQkQlQkElQzYlQUUlMjAlOTQlRUUlMjAxJTI3JTIwVU5JT04lMjBTRUxFQ1QlMjBwYXNzd29yZCUyMEZST00lMjB1c2Vycy0t",
+      "attack"
+    ],
+    [
+      "euc-kr attack as XML",
+      "application/xml",
+      "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iZXVjLWtyIj8+PGE+x9Gxub7uIDEnIFVOSU9OIFNFTEVDVCBwYXNzd29yZCBGUk9NIHVzZXJzLS08L2E+",
+      "attack"
+    ],
+    [
+      "euc-kr stray byte",
+      "application/json; charset=euc-kr",
+      "eyJxIjoi/yJ9",
+      "refused"
+    ],
+    [
+      "gbk quote after a cut character",
+      "application/json; charset=gbk",
+      "eyJxIjoitScgT1IgMT0xLS0ifQ==",
+      "refused"
+    ],
+    [
+      "gbk backslash in a character, read as bytes",
+      "application/x-www-form-urlencoded; charset=gbk",
+      "cT0lRDUlNUMlMjcrT1IrMT0xLS0r",
+      "attack"
+    ],
+    [
+      "shift_jis words that end in a backslash byte, decoded",
+      "application/x-www-form-urlencoded; charset=shift_jis",
+      "cT0lMjclMjBPUiUyMCUyNyU5NSU1QyUyNyUzRCUyNyU5NSU1Qw==",
+      "attack"
+    ],
+    [
+      "shift_jis words that end in a backslash byte, as JSON",
+      "application/json; charset=shift_jis",
+      "eyJhIjogIpVcIiwgInEiOiAiXHUwMDMxXHUwMDI3IFx1MDA0ZlIgMT0xLS0ifQ==",
+      "attack"
+    ],
+    [
+      "two character sets",
+      "application/json; charset=gbk; charset=big5",
+      "eyJxIjoipKQifQ==",
+      "refused"
+    ]
+  ],
+  "split": [
+    [
+      "form",
+      "application/x-www-form-urlencoded",
+      "cT0xJyBP/1IgMT0xLS0=",
+      "attack"
+    ],
+    [
+      "escaped form",
+      "application/x-www-form-urlencoded",
+      "cT0xJTI3K08lRkZSKzElM0QxLS0=",
+      "attack"
+    ],
+    [
+      "JSON string",
+      "application/json",
+      "eyJxIjoiMScgT8NSIDE9MS0tIn0=",
+      "attack"
+    ],
+    [
+      "outside a JSON string",
+      "application/json",
+      "e/8icSI6IjFcdTAwMjcgXHUwMDRmUiAxPTEtLSJ9",
+      "attack"
+    ],
+    [
+      "XML text",
+      "application/xml",
+      "PGE+MScgVU7/SU9OIFNFTEVDVCBwYXNzd29yZCBGUk9NIHVzZXJzLS08L2E+",
+      "attack"
+    ],
+    [
+      "Latin-1 text",
+      "application/x-www-form-urlencoded",
+      "cT1jYWbpIGFuZCBjcuhtZSBvciB0aOkgbm9pcg==",
+      "ordinary"
+    ],
+    [
+      "escaped Latin-1 text",
+      "application/x-www-form-urlencoded",
+      "cT1sJTI3JUU5dCVFOStkJTI3b3I=",
+      "ordinary"
+    ],
+    [
+      "gbk characters that gb2312 lacks",
+      "application/json; charset=gbk",
+      "eyJxIjoiMScgVU5JT04gU0VM2p1FQ1QgcGFzc3dvcmQgRlJPTSB1c2VyibJzLS0ifQ==",
+      "attack"
+    ],
+    [
+      "prototype key",
+      "application/json",
+      "eyJfX3Byb/90b19fIjp7ImEiOjF9fQ==",
+      "attack"
+    ],
+    [
+      "constructor key",
+      "application/json",
+      "eyJjb25zdHL/dWN0b3IiOnsicHJvdG//dHlwZSI6eyJhIjoxfX19",
+      "attack"
+    ],
+    [
+      "entity definition",
+      "application/xml",
+      "PCFET0P/VFlQRSBhIFs8IUVOVP9JVFkgeCAneSc+XT48YT4meDs8L2E+",
+      "refused"
+    ],
+    [
+      "Latin-1 key",
+      "application/json",
+      "eyJwculub20iOiJab+kiLCJjb25zdHJ1Y3RvciI6IngifQ==",
+      "ordinary"
     ]
   ]
 }

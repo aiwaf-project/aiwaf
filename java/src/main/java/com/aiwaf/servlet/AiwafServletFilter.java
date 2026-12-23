@@ -32,7 +32,17 @@ public final class AiwafServletFilter implements Filter {
             return;
         }
         long start = System.currentTimeMillis();
-        BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(httpReq, engine.config());
+        AiwafDecision listed = engine.evaluateBlocklist(ServletRequestMapper.clientIp(httpReq, engine.config()));
+        if (listed != null) {
+            // Refused before the body is read, which a blocked client could send slowly.
+            IOException close = ServletRequestMapper.refuseUnread(httpReq, httpResp, listed.statusCode(), listed.reason());
+            log(ServletRequestMapper.withoutBody(httpReq, java.util.Set.of(), engine.config()), listed,
+                    listed.statusCode(), System.currentTimeMillis() - start);
+            if (close != null) throw close;
+            return;
+        }
+        BufferedServletRequest.Result buffered = BufferedServletRequest.prepare(httpReq, engine.config(),
+                () -> engine.payloadUnchecked(ServletRequestMapper.withoutBody(httpReq, java.util.Set.of(), engine.config())));
         if (buffered.tooLarge()) {
             httpResp.sendError(413, "Request body too large");
             return;

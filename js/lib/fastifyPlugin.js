@@ -1,8 +1,10 @@
 const createExpressMiddleware = require('./wafMiddleware');
+const { decodedPath } = require('./routeRisks');
 
 function createExpressLikeResponse(reply) {
   const raw = reply.raw;
   const res = {
+    raw,
     locals: {},
     on: (...args) => raw.on(...args),
     get statusCode() {
@@ -45,6 +47,13 @@ function fastifyPlugin(fastify, opts = {}, done) {
     }
     return routePathCache.paths;
   };
+  // The path as Fastify's router reads it, for the route checks.
+  const servedPath = url => {
+    const router = { ...fastify.initialConfig, ...fastify.initialConfig?.routerOptions };
+    const sent = String(url || '/').replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, '') || '/';
+    const path = decodedPath(sent.split(router.useSemicolonDelimiter ? /[?#;]/ : /[?#]/)[0]);
+    return router.ignoreDuplicateSlashes ? path.replace(/\/{2,}/g, '/') : path;
+  };
   // With the plugin scope each route is registered in, whose schemas its $refs name.
   fastify.addHook('onRoute', function recordRoute(route) {
     if (Array.isArray(fastify.aiwafRoutes)) fastify.aiwafRoutes.push({ ...route, [Symbol.for('aiwaf.fastify.routeOwner')]: this });
@@ -57,6 +66,7 @@ function fastifyPlugin(fastify, opts = {}, done) {
       const req = request.raw;
       req.ip = request.ip; req.body = request.body; req.query = request.query;
       req.path = String(req.url || '/').split('?')[0]; req.params = request.params; req.aiwafRoutePaths = routePaths();
+      req.aiwafServedPath = servedPath(req.url);
       await native(req, createExpressLikeResponse(reply), error => { if (error) throw error; });
       if (reply.sent) return reply;
     });
@@ -78,7 +88,7 @@ function fastifyPlugin(fastify, opts = {}, done) {
 
   fastify.addHook('preValidation', async (request, reply) => {
     const finding = await middleware.inspectPayload({
-      headers: request.headers, ip: request.ip, url: request.raw.url,
+      headers: request.headers, ip: request.ip, url: request.raw.url, aiwafServedPath: servedPath(request.raw.url),
       body: request.body, query: request.query, aiwafRoute: request.raw.aiwafRoute
     });
     if (finding) return reply.code(finding.status).send({ error: finding.rule });

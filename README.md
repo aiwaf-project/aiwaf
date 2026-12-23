@@ -282,17 +282,25 @@ JSON body, form or query string is blocked as `rce_prototype_pollution`, since i
 options that libraries pass to `child_process` and template compilers.
 
 A multipart form is checked by its first `AIWAF_PAYLOAD_MAX_BYTES`, part by part: each
-part's headers (such as a file name ending in `.php`) and field name, each text field as any
+part's headers (such as a file name ending in `.php`), its field and file names for SQL too, each text field as any
 other value, and each file for a binary serialized object or PHP, JSP or ASP code, such as PHP
 hidden in an image.
-A file isn't checked for SQL or the other rules, since an ordinary document can quote them,
-and a large upload isn't refused: the rest of it reaches your app unread. Node.js reads the
+A file's content isn't checked for SQL or the other rules, since an ordinary document can quote them,
+and a large upload isn't refused: the rest of a file reaches your app unread. Parts after the limit
+still have their headers and names checked. Node.js reads the
 start of an unparsed multipart body and puts it back for your upload parser; Java reads the
-parts the container parsed, when the servlet has a multipart config.
+parts the container parsed, or the body itself when the servlet has no multipart config.
+
+In Node.js the text fields after that start are checked as your upload parser reads them, so an
+attack in one is found while your handler is already running. AIWAF then answers `403` or `413` and
+your parser sees a dropped connection: `aborted` and an error, never `end`. An answer your handler
+has already begun is cut off. The fields and files
+before the attack may have reached your handler by then. Act on a form only once your parser says
+it's complete, not in a `field` or `file` event, and delete the files of one that failed.
 
 A gzip or deflate body (`Content-Encoding`) is read inflated, within
-`AIWAF_PAYLOAD_MAX_BYTES`, so one that inflates past it is refused with `413`. Node.js also
-reads `br`. A body in an encoding that can't be read is refused with `413`, since it can't be
+`AIWAF_PAYLOAD_MAX_BYTES`, so one that inflates past it is refused with `413`, as is a damaged one. Node.js also
+reads `br`. Python and Node.js check a compressed body of any type if it holds JSON or XML. JSON, a form or XML in an encoding that can't be read is refused with `413`, since it can't be
 checked (Java refuses compressed bodies unless `allowCompressedRequestBodies` is on). Every
 header is checked; a request with more than 256 headers or 256 cookies is refused with `413`
 rather than checked in part.
@@ -490,7 +498,9 @@ and `AIWAF_PATH_MANIFEST` from the environment.
   saved findings never turn a protection off.
 - **Logs hold no request values:** events contain route, rule and parameter names from the
   manifest only.
-- **What it reads:** query strings, route values, and buffered JSON or form bodies. Headers,
+- **What it reads:** query strings, route values, and buffered JSON or form bodies, also with
+  `AIWAF_SQL_INJECTION_MODE=off`, but then a body over the inspection limit isn't refused. Strict
+  inputs and type checks work with that setting too, except on the fields of a multipart form. Headers,
   cookies and multipart uploads aren't checked.
 - **Unlinked findings:** `init` reports findings it can't tie to a manifest route, and those
   get no route-specific checks. Handlers are matched by path or function name, so routes
@@ -757,7 +767,7 @@ Java 1.4.2, after it is published to Maven Central:
 
 The Python package requires Python 3.10 or newer. Framework dependencies are optional, so install only the extra needed by the application.
 
-Python 1.3.6 requires `aiwaf-rust>=0.2.20`; the `rust` extra remains an installation
+Python 1.4.2 requires `aiwaf-rust>=0.2.24`; the `rust` extra remains an installation
 alias. Publish the matching Rust wheel with `NativeCSVPipeline` support before
 the Python release. The Rust release workflow builds Linux x86_64/aarch64,
 musl x86_64, macOS x86_64/arm64 and Windows x86_64 wheels and checks the native
@@ -1702,8 +1712,8 @@ is handled as in Python: uploads and other bodies that aren't JSON, form or XML
 (multipart, binary) pass through unread, so upload middleware such as multer still
 gets the whole stream. An unparsed JSON, form or XML body is read up to `max_bytes`,
 inspected, and put back on the stream for the parsers after it. A larger one is
-refused with 413 (`payload_inspection_limit`), or logged in monitor mode. A compressed
-or already-consumed inspectable body can't be read, and is refused with 413 as
+refused with 413 (`payload_inspection_limit`), or logged in monitor mode. A compressed body
+of another type is checked if it holds JSON or XML. A compressed or already-consumed inspectable body can't be read, and is refused with 413 as
 before. `uuidResolver(uid, req)`, as in the regular middleware, is asked
 whether the record named by a well-formed UUID under `uuid_prefix` exists. It can be
 async; only those requests wait for it, `false` blocks with `uuid_not_found`, and a

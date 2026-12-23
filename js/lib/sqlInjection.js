@@ -5,7 +5,7 @@
 // Findings never include request values.
 const zlib = require('zlib');
 const wasmChecks = require('./wasmChecks');
-const { peekBody, isMultipart, watchFields, wholeForm, fromBoundary, asText, refuseLate, unreadableCharset, looksStructured } = require('./bodyPeek');
+const { jsonRecords, peekBody, isMultipart, watchFields, wholeForm, fromBoundary, asText, refuseLate, unreadableCharset, readBody, looksStructured, encodingOf, inflateStart, INFLATED, isText, zlibHeader } = require('./bodyPeek');
 
 // The start of a body (all of one that fits the budget), read by peekUpload before a body parser has run.
 const UPLOAD = Symbol('aiwaf.upload-prefix');
@@ -44,17 +44,62 @@ function headerPairs(headers) {
   return found;
 }
 
-// A raw body in the encoding it was sent in. aiwaf-wasm reads gzip and deflate itself; br is
-// decoded here, to at most maxBytes + 1 bytes, so the check refuses a larger one. Null for an
-// encoding that can't be read.
-function decoded(body, encoding, maxBytes) {
+// A raw body in the encoding it was sent in, decoded to at most maxBytes + 1 bytes, so the check
+// refuses a larger one. Null for one that can't be read. file says that it isn't JSON, a form or XML,
+// and that a body parser, which has most likely decoded it, read it first: when it only looks
+// compressed, as text that starts with x^ does, it's checked as it is.
+function decoded(body, encoding, maxBytes, file) {
   const name = String(encoding || 'identity').trim().toLowerCase();
-  if (['', 'identity', 'gzip', 'x-gzip', 'deflate'].includes(name)) return body;
-  if (name !== 'br') return null;
+  if (['', 'identity'].includes(name)) return body;
+  const limit = { maxOutputLength: maxBytes + 1 };
   try {
-    return zlib.brotliDecompressSync(body, { maxOutputLength: maxBytes + 1 });
-  } catch (_) {
-    return null;
+    if (name === 'br') return zlib.brotliDecompressSync(body, limit);
+    if (!['gzip', 'x-gzip', 'deflate'].includes(name)) return null;
+    // Decoded by Node, as the application does, and faster than in WebAssembly.
+    if (body[0] === 0x1f && body[1] === 0x8b) return zlib.gunzipSync(body, limit);
+    if (zlibHeader(body)) return zlib.inflateSync(body, limit);
+  } catch (error) {
+    if (name === 'br' || error.code === 'ERR_BUFFER_TOO_LARGE') return null;
+    return file || (isText(body) && holdsNothing(body)) ? body : null;
+  }
+  return !file && name === 'deflate' && headerless(body, limit) ? null : body;
+}
+
+// True when nothing comes out of what looks like zlib data before it fails: it's text, as in hb=1.
+function holdsNothing(body) {
+  // Deflate's own tables take at most about 300 bytes before the first character.
+  for (let end = 3; end <= Math.min(body.length, 600); end += 1) {
+    try {
+      if (zlib.inflateSync(body.subarray(0, end), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).length) return false;
+    } catch (_) {
+      return true;
+    }
+  }
+  return body.length <= 600;
+}
+
+// True for deflate data without its header, which some applications read, also without its end when
+// it holds a form or text. Any other body without a header isn't compressed, whatever the request
+// says, and is checked as it is.
+function headerless(body, limit) {
+  try {
+    zlib.inflateRawSync(body, limit);
+    return true;
+  } catch (error) {
+    if (error.code !== 'Z_BUF_ERROR') return error.code === 'ERR_BUFFER_TOO_LARGE';
+    return !isText(body) && holdsText(body, limit);
+  }
+}
+
+// What comes out of ordinary bytes read as deflate data seldom has a field, starts as JSON or XML does,
+// or is readable text.
+function holdsText(body, limit) {
+  try {
+    const out = zlib.inflateRawSync(body, { ...limit, finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    // eslint-disable-next-line no-control-regex
+    return out.includes('=') || looksStructured(out, limit.maxOutputLength) || /^[\s\x00\xef\xbb\xbf\xff\xfe]*"/.test(out.toString('latin1')) || (out.length >= 4 && isText(out) && !/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(out.toString('latin1')));
+  } catch (error) {
+    return error.code === 'ERR_BUFFER_TOO_LARGE';
   }
 }
 
@@ -68,7 +113,7 @@ function mediaType(req) {
 function inspectableType(req) {
   const media = mediaType(req);
   return ['application/json', 'application/x-www-form-urlencoded', 'application/xml', 'text/xml', 'multipart/form-data'].includes(media)
-    || media.endsWith('+json') || media.endsWith('+xml');
+    || jsonRecords(media) || media.endsWith('+json') || media.endsWith('+xml');
 }
 function sniffedType(req) {
   // Other methods, such as GET or OPTIONS, are read when they declare a body.
@@ -86,7 +131,9 @@ async function peekUpload(req, maxBytes) {
   if (req.body !== undefined || req[UPLOAD] || !(inspectableType(req) || sniffedType(req)) || typeof req.read !== 'function'
       || typeof req.unshift !== 'function' || req.readableEnded) return;
   const declared = Number(req.headers?.['content-length'] || 0) > 0 || !!req.headers?.['transfer-encoding'];
-  if (declared) req[UPLOAD] = await peekBody(req, maxBytes);
+  if (!declared) return;
+  const prefix = await peekBody(req, maxBytes);
+  req[UPLOAD] = sniffedType(req) && encodingOf(req) !== 'identity' ? await inflateStart(req, prefix, maxBytes) : prefix;
 }
 
 function createInspector(options = {}) {
@@ -95,19 +142,35 @@ function createInspector(options = {}) {
   const maxBytes = Number(options.AIWAF_PAYLOAD_MAX_BYTES ?? process.env.AIWAF_PAYLOAD_MAX_BYTES ?? 65536);
   if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > 1048576) throw new Error('AIWAF_PAYLOAD_MAX_BYTES must be 1..1048576');
   /** Checks a request. Await wasmChecks.load(), and inspect.prepare(req), before the call. */
-  inspect.prepare = req => (mode === 'off' ? Promise.resolve() : peekUpload(req, maxBytes));
+  // read asks for the body with this check off too, for the route checks, which skip multipart forms.
+  inspect.prepare = (req, read = false) => (mode !== 'off' || (read && !isMultipart(req)) ? peekUpload(req, maxBytes) : Promise.resolve());
+  /** A body that no parser has read yet, as the application will read it, or undefined. */
+  inspect.unparsed = req => {
+    const peeked = req.body === undefined ? req[UPLOAD] : undefined;
+    if (!peeked?.length || peeked.length > maxBytes || isMultipart(req) || unreadableCharset(req)
+      || (sniffedType(req) && !looksStructured(peeked, maxBytes))) return undefined;
+    const body = req[INFLATED] ? peeked : decoded(peeked, req.headers?.['content-encoding'], maxBytes);
+    const views = body && body.length <= maxBytes ? readBody(req, body) : null;
+    return views?.[1] ?? views?.[0];
+  };
   inspect.maxBytes = maxBytes;
   return inspect;
-  function inspect(req) {
+  function inspect(req, res = req.res) {
     if (mode === 'off') return null;
     const wasm = wasmChecks.get();
     // Raw Node requests have only a URL. Frameworks may also have parsed the query.
     const raw = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
-    const peeked = req.body === undefined ? req[UPLOAD] : undefined;
+    let peeked = req.body === undefined ? req[UPLOAD] : undefined;
     const checkPart = part => JSON.parse(wasm.sql_inspect(EMPTY, part, maxBytes));
     let body;
     if ((peeked?.length || (req.body instanceof Uint8Array && req.body.length)) && unreadableCharset(req)) {
       return { rule: 'payload_inspection_limit', status: 413, mode };
+    }
+    // A compressed form is checked as the whole form it holds.
+    const form = !!peeked?.length && isMultipart(req) && encodingOf(req) !== 'identity';
+    if (form) {
+      peeked = peeked.length > maxBytes ? null : decoded(peeked, encodingOf(req), maxBytes);
+      if (!peeked || peeked.length > maxBytes) return { rule: 'payload_inspection_limit', status: 413, mode };
     }
     if (!peeked) {
       body = bodyBytes(req.body);
@@ -122,12 +185,12 @@ function createInspector(options = {}) {
       body = peeked.subarray(0, Math.max(0, maxBytes - Buffer.byteLength(raw)));
       if (!req[WATCHED]) {
         req[WATCHED] = true;
-        const early = peeked.length <= body.length ? wholeForm(req, peeked, maxBytes, checkPart) : watchFields(req, peeked, maxBytes, checkPart, late => {
+        const early = form || peeked.length <= body.length ? wholeForm(req, peeked, maxBytes, checkPart) : watchFields(req, peeked, maxBytes, checkPart, late => {
           if (mode === 'monitor') {
             console.warn({ event: 'aiwaf.payload', rule: late.rule, mode });
             return false;
           }
-          refuseLate(req, late);
+          refuseLate(res, late);
           return true;
         });
         if (early) return { rule: early.rule, status: early.status, mode, source: 'payload' };
@@ -143,8 +206,20 @@ function createInspector(options = {}) {
     }
     // Only a raw body is still encoded: a parsed one was decoded by its parser.
     const unparsed = !!peeked || Buffer.isBuffer(req.body) || req.body instanceof Uint8Array || typeof req.body === 'string';
-    if (body !== null && body.length && unparsed) body = decoded(body, req.headers?.['content-encoding'], maxBytes);
+    if (body !== null && body.length && unparsed && !form && !(peeked && req[INFLATED])) body = decoded(body, req.headers?.['content-encoding'], maxBytes, !peeked && !inspectableType(req));
     if (body === null) return { rule: 'payload_inspection_limit', status: 413, mode };
+    if (body.length && unparsed && !isMultipart(req) && typeof req.body !== 'string') {
+      const views = readBody(req, body);
+      if (!views) return { rule: 'payload_inspection_limit', status: 413, mode };
+      body = views[0];
+      // Read as UTF-8, one of its bytes takes up to three, and JSON is counted twice. The limit is
+      // for the body as sent.
+      if (views.length > 1 && body.length <= maxBytes) body = EMPTY;
+      for (const view of body.length ? [] : views) {
+        const hit = JSON.parse(wasm.sql_inspect(EMPTY, asText(view), maxBytes * 6 + 1));
+        if (hit) return { rule: hit.rule, status: hit.status, mode, source: 'payload' };
+      }
+    }
     if (!isMultipart(req)) body = asText(body);
     // Where the finding came from, so the route's saved inputs can review it.
     let source = 'payload';

@@ -2488,6 +2488,8 @@ mod model_contract_tests {
         assert_eq!(predictions[1], -1);
     }
 }
+pub mod charset;
+pub mod compressed;
 pub mod bots;
 pub mod client_ip;
 #[cfg(test)]

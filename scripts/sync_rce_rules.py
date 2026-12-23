@@ -20,10 +20,53 @@ RUST = ROOT / "rust" / "crates" / "aiwaf_core" / "src" / "rce.rs"
 JAVA = ROOT / "java" / "src" / "main" / "java" / "com" / "aiwaf" / "core" / "RceCore.java"
 
 
+SHELLSHOCK = r"\(\s*\)\s*\{[^}]*;\s*\}\s*;"
+
+
+# Alternatives that allow any text up to a stop character between their start and end. Java reads that
+# text again for each start in it, so a long value would take seconds: gap() finds these in one pass.
+# (rule, the alternative in rce.rs, what stays of it, flags, start, stops, end)
+GAPS = [
+    ("rce_expression", r"|java\.lang\.Runtime[\s\S]*\.getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(", "", "(?i)",
+     r"java\.lang\.Runtime", "", r"\.getRuntime\s*\(\s*\)\s*\.\s*exec\s*\("),
+    ("rce_expression", r"|__\$\{[\s\S]*\}__\s*::", "", "", r"__\$\{", "", r"\}__\s*::"),
+    ("rce_template_escape", r"__(?:class|mro|base|bases)__\s*(?:\.|\[)[\s\S]*__subclasses__\s*\(" "\n                |", "", "",
+     r"__(?:class|mro|base|bases)__\s*(?:\.|\[)", "", r"__subclasses__\s*\("),
+    ("rce_webshell", r"""|<%@\s*page(?-u:\b)[^>]*(?-u:\b)import\s*=\s*["'][^"']*java\.(?:io|lang\.Process)""", "", "(?i)",
+     r"<%@\s*page\b", ">", r"""\bimport\s*=\s*["'][^"']*java\.(?:io|lang\.Process)"""),
+    ("rce_webshell", r"|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]+\]\s*\(", "", "(?i)",
+     r"\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]", "]", r"\]\s*\("),
+    ("rce_command_injection", r"|\$\(\s*(?:sleep\s+[0-9]{1,3}|ping\s+-[cn]|nslookup\s|hostname|ifconfig)[^)]*\)", "", "(?i)",
+     r"\$\(\s*(?:sleep\s+[0-9]{1,3}|ping\s+-[cn]|nslookup\s|hostname|ifconfig)", ")", r"\)"),
+    ("rce_shell_payload", r"(?:\s[^)]*)?\)", r"\)", "(?i)",
+     r"\$\(\s*(?:curl|wget|nc|ncat|bash|sh|python[23]?|perl|whoami|id|uname)\s", ")", r"\)"),
+    ("rce_php", r"|filter/[^\s]*resource=", "", "(?i)", r"\bphp://filter/", " \t\n\x0b\f\r", "resource="),
+]
+# The whole of rce_script_upload is one of them.
+UPLOAD_START = r"""(?i)(?-u:\b)filename\s*=\s*"?"""
+UPLOAD_GAP = r"""[^"\r\n;]*"""
+
+
+def split_gaps(rules: list) -> tuple:
+    """The rules without the alternatives in GAPS, and those as Java's Gap entries."""
+    left = dict(rules)
+    gaps: dict = {}
+    for name, text, stays, flags, start, stops, end in GAPS:
+        if left[name].count(text) != 1:
+            raise SystemExit(f"{name} changed in rce.rs: update GAPS in this script")
+        left[name] = left[name].replace(text, stays)
+        gaps.setdefault(name, []).append((flags + start, stops, flags + end))
+    upload = left.pop("rce_script_upload")
+    if not upload.startswith(UPLOAD_START + UPLOAD_GAP):
+        raise SystemExit("rce_script_upload changed in rce.rs: update UPLOAD_START in this script")
+    gaps["rce_script_upload"] = [(UPLOAD_START, '"\r\n;', "(?i)" + upload[len(UPLOAD_START + UPLOAD_GAP):])]
+    return left, gaps
+
+
 def java_string(pattern: str) -> str:
     # Rust's ASCII word boundary is Java's default one.
     pattern = pattern.replace("(?-u:\\b)", "\\b")
-    return '"' + pattern.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    return '"' + pattern.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t").replace("\f", "\\f").replace("\x0b", "\\013") + '"'
 
 
 def read_rust(source: str) -> dict:
@@ -43,8 +86,15 @@ def read_rust(source: str) -> dict:
 
 
 def render(parts: dict) -> str:
-    rules = ",\n".join(f"            Map.entry({java_string(name)}, Pattern.compile({java_string(pattern)}))"
-                       for name, pattern in parts["rules"])
+    # The Shellshock rule is written out in shellshock() below, which takes linear time.
+    if parts["rules"][0] != ("rce_shellshock", SHELLSHOCK):
+        raise SystemExit("rce_shellshock changed in rce.rs: update shellshock() in this script")
+    left, gaps = split_gaps(parts["rules"][1:])
+    rules = ",\n".join(
+        f"            new Rule({java_string(name)}, " + (f"Pattern.compile({java_string(left[name])})" if name in left else "null") + ", List.of("
+        + ",".join(f"\n                    new Gap(Pattern.compile({java_string(start)}), {java_string(stops)}, Pattern.compile({java_string(end)}))"
+                    for start, stops, end in gaps.get(name, [])) + "))"
+        for name, _pattern in parts["rules"][1:])
     entities = ", ".join(f"Map.entry({java_string(name)}, {java_string(value)})" for name, value in parts["entities"])
     return f'''package com.aiwaf.core;
 
@@ -65,9 +115,20 @@ import java.util.regex.Pattern;
  * as sent, then with escapes, entities, fullwidth and invisible characters undone, then as base64.
  */
 public final class RceCore {{
-    private static final int MAX_CHARS = 16384;
-    private static final List<Map.Entry<String, Pattern>> RULES = List.of(
+    private static final int MAX_INFLATED = 65536;
+    /** A start and an end with any text between them that has none of the stop characters. */
+    private record Gap(Pattern start, String stops, Pattern end) {{}}
+
+    private record Rule(String name, Pattern pattern, List<Gap> gaps) {{
+        boolean matches(String text) {{
+            return pattern != null && pattern.matcher(text).find() || gaps.stream().anyMatch(gap -> RceCore.gap(text, gap));
+        }}
+    }}
+
+    private static final List<Rule> RULES = List.of(
 {rules});
+    private static final Pattern SHELL_OPEN = Pattern.compile("\\\\(\\\\s*\\\\)\\\\s*\\\\{{");
+    private static final Pattern SHELL_CLOSE = Pattern.compile(";\\\\s*\\\\}}\\\\s*;");
     private static final Pattern NESTED = Pattern.compile({java_string(parts["nested"])});
     private static final Pattern DATE = Pattern.compile({java_string(parts["date"])});
     private static final Pattern LOOKUP = Pattern.compile({java_string(parts["lookup"])});
@@ -87,10 +148,79 @@ public final class RceCore {{
         return LOOKUP.matcher(text).find();
     }}
 
-    private static String check(String text) {{
+    /**
+     * Runs of whitespace shortened: to a line break if the run ends with one, to a line break and a
+     * space if it has one earlier, else to a space. A rule can need a line break right before a word.
+     */
+    static String squeeze(String text) {{
+        StringBuilder out = null;
+        int at = 0;
+        for (int i = 0; i < text.length(); i++) {{
+            if (!space(text.charAt(i))) continue;
+            int end = i + 1;
+            boolean line = text.charAt(i) == '\\n';
+            for (; end < text.length() && space(text.charAt(end)); end++) line |= text.charAt(end) == '\\n';
+            if (end - i > 1) {{
+                if (out == null) out = new StringBuilder(text.length());
+                out.append(text, at, i).append(!line ? " " : text.charAt(end - 1) == '\\n' ? "\\n" : "\\n ");
+                at = end;
+            }}
+            i = end - 1;
+        }}
+        return out == null ? text : out.append(text, at, text.length()).toString();
+    }}
+
+    // What \\s matches in a Java pattern.
+    private static boolean space(char c) {{
+        return c == ' ' || (c >= '\\t' && c <= '\\r');
+    }}
+
+    /** A function definition with commands after it, as in () {{ :; }}; id: {SHELLSHOCK} */
+    static boolean shellshock(String text) {{
+        Matcher close = SHELL_CLOSE.matcher(text);
+        Matcher open = SHELL_OPEN.matcher(text);
+        for (int from = 0; close.find(from); from = close.start() + 1) {{
+            // The definition can't hold a }}, so it opens after the one before.
+            if (open.region(text.lastIndexOf('}}', close.start()) + 1, close.start()).find()) return true;
+        }}
+        return false;
+    }}
+
+    /** Whether a gap's start and end are in the text, in one pass: a start that fails rules out those before its stop. */
+    static boolean gap(String text, Gap gap) {{
+        Matcher start = gap.start().matcher(text);
+        Matcher end = gap.end().matcher(text);
+        int found = -1;
+        int stop = -1;
+        for (int from = 0; from <= text.length() && start.find(from);) {{
+            if (found < start.end()) {{
+                if (!end.find(start.end())) return false;
+                found = end.start();
+            }}
+            if (stop < start.end()) {{
+                stop = start.end();
+                while (stop < text.length() && gap.stops().indexOf(text.charAt(stop)) < 0) stop++;
+            }}
+            if (found <= stop) return true;
+            // A start can hold a stop character itself, as the quote in filename=", so those close to it are tried.
+            from = Math.max(start.start() + 1, stop - 64);
+        }}
+        return false;
+    }}
+
+    private static String check(String value) {{
+        // Every opening that allows spaces after it reads a long run of them again, so runs are
+        // shortened first: Java's patterns, unlike Rust's, don't promise linear time.
+        String text = squeeze(value);
         if (jndi(text)) return "rce_jndi_lookup";
-        for (Map.Entry<String, Pattern> rule : RULES) {{
-            if (rule.getValue().matcher(text).find()) return rule.getKey();
+        if (shellshock(text)) return "rce_shellshock";
+        try {{
+            for (Rule rule : RULES) {{
+                if (rule.matches(text)) return rule.name();
+            }}
+        }} catch (StackOverflowError ex) {{
+            // Java's patterns use the stack for each repeat, as in thousands of options after curl.
+            return "payload_inspection_limit";
         }}
         return null;
     }}
@@ -165,7 +295,7 @@ public final class RceCore {{
     /** The bytes a whole-value base64 string holds, or null. */
     static byte[] base64Bytes(String text) {{
         String value = text.strip();
-        if (value.length() < 16 || value.length() > MAX_CHARS || value.length() % 4 == 1) return null;
+        if (value.length() < 16 || value.length() % 4 == 1) return null;
         int bits = 0;
         int count = 0;
         ByteBuffer bytes = ByteBuffer.allocate(value.length() * 3 / 4 + 3);
@@ -233,7 +363,7 @@ public final class RceCore {{
         if (bytes == null) return null;
         String rule = classifyBinary(bytes);
         if (rule != null) return rule;
-        byte[] inflated = inflate(bytes, MAX_CHARS * 4);
+        byte[] inflated = inflate(bytes, MAX_INFLATED);
         if (inflated != null) {{
             if ((rule = classifyBinary(inflated)) != null) return rule;
             bytes = inflated;
@@ -265,14 +395,46 @@ public final class RceCore {{
 
     /** The check for a whole JSON or XML document, when it has a marker of an attack in its shape. */
     public static String classifyDocument(String text) {{
-        if (text == null || DOCUMENT_MARKERS.stream().noneMatch(text::contains)) return null;
-        return classify(text);
+        return marked(text) ? classify(text) : null;
+    }}
+
+    /** True for a text that classifyDocument checks. */
+    static boolean marked(String text) {{
+        return text != null && DOCUMENT_MARKERS.stream().anyMatch(text::contains);
+    }}
+
+    /** The rule for an upload's file name as an application saves it, without characters that can't be printed. */
+    static String classifyFileName(String name) {{
+        // HTML entities can have leading zeros and no semicolon.
+        String entities = name.replaceAll("&#0*([0-9]+);?", "&#$1;").replaceAll("&#[xX]0*([0-9a-fA-F]+);?", "&#x$1;");
+        String undone = normalize(entities);
+        if (undone == null) undone = entities;
+        String plain = undone.replaceAll("&[#0-9A-Za-z]+;|&(?:nbsp|shy)|[\\\\p{{C}}\\\\p{{Z}}\\\\x{{FFFD}}&&[^ ]]", "");
+        String rule = classify("filename=\\"" + plain.replaceAll("[\\";]", "_") + "\\"");
+        for (String sent : new java.util.LinkedHashSet<>(List.of(name, undone, plain))) {{
+            for (String cleaned : List.of(storedName(sent), secureName(sent))) {{
+                // Only its end tells.
+                if (rule == null) rule = classify("filename=\\"" + cleaned.substring(Math.max(0, cleaned.length() - 64)) + "\\"");
+            }}
+        }}
+        return rule;
+    }}
+
+    /** A file name with only letters, digits and _-. in it, as in shell.jsp) saved as shell.jsp. Django's storage does this. */
+    private static String storedName(String name) {{
+        return name.strip().replace(' ', '_').replaceAll("[^\\\\p{{L}}\\\\p{{N}}_.-]", "");
+    }}
+
+    /** A file name in ASCII, with accents and special forms of letters undone, as Werkzeug's secure_filename gives it. */
+    private static String secureName(String name) {{
+        return java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKD).replaceAll("[^\\\\x00-\\\\x7f]", "")
+                .replaceAll("[/\\\\x1c-\\\\x1f]", " ").strip().replaceAll("\\\\s+", "_").replaceAll("[^A-Za-z0-9_.-]", "")
+                .replaceAll("^[._]+", "").replaceAll("(?<![._])[._]+$", "");
     }}
 
     /** Returns the rule for a value that carries remote code execution, or null. */
-    public static String classify(String value) {{
-        if (value == null || value.isEmpty()) return null;
-        String text = value.length() > MAX_CHARS ? value.substring(0, MAX_CHARS) : value;
+    public static String classify(String text) {{
+        if (text == null || text.isEmpty()) return null;
         String rule;
         String normalized = null;
         if (mayMatch(text)) {{
@@ -288,14 +450,14 @@ public final class RceCore {{
     /** Rules checked in an uploaded file's content: code a server runs, as in <?php in an image. */
     private static final List<String> UPLOAD_RULES = List.of("rce_php", "rce_webshell");
 
-    /** The rule for an uploaded file's content: a binary object, or PHP, JSP or ASP code in its first 16 KB. */
+    /** The rule for an uploaded file's content: a binary object, or PHP, JSP or ASP code. */
     public static String classifyUpload(byte[] content) {{
         String rule = classifyBinary(content);
         if (rule != null) return rule;
-        String text = new String(content, 0, Math.min(content.length, MAX_CHARS), StandardCharsets.UTF_8);
+        String text = new String(content, StandardCharsets.UTF_8);
         if (text.indexOf('<') < 0 && text.indexOf('$') < 0 && text.indexOf('(') < 0) return null;
-        for (Map.Entry<String, Pattern> entry : RULES) {{
-            if (UPLOAD_RULES.contains(entry.getKey()) && entry.getValue().matcher(text).find()) return entry.getKey();
+        for (Rule item : RULES) {{
+            if (UPLOAD_RULES.contains(item.name()) && item.matches(text)) return item.name();
         }}
         return null;
     }}
@@ -323,7 +485,9 @@ public final class RceCore {{
 
     /** True for a field name that reaches an object's prototype, as in __proto__ or a[constructor][prototype]. */
     public static boolean pollutingKey(String name) {{
-        if (name == null || (!name.contains("__proto__") && !name.contains("prototype"))) return false;
+        if (name == null) return false;
+        name = name.replace("\\ufffd", ""); // Bytes that aren't UTF-8, which some applications drop.
+        if (!name.contains("__proto__") && !name.contains("prototype")) return false;
         List<String> parts = java.util.Arrays.stream(name.split("[\\\\[\\\\].]")).filter(p -> !p.isEmpty()).toList();
         if (parts.contains("__proto__")) return true;
         for (int k = 0; k + 1 < parts.size(); k++) {{
@@ -332,8 +496,11 @@ public final class RceCore {{
         return false;
     }}
 
-    private static byte[] decodeBytes(String text) {{
-        byte[] raw = text.getBytes(StandardCharsets.UTF_8);
+    static byte[] decodeBytes(String text) {{
+        return decodeBytes(text.getBytes(StandardCharsets.UTF_8));
+    }}
+
+    static byte[] decodeBytes(byte[] raw) {{
         ByteBuffer out = ByteBuffer.allocate(raw.length);
         for (int k = 0; k < raw.length; k++) {{
             int a = k + 2 < raw.length ? Character.digit(raw[k + 1], 16) : -1;
@@ -357,7 +524,7 @@ public final class RceCore {{
     public static String classifyFields(String text) {{
         if (text == null || (text.indexOf('&') < 0 && text.indexOf('=') < 0)) return null;
         String[] fields = text.split("&", -1);
-        for (int k = 0; k < Math.min(fields.length, 1024); k++) {{
+        for (int k = 0; k < fields.length; k++) {{
             int eq = fields[k].indexOf('=');
             String name = eq < 0 ? fields[k] : fields[k].substring(0, eq);
             String value = eq < 0 ? "" : fields[k].substring(eq + 1);

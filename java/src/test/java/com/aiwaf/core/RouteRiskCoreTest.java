@@ -175,13 +175,15 @@ class RouteRiskCoreTest {
     }
 
     @Test
-    void requestInputsReadEachFormatAndAreBounded() {
+    void requestInputsReadEachFormatHoweverLong() {
         assertTrue(RouteRiskCore.requestInputs(null, "a=b%20c").contains(new RouteRiskCore.Input("a", "b c")));
         assertTrue(RouteRiskCore.requestInputs(null, "plain").contains(new RouteRiskCore.Input("", "plain")));
         assertTrue(RouteRiskCore.requestInputs(null, "{broken").contains(new RouteRiskCore.Input("", "{broken")));
         assertTrue(RouteRiskCore.requestInputs(null, "[\"b\"]").contains(new RouteRiskCore.Input("", "b")));
         assertEquals(List.of(), RouteRiskCore.requestInputs(null, null));
-        assertTrue(RouteRiskCore.requestInputs(null, "k=v&".repeat(5000)).size() <= 512);
+        assertTrue(RouteRiskCore.requestInputs(null, "k=v&".repeat(5000) + "id=x").contains(new RouteRiskCore.Input("id", "x")));
+        assertTrue(RouteRiskCore.requestInputs(null, "{\"id\":[" + "\"a\",".repeat(5000) + "\"x\"]}").contains(new RouteRiskCore.Input("id", "x")));
+        assertEquals("path_traversal", RouteRiskCore.ruleFor("path", "a".repeat(5000) + "/../x"));
         String deep = "{\"a\":".repeat(20) + "\"x\"" + "}".repeat(20);
         assertFalse(RouteRiskCore.requestInputs(null, deep).contains(new RouteRiskCore.Input("a", "x")));
     }
@@ -207,6 +209,35 @@ class RouteRiskCoreTest {
                 "sink", "path", "input", "", "rule", "path_traversal", "confidence", "medium"), MAPPER.readValue(logged.get(0), Map.class));
         assertFalse(logged.get(0).contains("topsecret"));
         assertFalse(logged.get(0).contains("evil_name"));
+    }
+
+    @Test
+    void everyValueAndBodyFormIsChecked() throws IOException {
+        AiwafConfig config = config(manifest("/search", risk("path", "id")), "block");
+        var repeated = new org.springframework.mock.web.MockHttpServletRequest("GET", "/search");
+        repeated.addParameter("id", "x", "../y");
+        assertEquals("path_traversal", RouteRiskCore.observe(ServletRequestMapper.from(repeated, Set.of(), config, ""), config));
+        for (String body : List.of("{=1&id=../y", "[=1&id=../y", "{\"a\":1}&id=../y", "\ufeff{\"id\":\"../y\"}")) {
+            assertTrue(RouteRiskCore.requestInputs(null, body).contains(new RouteRiskCore.Input("id", "../y")), body);
+        }
+    }
+
+    @Test
+    void aFormTheContainerLeftIsCheckedWithTheGeneralCheckOff() throws IOException {
+        AiwafConfig config = config(manifest("/search", risk("path", "id")), "block");
+        config.sqlInjectionMode = "off";
+        AiwafEngine engine = new AiwafEngine(config);
+        var put = new org.springframework.mock.web.MockHttpServletRequest("PUT", "/search");
+        put.setRemoteAddr("203.0.113.5");
+        put.setContentType("application/x-www-form-urlencoded");
+        put.setContent("id=../y".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var read = BufferedServletRequest.prepare(put, config, () -> engine.payloadUnchecked(ServletRequestMapper.withoutBody(put, Set.of(), config)));
+        assertFalse(read.tooLarge());
+        assertEquals("path_traversal", RouteRiskCore.observe(ServletRequestMapper.from(read.request(), Set.of(), config, read.preview()), config));
+        put.setContentType("application/x-www-form-urlencoded; charset=utf-7");
+        assertFalse(BufferedServletRequest.prepare(put, config).tooLarge());
+        config.pathManifestPath = directory.resolve("missing.json").toString();
+        assertTrue(engine.payloadUnchecked(ServletRequestMapper.withoutBody(put, Set.of(), config)));
     }
 
     @Test
@@ -275,6 +306,35 @@ class RouteRiskCoreTest {
             }
         }
         assertEquals(List.of(), blocked);
+    }
+
+    @Test
+    void everySpellingOfAPathTheContainerServesIsChecked() throws IOException {
+        AiwafConfig config = config(manifest("/cfg", risk("path", "id")), "block");
+        for (String[] sent : new String[][] {{"", "/cfg"}, {"", "/%63fg"}, {"", "/cfg;a=b"}, {"", "//cfg"}, {"", "/./cfg"}, {"", "/x/;y/../../%63%66g/"},
+                {"/app", "/app/cfg"}, {"/app", "/app//cfg;x"}, {"/app", "/app;x/cfg"}}) {
+            var request = new org.springframework.mock.web.MockHttpServletRequest("GET", sent[1]);
+            request.setContextPath(sent[0]);
+            request.setParameter("id", "../../etc/passwd");
+            assertEquals("path_traversal", RouteRiskCore.observe(ServletRequestMapper.from(request), config), sent[1]);
+        }
+        assertEquals("/a%2Fb/%25/é", RouteRiskCore.servedPath("/a%2Fb/%25/%C3%A9"));
+        assertEquals("/%FF", RouteRiskCore.servedPath("/%FF"));
+        assertEquals("/application", new AiwafRequest("GET", "/application", "", "", Map.of(), Map.of(), 0, Set.of(), "", null, true, Map.of(), "/app").routePath());
+    }
+
+    @Test
+    void everyJsonRecordIsChecked() throws IOException {
+        AiwafConfig config = config(manifest("/cfg", risk("path", "id")), "block");
+        for (String body : List.of("{\"id\":\"../../etc/passwd\"}\n{\"id\":\"b\"}", "{\"id\":\"b\"}\n{\"id\":\"../../etc/passwd\"}", "1\n{\"id\":\"../../etc/passwd\"}")) {
+            AiwafRequest request = new AiwafRequest("POST", "/cfg", "203.0.113.5", "", Map.of(), Map.of(), 0L, Set.of(), body);
+            assertEquals("path_traversal", RouteRiskCore.observe(request, config), body);
+        }
+        // Sent as a form, the pairs in a JSON text are inputs; sent as JSON, they're part of the text.
+        for (String type : List.of("application/x-www-form-urlencoded", "application/json")) {
+            AiwafRequest request = new AiwafRequest("POST", "/cfg", "203.0.113.5", "", Map.of("Content-Type", type), Map.of(), 0L, Set.of(), "{\"q\":\"&id=../../etc/passwd&\"}");
+            assertEquals(type.endsWith("json") ? null : "path_traversal", RouteRiskCore.observe(request, config), type);
+        }
     }
 
     @Test

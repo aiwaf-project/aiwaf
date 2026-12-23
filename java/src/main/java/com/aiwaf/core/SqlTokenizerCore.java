@@ -35,8 +35,6 @@ public final class SqlTokenizerCore {
     // A null byte counts as a space: sqlmap ends payloads with one, as in -8970) ORDER BY 3631%00.
     private static final Set<Integer> WHITESPACE = Set.of(0x00, 0x20, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0xa0, 0x1680, 0x2000, 0x2001,
             0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff);
-    private static final Pattern VERSIONED_COMMENT = Pattern.compile("/\\*!\\d{0,6}([\\s\\S]*?)\\*/");
-    private static final Pattern COMMENT = Pattern.compile("/\\*[\\s\\S]*?\\*/");
     // Names that only appear in SQL, as in pg_sleep( or information_schema.
     private static final Pattern SQL_ONLY_NAME = sqlOnlyName();
 
@@ -131,10 +129,33 @@ public final class SqlTokenizerCore {
         return Set.of(text.split(" "));
     }
 
+    /**
+     * Each closed comment replaced by a space, with a versioned one's text kept. Searched rather than
+     * matched by a pattern, which reads to the end again at every opening that is never closed.
+     */
+    private static String replaceComments(String text, String open) {
+        int start = text.indexOf(open);
+        if (start < 0) return text;
+        StringBuilder out = new StringBuilder(text.length());
+        int at = 0;
+        for (; start >= 0; start = text.indexOf(open, at)) {
+            int body = start + open.length();
+            if (open.length() == 3) {
+                int digits = body;
+                while (body < text.length() && body < digits + 6 && text.charAt(body) >= '0' && text.charAt(body) <= '9') body++;
+            }
+            int end = text.indexOf("*/", body);
+            if (end < 0) break;
+            out.append(text, at, start).append(' ');
+            if (open.length() == 3) out.append(text, body, end).append(' ');
+            at = end + 2;
+        }
+        return out.append(text, at, text.length()).toString();
+    }
+
     /** Keeps MySQL's executed comments, drops other block comments, and unifies whitespace. */
     public static String clean(String value) {
-        String text = VERSIONED_COMMENT.matcher(value == null ? "" : value).replaceAll(" $1 ");
-        text = COMMENT.matcher(text).replaceAll(" ");
+        String text = replaceComments(replaceComments(value == null ? "" : value, "/*!"), "/*");
         StringBuilder out = new StringBuilder(text.length());
         // Apps often normalise typographic quotes to ', as in %u2019 OR 1=1-- -.
         text.codePoints().forEach(c -> out.appendCodePoint(WHITESPACE.contains(c) ? ' '
@@ -650,8 +671,8 @@ public final class SqlTokenizerCore {
     public static String classifyFields(String value) {
         String rule = classify(value);
         if (rule != null || value == null || value.indexOf('=') < 0) return rule;
-        String[] parts = value.split("&", 513);
-        for (int i = 0; i < Math.min(parts.length, 512); i++) {
+        String[] parts = value.split("&");
+        for (int i = 0; i < parts.length; i++) {
             int at = parts[i].indexOf('=');
             rule = classify(at < 0 ? parts[i] : parts[i].substring(0, at));
             if (rule == null && at >= 0) rule = classify(parts[i].substring(at + 1));

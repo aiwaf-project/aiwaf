@@ -35,9 +35,9 @@ import java.util.regex.Pattern;
 public final class RouteRiskCore {
     private static final Logger LOGGER = Logger.getLogger("com.aiwaf.injection_risk");
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int MAX_VALUE_CHARS = 4096;
-    private static final int MAX_ITEMS = 512;
-    private static final int MAX_DEPTH = 8;
+    private static final ObjectMapper WHOLE = new ObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    /** The payload check refuses JSON nested deeper. */
+    private static final int MAX_DEPTH = 16;
     private static final String NOSQL = "where|ne|eq|gt|gte|lt|lte|in|nin|regex|exists|or|and|nor|not|expr";
 
     private record Rule(String name, Pattern pattern) {}
@@ -74,7 +74,7 @@ public final class RouteRiskCore {
         rules.put("deserialization", List.of(new Rule("deserialization_marker", Pattern.compile(
                 "^rO0AB|^aced0005|^gASV|!!python/|!!javax\\.|^O:\\d+:\"|__reduce__|_\\$\\$ND_FUNC\\$\\$_"))));
         rules.put("xss", List.of(
-                rule("xss_markup", "<\\s*/?\\s*(?:script|iframe|object|embed|svg|math|img|body|link|meta|style|base|form|input|video|audio|details)\\b"),
+                rule("xss_markup", "<\\s*+(?:/\\s*+)?(?:script|iframe|object|embed|svg|math|img|body|link|meta|style|base|form|input|video|audio|details)\\b"),
                 rule("xss_event_handler", "[\\s\"'/]on[a-z]{3,}\\s*="),
                 rule("xss_script_url", "(?:java|vb)script\\s*:|data\\s*:\\s*text/html")));
         rules.put("redirect", List.of(
@@ -87,9 +87,9 @@ public final class RouteRiskCore {
         rules.put("xxe", List.of(
                 rule("xxe_entity", "<!\\s*(?:DOCTYPE|ENTITY)")));
         rules.put("redos", List.of(
-                rule("redos_nested_quantifier", "\\([^()]*[+*][^()]*\\)\\s*(?:[+*]|\\{\\d)")));
+                rule("redos_nested_quantifier", "\\([^()+*]*+[+*][^()]*+\\)\\s*(?:[+*]|\\{\\d)")));
         rules.put("prototype", List.of(
-                rule("prototype_key", "__proto__|\\bconstructor\\s*(?:[.\\]\"']\\s*)+\\[?\\s*[\"']?prototype|^\\s*(?:constructor|prototype)\\s*$")));
+                rule("prototype_key", "__proto__|\\bconstructor\\s*[.\\]\"'][.\\]\"'\\s]*+\\[?\\s*[\"']?prototype|^\\s*(?:constructor|prototype)\\s*$")));
         return Map.copyOf(rules);
     }
 
@@ -115,7 +115,7 @@ public final class RouteRiskCore {
     }
 
     public static String ruleFor(String sink, String value) {
-        String text = value == null ? "" : value.length() > MAX_VALUE_CHARS ? value.substring(0, MAX_VALUE_CHARS) : value;
+        String text = value == null ? "" : value;
         List<Rule> rules = SINK_RULES.getOrDefault(sink, List.of());
         String found = check(sink, rules, text);
         if (found == null && text.indexOf('%') >= 0) {
@@ -175,37 +175,106 @@ public final class RouteRiskCore {
         return bracket >= 0 ? name.substring(0, bracket) : name;
     }
 
-    public static List<Input> requestInputs(Map<String, String> query, String body) {
+    /** Text without a byte order mark and the spaces before its first character. */
+    static String start(String body) {
+        String text = body.stripLeading();
+        return text.startsWith("\ufeff") ? text.substring(1).stripLeading() : text;
+    }
+
+    /** Whether a text is one JSON value and nothing more, as {"a":1}&b=2 isn't. */
+    static boolean wholeJson(String text) {
+        try {
+            WHOLE.readTree(text);
+            return true;
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * A body marked with a leading & was sent as a form: see RouteSchemaCore.sentAs.
+     * Query values are strings, or lists of them for a parameter sent more than once.
+     */
+    public static List<Input> requestInputs(Map<String, ?> query, String body) {
         List<Input> items = new ArrayList<>();
         if (query != null) {
-            for (Map.Entry<String, String> entry : query.entrySet()) {
-                if (items.size() >= MAX_ITEMS || entry.getKey() == null) break;
+            for (Map.Entry<String, ?> entry : query.entrySet()) {
+                if (entry.getKey() == null) continue;
                 String name = inputName(entry.getKey());
                 items.add(new Input(name, entry.getKey()));
-                if (entry.getValue() != null) items.add(new Input(name, entry.getValue()));
+                for (Object value : entry.getValue() instanceof java.util.Collection<?> list ? list : java.util.Collections.singletonList(entry.getValue())) {
+                    if (value != null) items.add(new Input(name, String.valueOf(value)));
+                }
             }
         }
+        boolean form = body != null && body.startsWith("&");
+        if (form) body = body.substring(1);
         if (body != null && !body.isEmpty()) {
-            String stripped = body.stripLeading();
-            if (stripped.startsWith("{") || stripped.startsWith("[")) {
+            String stripped = start(body);
+            boolean document = stripped.startsWith("{") || stripped.startsWith("[");
+            if (document) {
                 try {
                     walk(JSON.readTree(stripped), "", "", items, 0);
+                    if (wholeJson(stripped)) {
+                        if (form) for (String pair : laterPairs(body)) addPair(pair, items);
+                        return items;
+                    }
                 } catch (IOException ex) {
-                    items.add(new Input("", body));
+                    // Not JSON after all: a form can start with a { too, as in {=1&id=2.
                 }
-            } else if (body.contains("=")) {
-                for (String pair : body.split("&")) {
-                    if (items.size() >= MAX_ITEMS) break;
-                    int equals = pair.indexOf('=');
-                    String key = decode(equals >= 0 ? pair.substring(0, equals) : pair);
-                    items.add(new Input(inputName(key), key));
-                    items.add(new Input(inputName(key), decode(equals >= 0 ? pair.substring(equals + 1) : "")));
-                }
-            } else {
+                items.add(new Input("", body));
+            }
+            // Several records, as in NDJSON: each one's fields.
+            if (document || SqlInjectionCore.allRecords(stripped)) {
+                for (JsonNode record : SqlInjectionCore.records(stripped)) walk(record, "", "", items, 0);
+            }
+            if (body.contains("=")) {
+                for (String pair : body.split("&")) addPair(pair, items);
+            } else if (!document) {
                 items.add(new Input("", body));
             }
         }
-        return items.size() > MAX_ITEMS ? List.copyOf(items.subList(0, MAX_ITEMS)) : items;
+        return items;
+    }
+
+    private static void addPair(String pair, List<Input> items) {
+        int equals = pair.indexOf('=');
+        String key = decode(equals >= 0 ? pair.substring(0, equals) : pair);
+        items.add(new Input(inputName(key), key));
+        items.add(new Input(inputName(key), decode(equals >= 0 ? pair.substring(equals + 1) : "")));
+    }
+
+    /**
+     * The name=value pairs after the first & in JSON. Sent with a form's type, as {"q":"&id=1&"}, it's
+     * a form with an id to a form parser.
+     */
+    static List<String> laterPairs(String text) {
+        return java.util.Arrays.stream(text.split("&")).skip(1).filter(pair -> pair.contains("=")).toList();
+    }
+
+    private static final Pattern ESCAPES = Pattern.compile("(?:%[0-9a-fA-F]{2})+");
+    // Kept as sent: decoding these would add a segment, or change the text when a value is decoded later.
+    private static final String KEPT = "/%+\\\u007f";
+
+    /**
+     * The path the container picks a route by, for one as sent: without ";" parameters, with single
+     * slashes and its "." and ".." segments resolved, and with encoded letters decoded.
+     */
+    static String servedPath(String sent) {
+        String plain = sent.indexOf(';') < 0 ? sent : sent.replaceAll(";[^/]*", "");
+        String path = ExemptionsCore.canonicalPath(plain.replaceAll("/{2,}", "/"));
+        return ESCAPES.matcher(path).replaceAll(run -> Matcher.quoteReplacement(unescape(run.group())));
+    }
+
+    private static String unescape(String run) {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        for (int at = 0; at < run.length(); at += 3) {
+            int value = Integer.parseInt(run.substring(at + 1, at + 3), 16);
+            if (value < 0x20 || KEPT.indexOf(value) >= 0) bytes.writeBytes(run.substring(at, at + 3).getBytes(StandardCharsets.US_ASCII));
+            else bytes.write(value);
+        }
+        String text = bytes.toString(StandardCharsets.UTF_8);
+        return text.indexOf('\ufffd') >= 0 ? run : text;
     }
 
     private static String decode(String text) {
@@ -218,7 +287,7 @@ public final class RouteRiskCore {
 
     // Nested values also count as the top-level field that holds them, as in {"user": {"$ne": 1}}.
     private static void walk(JsonNode value, String name, String root, List<Input> items, int depth) {
-        if (items.size() >= MAX_ITEMS || depth > MAX_DEPTH || value == null || value.isNull()) return;
+        if (depth > MAX_DEPTH || value == null || value.isNull()) return;
         if (value.isObject()) {
             for (Map.Entry<String, JsonNode> field : value.properties()) {
                 String key = field.getKey();
@@ -263,7 +332,7 @@ public final class RouteRiskCore {
             return routes.isEmpty();
         }
 
-        public List<Map<String, String>> inspect(String path, Map<String, String> query, String body) {
+        public List<Map<String, String>> inspect(String path, Map<String, ?> query, String body) {
             for (RiskRoute route : routes) {
                 Matcher match = route.compiled().pattern().matcher(path == null ? "/" : path);
                 if (match.matches()) return inspectRoute(route, match, query, body);
@@ -276,7 +345,7 @@ public final class RouteRiskCore {
             return value == null ? "" : String.valueOf(value);
         }
 
-        private static List<Map<String, String>> inspectRoute(RiskRoute route, Matcher match, Map<String, String> query, String body) {
+        private static List<Map<String, String>> inspectRoute(RiskRoute route, Matcher match, Map<String, ?> query, String body) {
             List<Input> items = new ArrayList<>(requestInputs(query, body));
             List<String> names = route.compiled().names();
             for (int index = 0; index < names.size(); index++) {
@@ -317,15 +386,13 @@ public final class RouteRiskCore {
      */
     public static String observe(AiwafRequest request, AiwafConfig config) {
         try {
-            String mode = config == null ? "off" : String.valueOf(config.injectionRiskMode).trim().toLowerCase(Locale.ROOT);
-            if (!config.pathManifestEnabled || !(mode.equals("block") || mode.equals("log"))) {
-                return null;
-            }
-            String location = config.pathManifestPath == null || config.pathManifestPath.isBlank()
-                    ? PathManifestCore.DEFAULT_MANIFEST_PATH : config.pathManifestPath;
-            Risks risks = CACHE.computeIfAbsent(location, key -> new Risks(PathManifestCore.loadManifest(Path.of(key))));
-            if (risks.isEmpty()) return null;
-            List<Map<String, String>> events = risks.inspect(request.path(), request.query(), request.bodyPreview());
+            Risks risks = risks(config);
+            if (risks == null) return null;
+            String mode = mode(config);
+            String body = RouteSchemaCore.sentBody(request);
+            List<Map<String, String>> events = risks.inspect(request.routePath(), request.parameterValues(), body);
+            // What the lookup left out, as a value's ;a=b.
+            if (events.isEmpty()) events = risks.inspect(request.pathInContext(), request.parameterValues(), body);
             for (Map<String, String> event : events) {
                 Map<String, String> line = new LinkedHashMap<>();
                 line.put("event", "aiwaf.injection_risk");
@@ -338,6 +405,29 @@ public final class RouteRiskCore {
         } catch (IOException | RuntimeException ignored) {
             // A failing check must not break the request. Other protections still apply.
             return null;
+        }
+    }
+
+    private static String mode(AiwafConfig config) {
+        return config == null ? "off" : String.valueOf(config.injectionRiskMode).trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** The saved risks to check requests against, or null when there are none or the checks are off. */
+    private static Risks risks(AiwafConfig config) {
+        String mode = mode(config);
+        if (!(mode.equals("block") || mode.equals("log")) || !config.pathManifestEnabled) return null;
+        String location = config.pathManifestPath == null || config.pathManifestPath.isBlank()
+                ? PathManifestCore.DEFAULT_MANIFEST_PATH : config.pathManifestPath;
+        Risks risks = CACHE.computeIfAbsent(location, key -> new Risks(PathManifestCore.loadManifest(Path.of(key))));
+        return risks.isEmpty() ? null : risks;
+    }
+
+    /** Whether requests are checked against saved risks, whatever the general check's mode is. */
+    static boolean active(AiwafConfig config) {
+        try {
+            return risks(config) != null;
+        } catch (RuntimeException unreadable) {
+            return false;
         }
     }
 

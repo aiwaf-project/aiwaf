@@ -750,6 +750,25 @@ def test_policy_sql_tokenizer_matches_the_shared_cases():
     assert [value for value in SQL_CASES["ordinary"] if aiwaf_rust.policy_sql_tokenizer(value)] == []
 
 
+def test_bodies_in_other_character_sets():
+    assert aiwaf_rust.policy_unreadable_content_type("application/json; charset=utf-7") is True
+    assert aiwaf_rust.policy_unreadable_content_type("application/json; charset=gbk") is False
+    assert aiwaf_rust.policy_body_readings("text/plain; charset=gbk", b"\xd5\x5c'", False)[:2] == [b"\xd5\x5c'", "\u8aa0'".encode()]
+    assert aiwaf_rust.policy_body_readings("text/plain", b"\xd5", False) == [b"\xd5"]
+    assert aiwaf_rust.policy_body_readings("text/plain; charset=gbk", b"\xff", False) is None
+
+
+def test_compressed_bodies():
+    import gzip
+    packed = gzip.compress(b'{"q":1}')
+    assert aiwaf_rust.policy_decoded_body("gzip", packed, 100) == b'{"q":1}'
+    assert aiwaf_rust.policy_decoded_body("gzip", packed, 3) == b'{"q"'
+    assert aiwaf_rust.policy_decoded_body("gzip", packed[:-1], 100) is None
+    assert aiwaf_rust.policy_body_start("gzip", packed, 100, False) == b'{"q":1}'
+    assert aiwaf_rust.policy_body_start("gzip", gzip.compress(b"words"), 100, False) == b""
+    assert len(aiwaf_rust.policy_body_start("gzip", packed[:-1], 100, True)) == 101
+
+
 def test_policy_sql_inspect_checks_whole_requests():
     assert aiwaf_rust.policy_sql_inspect(b"id=1%20OR%201%3D1", b"", 65536) == ("sql_breakout_numeric", 403)
     assert aiwaf_rust.policy_sql_inspect(b"", b'{"a":{"b":"x\\u0027 OR 1=1--"}}', 65536) == ("sql_breakout_single_quote", 403)

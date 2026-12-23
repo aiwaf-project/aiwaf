@@ -2,7 +2,8 @@ describe('blocklistManager', () => {
   beforeEach(() => jest.resetModules());
 
   test('exposes an idempotent initialize operation', async () => {
-    const db = jest.fn();
+    const query = { select: () => query, where: () => query, orderBy: () => query, limit: async () => [] };
+    const db = jest.fn(() => query);
     db.schema = { hasTable: jest.fn(async () => true) };
     db.fn = { now: jest.fn() };
     jest.doMock('../utils/db', () => db);

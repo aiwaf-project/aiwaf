@@ -383,22 +383,27 @@ module.exports = function aiwaf(rawOpts = {}) {
     ]).catch(() => {});
   }
 
-  const inspectPayload = async req => {
+  const inspectPayload = async (req, res) => {
     const path = String(req.path || req.url || '/').split('?')[0].toLowerCase();
     const ip = getRequestIp(req, opts.AIWAF_TRUSTED_PROXIES, opts.AIWAF_PROXY_HEADER);
     const plan = createRoutePlan(path, pathRules, req.aiwafRoute || {});
     if (!enabledMiddlewares.has('ip_keyword_block') || !plan.shouldApply('ip_keyword_block')
         || await exemptRequest(req, ip, path)) return null;
     await checksReady;
-    const riskFinding = observeRisks ? observeRisks(req) : null;
+    await inspectSql.prepare(req, !!observeRisks);
+    const unparsed = observeRisks ? inspectSql.unparsed(req) : undefined;
+    const riskFinding = observeRisks ? observeRisks(req, unparsed) : null;
     if (riskFinding) return riskFinding;
-    await inspectSql.prepare(req);
-    let finding = inspectSql(req);
+    let finding = inspectSql(req, res);
     // The route's saved inputs review the general check's answer: see AIWAF_ROUTE_SCHEMA_MODE.
     if (observeRisks?.review && finding?.status !== 413 && finding?.source !== 'headers') {
       finding = finding?.source === 'path'
         ? observeRisks.reviewPath(req, finding, inspectSql.maxBytes)
-        : observeRisks.review(req, finding, inspectSql.maxBytes);
+        : observeRisks.review(req, finding, inspectSql.maxBytes, unparsed);
+    }
+    // A finding in a header or the path is only logged in monitor mode, so the query and body still get their review.
+    if (observeRisks?.review && finding?.mode === 'monitor' && (finding.source === 'headers' || finding.source === 'path')) {
+      finding = observeRisks.review(req, null, inspectSql.maxBytes, unparsed) || finding;
     }
     if (finding?.mode === 'monitor') {
       (opts.logger || console).warn?.({ event: 'aiwaf.payload', rule: finding.rule, mode: finding.mode });
@@ -513,7 +518,7 @@ module.exports = function aiwaf(rawOpts = {}) {
       return deny(403, 'blocked', 'blocklist');
     }
 
-    const payloadFinding = await inspectPayload(req);
+    const payloadFinding = await inspectPayload(req, res);
     if (payloadFinding) return deny(payloadFinding.status, payloadFinding.rule, payloadFinding.rule);
 
     // A known bot confirmed by its IP ranges or DNS skips the header checks; one that only claims to

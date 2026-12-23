@@ -13,6 +13,9 @@ from aiwaf.django.middleware import IPAndKeywordBlockMiddleware
 from tests.sql_policy.cases import FrameworkCases, wire_body, echo_body
 
 
+base = RequestFactory._base_environ
+
+
 class DjangoPolicyTests(FrameworkCases, unittest.TestCase):
     def send(self, payload, mode='block', max_bytes=65536, exempt=False, query='', content_type='application/json', encoding=None):
         module = 'aiwaf.django.middleware.'
@@ -44,6 +47,16 @@ class RouteRiskLogTests(unittest.TestCase):
         self.manifest = str(Path(directory.name) / 'paths.json')
         Path(self.manifest).write_text(json.dumps({'routes': {'/login': {'injection_risks': [
             {'sink': 'command', 'input': 'email', 'confidence': 'high'}]}}}), encoding='utf-8')
+
+    def test_an_app_served_under_a_prefix(self):
+        with patch.object(RequestFactory, '_base_environ', lambda factory, **request: {**base(factory, **request), 'SCRIPT_NAME': '/app'}):
+            self.assertEqual(self.send({'x': 1}, query='email=$(id)', risk_mode='block'), (403, {'error': 'command_substitution'}))
+            from aiwaf.django.csv_pipeline import NativeAIWAFMiddleware
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            with override_settings(AIWAF_CSV_PIPELINE={'data_dir': directory.name, 'manifest_path': self.manifest, 'enabled': ['ip_keyword_block']}):
+                response = NativeAIWAFMiddleware(lambda request: JsonResponse({}))(RequestFactory().get('/login?email=$(id)', REMOTE_ADDR='203.0.113.9'))
+            self.assertEqual((response.status_code, json.loads(response.content)), (403, {'error': 'command_substitution'}))
 
     def send(self, payload, mode='block', exempt=False, query='', risk_mode=None):
         module = 'aiwaf.django.middleware.'

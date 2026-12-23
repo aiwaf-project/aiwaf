@@ -1,6 +1,7 @@
 // Explicit WASM-owned request engine. Node owns transport and immediate filesystem I/O.
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { performance } = require('perf_hooks');
 const { createRequestPipeline } = require('./wasmAdapter');
 const { rateLimitAddress } = require('./runtimeUtils');
@@ -85,8 +86,10 @@ function readRows(file, expected) {
 function inspectable(req) {
   const media = String(req.headers?.['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
   return ['application/json', 'application/x-www-form-urlencoded', 'application/xml', 'text/xml', 'multipart/form-data'].includes(media)
-    || media.endsWith('+json') || media.endsWith('+xml');
+    || (jsonRecords(media) && !inflatable(req)) || media.endsWith('+json') || media.endsWith('+xml');
 }
+// Compressed JSON records are read as a body of another type is, by inflateStart.
+const inflatable = req => ['gzip', 'x-gzip', 'deflate', 'br'].includes(encodingOf(req));
 // A body of another or missing type, read anyway as Python's and PHP's adapters read it: many apps
 // decode JSON whatever the header says, so a text/plain body would otherwise reach them unchecked.
 // Only one that starts with {, [ or < is checked, and refused past the budget (see safeBody);
@@ -99,17 +102,20 @@ function sniffed(req) {
 function declaredBody(req) {
   return Number(req.headers?.['content-length'] || 0) > 0 || !!req.headers?.['transfer-encoding'];
 }
-// An unparsed inspectable body this adapter can read itself: identity-encoded and unread.
-function readable(req) {
-  const encoding = String(req.headers?.['content-encoding'] || 'identity').trim().toLowerCase();
-  return req.body === undefined && declaredBody(req) && (inspectable(req) || sniffed(req)) && encoding === 'identity'
+// An unparsed body this adapter can read itself: unread, and not compressed unless only its start tells
+// whether it's checked (see inflateStart).
+// The route checks read a compressed one too: with the general check on, it's refused.
+function readable(req, compressed = false) {
+  return req.body === undefined && declaredBody(req) && (sniffed(req) || (inspectable(req) && (compressed || encodingOf(req) === 'identity')))
     && typeof req.read === 'function' && typeof req.unshift === 'function' && !req.readableEnded;
 }
 const PEEKED = Symbol('aiwaf.native.peeked-body');
+// Set on a request that the profile or the stores exempt.
+const EXEMPT = Symbol('aiwaf.native.exempt');
 // A multipart body that can't be checked: a text field too large, or a shape parsers disagree on.
 const OVER_BUDGET = Buffer.alloc(0);
 const { underPrefix } = require('./exemptionStore');
-const { peekBody, isMultipart, watchFields, wholeForm, fromBoundary, refuseLate, unreadableCharset, looksStructured } = require('./bodyPeek');
+const { jsonRecords, recordType, peekBody, isMultipart, watchFields, wholeForm, fromBoundary, refuseLate, unreadableCharset, readBody, looksStructured, encodingOf, inflateStart } = require('./bodyPeek');
 // The bytes of a multipart body that fit the check. The query is counted twice in it, as sent and parsed.
 function formBudget(req, limit) {
   return Math.max(0, limit - 2 * Buffer.byteLength(String(req.originalUrl || req.url || '').split('?').slice(1).join('?')));
@@ -122,33 +128,71 @@ function checkedForm(req, form, limit, check) {
   if (!finding) return form;
   return finding.status === 413 ? OVER_BUDGET : last;
 }
+// A compressed body as the app will read it, or null when it can't be: larger than the limit, cut
+// short, or in another encoding.
+function decompressed(body, encoding, limit) {
+  const read = { gzip: zlib.gunzipSync, 'x-gzip': zlib.gunzipSync, br: zlib.brotliDecompressSync, deflate: zlib.inflateSync }[encoding];
+  if (!read) return null;
+  try { return read(body, { maxOutputLength: limit }); } catch (_) { /* deflate has a form without a header too */ }
+  try { return encoding === 'deflate' ? zlib.inflateRawSync(body, { maxOutputLength: limit }) : null; } catch (_) { return null; }
+}
 // Text that isn't a multipart form but starts like one, which the engine would read as files.
 const plainText = value => (typeof value === 'string' && /^[\r\n]*--/.test(value) ? `&${value}` : value);
+// The keys of a parsed document, all together.
+const keyCount = value => (value && typeof value === 'object'
+  ? Object.values(value).reduce((count, item) => count + keyCount(item), Array.isArray(value) ? 0 : Object.keys(value).length) : 0);
+// A JSON text as a body parser would give it, or the text itself when an object has the same name
+// twice: JSON.parse keeps the last value, and the engine checks both.
+function parsed(text) {
+  const value = JSON.parse(text);
+  let names = 0;
+  for (const found of text.matchAll(/"[^"\\]*(?:\\[^][^"\\]*)*"(\s*:)?/g)) if (found[1]) names += 1;
+  return names > keyCount(value) ? text : plainText(value);
+}
 // A multipart form goes to the engine as formText: 'latin1', one character per byte, so files keep
 // their bytes, or 'utf8' for an engine that doesn't read that.
-function safeBody(req, limit, check, formText = 'utf8') {
+function safeBody(req, limit, check, formText = 'utf8', checkText = null) {
+  const other = body => sniffed(req) && !recordType(req) && !looksStructured(body, limit);
   const peeked = req[PEEKED];
   if (peeked === OVER_BUDGET) return { body: null, exhausted: true };
   if ((peeked?.length || (req.body instanceof Uint8Array && req.body.length)) && unreadableCharset(req)) return { body: null, exhausted: true };
+  const bytes = peeked || (req.body instanceof Uint8Array ? req.body : null);
+  // The bytes as the application decodes them, for the route checks: text loses UTF-16.
+  let raw;
+  if (bytes?.length && bytes.length <= limit && checkText && !isMultipart(req) && !other(bytes)) {
+    const views = readBody(req, Buffer.from(bytes));
+    if (!views) return { body: null, exhausted: true };
+    raw = views[1] ?? views[0];
+    if (views.length > 1) {
+      // The engine takes one body: the reading with a finding, or else the decoded text. Bytes that
+      // aren't UTF-8 count once in a row, or they'd take more of the budget than the text.
+      const read = views.map(view => {
+        const text = view.toString('utf8').replace(/\ufffd{2,}/g, '\ufffd');
+        try { return parsed(text); } catch (_) { return plainText(text); }
+      });
+      const hit = read.findIndex(value => checkText(value));
+      return { body: read[hit === -1 ? 1 : hit], exhausted: false, raw };
+    }
+  }
   if (peeked) {
     // A large upload is checked by its start here; its later text fields as the app reads them.
     if (isMultipart(req)) {
       return { body: fromBoundary(req, peeked.subarray(0, formBudget(req, limit))).toString(formText), exhausted: false };
     }
-    if (sniffed(req) && !looksStructured(peeked, limit)) return { body: null, exhausted: false };
+    if (other(peeked)) return { body: null, exhausted: false };
     if (peeked.length > limit) return { body: null, exhausted: true };
     const text = peeked.toString('utf8');
     // JSON is parsed here, as a body parser would, so it's checked exactly like a parsed body.
     if (/json/.test(String(req.headers?.['content-type'])) || (sniffed(req) && /^\s*[[{]/.test(text))) {
-      try { return { body: plainText(JSON.parse(text)), exhausted: false }; } catch (_) { /* checked as text */ }
+      try { return { body: parsed(text), exhausted: false, raw }; } catch (_) { /* checked as text */ }
     }
-    return { body: plainText(text), exhausted: false };
+    return { body: plainText(text), exhausted: false, raw };
   }
   const body = req.body;
   if (body === undefined || (body && typeof body.pipe === 'function')) {
     // An upload or other body that isn't inspected passes unread. An inspectable one this
     // adapter couldn't read (compressed, or already consumed) can't be checked.
-    return { body: null, exhausted: declaredBody(req) && inspectable(req) };
+    return { body: null, exhausted: declaredBody(req) && (inspectable(req) || recordType(req)) };
   }
   try {
     // A form left raw, as by express.raw().
@@ -159,7 +203,7 @@ function safeBody(req, limit, check, formText = 'utf8') {
       : plainText(Buffer.isBuffer(body) ? body.toString('utf8') : body);
     const encoded = JSON.stringify(value);
     if (encoded === undefined || Buffer.byteLength(encoded) > limit * 8) return { body: null, exhausted: true };
-    return { body: value, exhausted: false };
+    return { body: value, exhausted: false, raw };
   } catch (_) { return { body: null, exhausted: true }; }
 }
 // Express trust proxy controls forwarded-IP handling. Never trust XFF directly.
@@ -467,7 +511,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
     probe.native.free();
     if (supported) {
       profile.route_schema_mode = schemaMode;
-      profile.route_manifest = manifest;
+      profile.route_manifest = routeRisks.ignoreCase(manifest);
       // Strict inputs ride in the manifest the engine gets: see AIWAF_STRICT_INPUTS.
       const strict = routeRisks.strictInputs({ AIWAF_STRICT_INPUTS: options.strictInputs, AIWAF_STRICT_INPUTS_ALLOW: options.strictInputsAllow,
         AIWAF_STRICT_INPUTS_EXEMPT: options.strictInputsExempt });
@@ -478,7 +522,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
         probe.native.free();
         if (strict.exempt.length && !exemptSupported) {
           (options.logger || console).warn?.('AIWAF native: AIWAF_STRICT_INPUTS_EXEMPT needs aiwaf-wasm 0.2.13 or newer, so strict inputs aren\'t checked rather than checked on exempt paths. Run: npm install aiwaf-wasm@latest');
-        } else if (strictSupported) profile.route_manifest = routeRisks.withStrict(manifest, strict);
+        } else if (strictSupported) profile.route_manifest = routeRisks.withStrict(profile.route_manifest, strict);
         else (options.logger || console).warn?.('AIWAF native: strict inputs need aiwaf-wasm 0.2.12 or newer, so they aren\'t checked. Run: npm install aiwaf-wasm@latest');
       }
     } else {
@@ -668,11 +712,13 @@ module.exports = async function createNativeMiddleware(options = {}) {
   // A path counts in the form path rules match it: Express routes `/LOGIN` and `/login/` to the
   // `/login` handler, so they must not each get their own count.
   const ratePath = rawPath => rawPath.toLowerCase().replace(/\/{2,}/g, '/').replace(/(.)\/+$/, '$1');
+  const exemptHere = req => exemptIps.has(clientIp(req))
+    || exemptPaths.some(p => underPrefix(String(req.path || req.url || '/').split('?')[0].toLowerCase(), p));
   // The shared count for this request's rate window, counted before the engine decides.
   const rateCount = async (req, route, exempt) => {
     const ip = clientIp(req);
     const rawPath = String(req.path || req.url || '/').split('?')[0];
-    if (exempt || exemptIps.has(ip) || exemptPaths.some(p => underPrefix(rawPath.toLowerCase(), p))) return undefined;
+    if (exempt || exemptHere(req)) return undefined;
     const address = rateLimitAddress(ip);
     const window = Math.max(route.rate.window ?? profile.rate_window ?? 10, 1);
     // Per address, a route with its own window keeps its own count (as the engine keys it).
@@ -698,11 +744,18 @@ module.exports = async function createNativeMiddleware(options = {}) {
       AIWAF_STRICT_INPUTS: options.strictInputs, AIWAF_STRICT_INPUTS_ALLOW: options.strictInputsAllow,
       AIWAF_STRICT_INPUTS_EXEMPT: options.strictInputsExempt })
     : null;
-  if (observeRisks || schemaObserver) await wasmChecks.load();
+  // Both have settings of their own, so they read JSON and form bodies with sql_mode off too.
+  const readsRoutes = !!(observeRisks || schemaObserver);
+  const routePath = schemaObserver && native.supports?.('route_path');
+  // The rest of the engine's checks: an older one, without them, only reads fewer character sets.
+  const checks = (async () => wasmChecks.load())();
+  await (observeRisks || schemaObserver ? checks : checks.catch(() => null));
   const formText = native.supports?.('form_bytes') ? 'latin1' : 'utf8';
-  const inspectPart = part => JSON.parse(native.inspect_payload(JSON.stringify(['', part.toString(formText), null])));
-  function payload(req) {
-    const b = safeBody(req, maxBytes, inspectPart, formText);
+  const inspectText = text => JSON.parse(native.inspect_payload(JSON.stringify(['', text, null])));
+  const inspectPart = part => inspectText(part.toString(formText));
+  // What the route checks read of a body that no parser has read yet. They skip multipart forms.
+  const unparsed = (req, read) => (req.body === undefined && !isMultipart(req) ? read.raw ?? read.body ?? undefined : undefined);
+  function payload(req, b = safeBody(req, maxBytes, inspectPart, formText, inspectText)) {
     const query = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
     if (b.exhausted && profile.sql_mode !== 'off') {
       return monitored({ status: 413, rule: 'payload_inspection_limit', mode: profile.sql_mode });
@@ -712,6 +765,37 @@ module.exports = async function createNativeMiddleware(options = {}) {
       isMultipart(req) && typeof b.body === 'string' ? Buffer.from(b.body, formText) : b.body);
     return monitored(finding);
   }
+  // Reads the start of a request's body, or of the stream the app gets it as, and puts it back. With
+  // whole, for a stream nothing else reads, a large form is read to its end here.
+  const readStart = async (req, res, stream = req, whole = false, encoding = encodingOf(req)) => {
+    const prefix = await peekBody(stream, maxBytes);
+    req[PEEKED] = sniffed(req) && encoding !== 'identity' ? await inflateStart(req, prefix, maxBytes, encoding) : prefix;
+    if (inspectable(req) && !isMultipart(req) && encoding !== 'identity') req[PEEKED] = decompressed(prefix, encoding, maxBytes) || OVER_BUDGET;
+    // A large upload's later text fields are checked as the app reads them.
+    if (isMultipart(req) && prefix.length <= formBudget(req, maxBytes)) {
+      if (prefix.length) req[PEEKED] = checkedForm(req, prefix, maxBytes, inspectPart);
+    } else if (isMultipart(req)) {
+      let checked = null;
+      const check = part => { checked = part; return inspectPart(part); };
+      let early = watchFields(stream, prefix, maxBytes, check, late => {
+        // Not cut short, which would keep a file opened here from closing.
+        if (whole) { early = late; return false; }
+        if (profile.monitor || profile.sql_mode === 'monitor') {
+          recordMonitor({ status: late.status, reason: late.rule, stage: 'ip_keyword_block' }, req);
+          return false;
+        }
+        markBlocked(res, late.rule);
+        refuseLate(res, late);
+        return true;
+      }, req);
+      if (whole && !early) {
+        try { await require('stream/promises').finished(stream.resume()); } catch (error) { if (!early) throw error; }
+      }
+      // Found in the peeked bytes past the checked start: that part is the body the engine
+      // checks, or one too large to check is refused as a body over the budget.
+      if (early) req[PEEKED] = early.status === 413 ? OVER_BUDGET : checked;
+    }
+  };
   // A uuidResolver may be async, so only requests it applies to wait for it.
   const middleware = (req, res, next) => {
     if (closed) return next(new Error('Native pipeline is closed'));
@@ -752,32 +836,20 @@ module.exports = async function createNativeMiddleware(options = {}) {
     const crawler = verifyCrawlers && stageOn(route, 'header_validation') && crawlerVerification.claimedBot(userAgent, allowedBots)
       ? crawlerVerification.botVerdict(userAgent, clientIp(req), allowedBots, userAgentBlocked, options.botListFile).catch(() => 'unverified')
       : null;
-    const peek = !req[DEFER_BODY] && !req[PEEKED] && profile.sql_mode !== 'off' && stageOn(route, 'ip_keyword_block') && readable(req)
-      ? peekBody(req, maxBytes).then(prefix => {
-        req[PEEKED] = prefix;
-        // A large upload's later text fields are checked as the app reads them.
-        if (isMultipart(req) && prefix.length <= formBudget(req, maxBytes)) {
-          if (prefix.length) req[PEEKED] = checkedForm(req, prefix, maxBytes, inspectPart);
-        } else if (isMultipart(req)) {
-          let checked = null;
-          const check = part => { checked = part; return inspectPart(part); };
-          const early = watchFields(req, prefix, maxBytes, check, late => {
-            if (profile.sql_mode === 'monitor') {
-              recordMonitor({ status: late.status, reason: late.rule, stage: 'ip_keyword_block' }, req);
-              return false;
-            }
-            markBlocked(res, late.rule);
-            refuseLate(req, late);
-            return true;
-          });
-          // Found in the peeked bytes past the checked start: that part is the body the engine
-          // checks, or one too large to check is refused as a body over the budget.
-          if (early) req[PEEKED] = early.status === 413 ? OVER_BUDGET : checked;
-        }
-      }) : null;
+    const facts = stores ? storeFacts(req, route) : null;
+    if (exemptHere(req)) req[EXEMPT] = true;
+    // An exempt request's body isn't checked. A blocked address is refused without waiting for its
+    // body, which it could send slowly. Monitor mode lets it through, so its body is still checked.
+    const unread = facts ? facts.then(found => {
+      if (found.exempt === true) req[EXEMPT] = true;
+      return found.exempt === true || (!profile.monitor && found.blocked === true);
+    }, () => false) : !profile.monitor && !!native.is_blocked?.(clientIp(req), Date.now() / 1000);
+    const peek = !req[EXEMPT] && !req[DEFER_BODY] && !req[PEEKED] && (profile.sql_mode !== 'off' || (readsRoutes && !isMultipart(req))) && stageOn(route, 'ip_keyword_block') && readable(req, profile.sql_mode === 'off')
+      ? Promise.resolve(unread).then(skip => (skip ? null : readStart(req, res))) : null;
     if (!stores && !counted && !peek && !country && !crawler && !(found && typeof found.then === 'function')) return handle(req, res, next, route, start, found, null);
-    return Promise.all([found, stores ? storeFacts(req, route) : null, peek, country, crawler])
-      .then(async ([exists, facts, , , crawlerVerdict]) => {
+    return Promise.all([found, facts, peek, country, crawler])
+      .then(async ([exists, known, , , crawlerVerdict]) => {
+        let facts = known;
         if (crawlerVerdict) facts = { ...(facts || {}), crawler: crawlerVerdict };
         if (counted) {
           let count;
@@ -810,9 +882,10 @@ module.exports = async function createNativeMiddleware(options = {}) {
     let decision;
     try {
       const { plan, disabled, rate } = route;
+      const body = req[DEFER_BODY] ? {body:null,exhausted:false} : safeBody(req, maxBytes, inspectPart, formText, inspectText);
       if (observeRisks && plan.shouldApply('ip_keyword_block')
           && (!profile.enabled || profile.enabled.includes('ip_keyword_block'))) {
-        const riskFinding = observeRisks(req);
+        const riskFinding = observeRisks(req, unparsed(req, body));
         if (riskFinding) {
           if (profile.monitor) {
             recordMonitor({ status: riskFinding.status, reason: riskFinding.rule, stage: 'ip_keyword_block' }, req);
@@ -823,7 +896,6 @@ module.exports = async function createNativeMiddleware(options = {}) {
         }
       }
       const rawPath = String(req.path || req.url || '/').split('?')[0];
-      const body = req[DEFER_BODY] ? {body:null,exhausted:false} : safeBody(req, maxBytes, inspectPart, formText);
       decision = JSON.parse(native.begin(JSON.stringify({
         ip: clientIp(req),
         path: rawPath, method: String(req.method || 'GET'), headers: requestHeaders(req),
@@ -832,6 +904,7 @@ module.exports = async function createNativeMiddleware(options = {}) {
         now: Date.now() / 1000, country: req[COUNTRY] ?? '',
         authenticated: req[DEFER_BODY] ? false : !!synchronous(options.authenticated, req, false),
         exists: !!synchronous(options.routeExists, req, !!req.route), disabled,
+        ...(routePath ? { route_path: routeRisks.routePaths(req)[1] } : {}),
         payload_exhausted: body.exhausted, defer_body: !!req[DEFER_BODY],
         ...(options.userAgentVerdict ? { user_agent_verdict: options.userAgentVerdict(req.headers?.['user-agent']) } : {}),
         ...(Object.keys(rate).length ? { rate } : {}),
@@ -922,7 +995,8 @@ module.exports = async function createNativeMiddleware(options = {}) {
   middleware.inspectPayload = req => {
     if (profile.enabled && !profile.enabled.includes('ip_keyword_block')) return null;
     if (!routePlan(req).plan.shouldApply('ip_keyword_block')) return null;
-    const finding = (observeRisks ? observeRisks(req) : null) || payload(req);
+    const body = safeBody(req, maxBytes, inspectPart, formText, inspectText);
+    const finding = (observeRisks ? observeRisks(req, unparsed(req, body)) : null) || payload(req, body);
     if (finding && profile.monitor) {
       recordMonitor({ status: finding.status, reason: finding.rule, stage: 'ip_keyword_block' }, req);
       return null;
@@ -930,8 +1004,40 @@ module.exports = async function createNativeMiddleware(options = {}) {
     return finding;
   };
   middleware.diagnostics = () => JSON.parse(native.diagnostics());
-  middleware.inspectBody = (req, body) => {
-    const captured = safeBody({body,headers:{}},maxBytes);
+  /**
+   * Checks the payload hapi has read: a finding or null, or a promise of one for a stream. inflated
+   * says hapi decompressed it, and response answers a finding made as the app reads a stream. file is
+   * the path of a payload hapi saved instead.
+   */
+  middleware.inspectBody = (req, body, { inflated = false, response, file, whole = false } = {}) => {
+    const encoding = inflated ? 'identity' : encodingOf(req);
+    const { 'content-encoding': _encoding, ...plain } = req.headers || {};
+    const finish = (value, headers = plain, exhausted = false) => checkBody(req, exhausted ? { body: null, exhausted }
+      : safeBody({ method: req.method, headers, ...value }, maxBytes, inspectPart, formText, inspectText));
+    if (file !== undefined || typeof body?.pipe === 'function') {
+      const wanted = !req[EXEMPT] && (profile.sql_mode !== 'off' || (readsRoutes && !isMultipart(req))) && stageOn(routePlan(req), 'ip_keyword_block') && declaredBody(req)
+        && (inspectable(req) || sniffed(req));
+      if (wanted && file !== undefined) {
+        const saved = fs.createReadStream(file);
+        return middleware.inspectBody(req, saved, { inflated, whole: true }).finally(() => saved.destroy());
+      }
+      if (!wanted || typeof body.read !== 'function' || typeof body.unshift !== 'function' || body.readableEnded) return finish({ body: null }, {});
+      if (encoding === 'identity' || sniffed(req)) return readStart(req, response, body, whole, encoding).then(() => finish({ [PEEKED]: req[PEEKED] }));
+      // Compressed JSON, a form or XML is checked whole.
+      return peekBody(body, maxBytes).then(prefix => {
+        const bytes = prefix.length > maxBytes ? null : prefix.length ? decompressed(prefix, encoding, maxBytes) : prefix;
+        return bytes ? finish({ body: bytes }) : finish({ body: null }, {}, true);
+      });
+    }
+    // Bytes or text the app decodes itself are read as their headers say. A payload hapi parsed isn't.
+    if (!(body instanceof Uint8Array)) return finish({ body }, typeof body === 'string' ? plain : {});
+    const bytes = encoding === 'identity' || !body.length ? body : decompressed(body, encoding, maxBytes);
+    return finish({ body: bytes }, plain, !bytes);
+  };
+  const checkBody = (req, captured) => {
+    const risk = observeRisks && !req[EXEMPT] && stageOn(routePlan(req), 'ip_keyword_block') ? observeRisks(req, unparsed(req, captured)) : null;
+    if (risk && !profile.monitor) return risk;
+    if (risk) recordMonitor({ status: risk.status, reason: risk.rule, stage: 'ip_keyword_block' }, req);
     const parsed = reviewed(JSON.parse(native.inspect_body(req[contextKey], JSON.stringify(captured.body), captured.exhausted,
       !!synchronous(options.authenticated,req,false), Date.now()/1000)));
     if (parsed?.would_block) {

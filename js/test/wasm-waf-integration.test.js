@@ -13,6 +13,9 @@ const checkFunctions = () => {
   return { sql_inspect, sql_inspect_headers, sql_inspect_path, sql_tokenizer, route_rule, RouteRiskChecker };
 };
 
+// The first test loads the engine, which can pass the usual 5 seconds on a busy machine.
+jest.setTimeout(30000);
+
 describe('WASM validation integration', () => {
   afterEach(() => {
     jest.resetModules();

@@ -100,6 +100,21 @@ public final class AiwafEngine {
         }
     }
 
+    /**
+     * The refusal for a blocklisted address, or null, for adapters to ask before they read the body: a
+     * blocked client could otherwise hold a thread by sending its body slowly.
+     */
+    public AiwafDecision evaluateBlocklist(String ip) {
+        if (config.monitoring()) return null;
+        String address = blankToDefault(ip, "127.0.0.1");
+        if (isIpExempted(address) || !readStore("blocklist", false, () -> BlocklistManager.isBlocked(runtimeStorage, address))) {
+            return null;
+        }
+        long startedNs = System.nanoTime();
+        telemetryIncrement("requests.total");
+        return finalizeDecision(AiwafDecision.deny(403, "IP blocklisted"), startedNs, "ip_blocklisted");
+    }
+
     /** Run request checks now; defer AI scoring until the handler response is available. */
     public AiwafDecision evaluateBeforeResponse(AiwafRequest req) {
         try {
@@ -205,14 +220,20 @@ public final class AiwafEngine {
         }
 
         if (!pathExempted && !ipExempted && config.ipKeywordBlockEnabled
-                && !isRuleDisabled(req, rule, config, "ip_keyword_block")
-                && !"off".equals(config.sqlInjectionMode)) {
-            SqlInjectionCore.Found found = SqlInjectionCore.find(req, config);
+                && !isRuleDisabled(req, rule, config, "ip_keyword_block")) {
+            // The route's saved inputs have a mode of their own.
+            SqlInjectionCore.Found found = "off".equals(config.sqlInjectionMode) ? null : SqlInjectionCore.find(req, config);
             // The route's saved inputs review the general check's answer: see RouteSchemaCore.
             String finding = RouteSchemaCore.apply(req, config, found);
+            boolean monitor = "monitor".equals(config.sqlInjectionMode);
+            if (monitor && found != null && !found.source().equals("payload") && !RouteSchemaCore.ownRule(finding)) {
+                // A finding in a header or the path is only logged, so the query and body still get their review.
+                String own = RouteSchemaCore.apply(req, config, (String) null);
+                if (own != null) finding = own;
+            }
             if (finding != null) {
                 telemetryIncrement("middleware.request_inspection." + finding);
-                if (!"monitor".equals(config.sqlInjectionMode)) {
+                if (!monitor || RouteSchemaCore.ownRule(finding)) {
                     return finalizeDecision(AiwafDecision.deny(
                             "payload_inspection_limit".equals(finding) ? 413 : 403, finding),
                             startedNs, "request_inspection");
@@ -425,6 +446,14 @@ public final class AiwafEngine {
     public boolean shouldApplyMiddleware(AiwafRequest req, String middlewareName) {
         AiwafConfig.PathRule rule = ExemptionsCore.getPathRuleForPath(req.path(), config.pathRules);
         return !isPathExempted(req) && !isRuleDisabled(req, rule, config, middlewareName);
+    }
+
+    /** Whether a request's query and body go unchecked, by its path, address or the settings. */
+    public boolean payloadUnchecked(AiwafRequest req) {
+        AiwafConfig.PathRule rule = ExemptionsCore.getPathRuleForPath(req.path(), config.pathRules);
+        return !config.ipKeywordBlockEnabled || "off".equals(config.sqlInjectionMode) && !RouteRiskCore.active(config) && !RouteSchemaCore.active(config)
+                || isRuleDisabled(req, rule, config, "ip_keyword_block") || isPathExempted(req)
+                || isIpExempted(blankToDefault(req.ip(), "127.0.0.1"));
     }
 
     private boolean isGeoPathExempted(AiwafRequest req) {

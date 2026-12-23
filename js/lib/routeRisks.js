@@ -22,9 +22,38 @@ function ruleFor(sink, value) {
   return wasmChecks.get().route_rule(String(sink), String(value)) ?? null;
 }
 
+/** The manifest with its routes matched without regard to case, as Express and Koa match them. */
+const ignoreCase = manifest => (manifest && typeof manifest === 'object' ? { ...manifest, ignore_case: true } : null);
+
+/** A path with its letters decoded as the routers of Fastify and AdonisJS do; they refuse one that can't be. */
+function decodedPath(path) {
+  try { return decodeURI(path.replace(/%25/g, '%2525')); } catch (_) { return path; }
+}
+
+/** The path below a prefix that the middleware is mounted on, and the whole one, as the manifest has it. */
+function routePaths(req) {
+  // The router's own reading of the path, where it decodes it first.
+  const own = req.aiwafServedPath ?? String(req.path || req.url || '/').split('?')[0];
+  return [own, (typeof req.baseUrl === 'string' ? req.baseUrl : '') + own];
+}
+
+const FORM = /^\s*application\/x-www-form-urlencoded\s*(?:;|$)/i;
+
+/**
+ * A body that no parser has read, marked with a leading & when it was sent as a form, so that the
+ * review reads it as one whatever it starts with. JSON sent with a form's type is read as
+ * JSON, and with an & both ways.
+ */
+function sentAs(req, body) {
+  if (!FORM.test(String(req.headers?.['content-type'] || '')) || !(typeof body === 'string' || body instanceof Uint8Array)) return body;
+  const bytes = Buffer.from(body);
+  const start = bytes.toString('latin1').trimStart()[0];
+  return !start || ((start === '{' || start === '[') && !bytes.includes('&')) ? body : Buffer.concat([Buffer.from('&'), bytes]);
+}
+
 /** Compiles a manifest's saved risks in aiwaf-wasm. Needs aiwaf-wasm loaded. */
 function compileRisks(manifest) {
-  return new (wasmChecks.get().RouteRiskChecker)(JSON.stringify(manifest ?? null));
+  return new (wasmChecks.get().RouteRiskChecker)(JSON.stringify(ignoreCase(manifest)));
 }
 
 // Turns a parsed query object back into name=value pairs, as in user[$ne]=1.
@@ -108,7 +137,6 @@ function createObserver(options = {}) {
   // Adapters can inspect twice: before and after the body is parsed.
   const logged = new WeakMap();
   const target = req => {
-    const url = String(req.path || req.url || '/');
     const raw = String(req.originalUrl || req.url || '').split('?').slice(1).join('?');
     // Compiled on first use, after the middleware has loaded aiwaf-wasm.
     if (!checker) {
@@ -126,14 +154,17 @@ function createObserver(options = {}) {
         } catch (_) { /* Logging must not decide the outcome. */ }
       }
     }
-    return [url.split('?')[0], raw || req.query];
+    // An app of its own under a prefix has a manifest without it.
+    const [own, whole] = routePaths(req);
+    return [checker.routed?.(whole) ? whole : own, raw || req.query];
   };
-  const observe = req => {
+  // body: one that no parser has read yet, which the caller read.
+  const observe = (req, body = req.body) => {
     if (mode === 'off') return null;
     let events;
     try {
       const [path, query] = target(req);
-      events = inspectRisks(checker, path, query, requestBody(req, req.body));
+      events = inspectRisks(checker, path, query, requestBody(req, sentAs(req, body)));
     } catch (_) {
       // A failing check must not break the request. Other protections still apply.
       return null;
@@ -176,7 +207,7 @@ function createObserver(options = {}) {
     observe.review = (req, finding, maxBytes, body = req.body) => decide(req, finding, () => {
       const [path, query] = target(req);
       const found = finding && finding.status === 403 ? finding.rule : null;
-      return reviewRequest(checker, path, query, requestBody(req, body), maxBytes, found, String(req.method || ''));
+      return reviewRequest(checker, path, query, requestBody(req, sentAs(req, body)), maxBytes, found, String(req.method || ''));
     });
     /** A finding from the URL path, reviewed against the route's parameters. */
     observe.reviewPath = (req, finding, maxBytes) => (finding.status !== 403 ? finding : decide(req, finding, () => {
@@ -578,7 +609,7 @@ function formatCounts(counts, manifestPath) {
 }
 
 module.exports = {
-  SINKS,
+  ignoreCase, routePaths, decodedPath, SINKS,
   applyReport,
   compileRisks,
   createObserver,

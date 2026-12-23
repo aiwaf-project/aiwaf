@@ -15,10 +15,95 @@
 - **Release note:** tag `rust-v0.2.24` and `wasm-v0.2.19` first, then `python-v1.4.2`, `js-v1.4.2` and `java-v1.4.3`.
   Node.js 1.4.2 and Java 1.4.3 also carry the changes of the next section, which Python 1.4.1,
   aiwaf-rust 0.2.23 and WASM 0.2.18 already published.
-- **Reliability (Node.js): a refused upload can't stop the app.** AIWAF answers an attack found late in
-  a form while the app is still reading it. An app that then sent its own answer from a formidable
-  or busboy callback hit an uncaught `ERR_HTTP_HEADERS_SENT`, and the process exited. What the app
-  sends after the refusal is now dropped.
+- **Python now requires `aiwaf-rust>=0.2.24`,** so upgrading `aiwaf` also brings the engine's fixes below.
+- **Security (Java): blank lines can't tie up a thread.** A body of nothing but line breaks took over a
+  second to check at 4 KB and over four at 8 KB. Repeated comment openings and repeated `() {` were
+  slow too. All three now take linear time. Java 1.4.0 to 1.4.2 are affected, so update them.
+- **Security (Python, Node.js): number-like JSON text can't tie up a worker.** A 64 KB body repeating
+  `[-` took about a second to check, which in Node.js held up every other request. It now takes linear
+  time. aiwaf-rust 0.2.23, WASM 0.2.18 and earlier are affected, so update them.
+- **Security: form fields and values that parsers read differently.** Java now refuses a text field sent
+  as base64 or quoted-printable with 413, as the other packages already did, and reads a field's real name
+  when another parameter holds a false one in quotes. Node.js and Python refuse a form with a field name
+  that parsers such as formidable read differently. A part with an empty file name, or one that only some
+  frameworks see, is now checked as text too in Node.js and Python: Django, FastAPI, Flask or multer could
+  hand it to the app as a field. A field name in the extended form (`name*=`) is refused, as are a
+  repeated `name`, a part header continued on a second line and, in Java, a second Content-Disposition line. Unquoted values in lenient JSON are also checked on
+  their own when they hold a space that Gson keeps.
+- **Security: names in a form are checked as the app gets them.** A server script is refused when its
+  file name is in the extended form (`filename*=`), holds characters that Django or `secure_filename`
+  drops, or in Java is an encoded word, as mail uses. A form gets 413 when a file name is split into
+  numbered pieces, in an unusual character set or over 4,096 characters, when a quoted name has a quote
+  in it without a backslash, or, in Java, when a field name has an encoded word. Field and file names are
+  now checked for SQL too, so a file whose name reads as an injection is refused with 403.
+- **Security: Java checks the names of every part of a form.** A server script's file name, or a
+  prototype key as a field name, wasn't seen after 64 KB of other parts, or after 33 KB of text. A form
+  with more than 1,024 parts, as in Python, or more than 128 KB of part headers now gets 413.
+- **Security: padding can't hide an attack in a path or from the route review.** An attack after 256 path
+  segments wasn't checked, in Python, Node.js or Java. With `AIWAF_ROUTE_SCHEMA_MODE=enforce`, an attack
+  after 512 other fields could be cleared, and types and strict inputs weren't checked there. All of
+  a path's segments and a request's fields are now read.
+  Remote code execution was looked for in only the first 16,384 characters of a value or uploaded file,
+  and the checks for risky routes read only 256 form fields and 4,096 characters of a value. Both now read
+  everything within the inspection limit.
+- **Security: the route checks read more of what the app reads.** The checks for risky routes and strict
+  inputs skipped a form that starts with `{` or `[`, and JSON with a byte order mark or, in Python, in
+  UTF-16. In Java, the checks for risky routes read only the first value of a repeated parameter. In
+  Node.js, they didn't read a body when AIWAF runs before the body parser. With
+  `AIWAF_SQL_INJECTION_MODE=off` they now still read JSON and form bodies within the inspection limit, also
+  a hapi payload kept as a stream or a file, and strict inputs and type checks still work.
+  They also read each record of a body such as NDJSON. Strict inputs and type checks no longer miss a
+  form that starts with `<` or `-` or holds a byte that isn't UTF-8, nor JSON with `NaN`, `1e999` or half
+  an emoji. JSON sent with a form's type and an `&` in it is also read as a form, since the app may read
+  either: with strict inputs, a text such as `?a=1&b=2` in it can then be refused.
+- **Security: the route checks find the route however its path is written.** In Node.js, another letter
+  case in the path skipped them in Express, as did mounting AIWAF on a prefix, and a parameter sent as
+  `[id]`. In Java, an encoded letter, a `;name=value`, a double slash or `/./` in the path skipped them,
+  and in an app with a context path they never ran. On Fastify and AdonisJS an encoded letter skipped
+  them too. Django and FastAPI apps served under a prefix (`SCRIPT_NAME`, `root_path` or a mount) got none.
+- **Security: strict inputs block when the general check only logs.** With `AIWAF_ROUTE_SCHEMA_MODE=enforce`,
+  `AIWAF_SQL_INJECTION_MODE=monitor` turned strict inputs and type checks into log lines in Python, Java
+  and the native Node.js pipeline. `AIWAF_PROFILE=monitor` still only logs.
+- **Reliability (Node.js): a refused upload looks like a dropped connection.** AIWAF answers an attack
+  found late in a form while the app is still reading it. The app used to see an ordinary end, so one
+  that saves the raw body could keep a cut-off file as a whole one. It now gets `aborted` and an error,
+  never `end`. What it then sends is dropped, where it could stop the process before, and the refusal
+  also reaches the client when `compression` or `express-session` is in use, and on Koa, Fastify, hapi,
+  Next.js and plain Node. An answer the app had already begun is cut off. With the native pipeline in
+  monitor mode, such an attack is now only logged.
+- **Security (Node.js): a short database failure no longer lasts until restart.** One locked SQLite file
+  moved AIWAF to its CSV files for good, and addresses blocked in SQLite got through. It now tries the
+  database again after five seconds. Until then the blocks, exemptions, countries and keywords it last
+  saw still apply, and changes to the first three are written to SQLite afterwards, even if the app
+  restarts first: they wait in `.pending.` files beside the CSV files. A working server picks up
+  changes left there by the `aiwaf` command within a minute, and a removal made later in another process
+  still wins (removal times are kept in a new table, `aiwaf_removals`). Removing a block, exemption or
+  country also takes it out of the CSV file, so it can't return in a later failure. Changes the `aiwaf`
+  command makes as another user, such as root, are stored too, or a warning names the file that can't be.
+  A removal the database made succeeds even if that file can't be changed, with a warning. Java also makes its table again
+  if the database was locked at startup.
+- **Security (native Node.js pipeline on hapi): payloads a route decodes itself are checked.** With
+  `parse: false`, a compressed body was read as text, which let attacks through and refused ordinary
+  gzip bodies, and one given as a stream or a file (`output: 'stream'` or `'file'`) wasn't checked. gzip, deflate and br are now
+  decompressed first, up to the size limit. JSON, forms and XML in another encoding get 413.
+- **Security (Python, regular Node.js middleware): extra bytes can't hide an attack in a compressed
+  body.** With zero bytes after its gzip data, a JSON body was checked as it was sent, still
+  compressed, and the app read the attack in it. Both now read such a body as the app does. One cut
+  short, one with other bytes after its end, or deflate data without its header gets 413.
+- **Security (Python): a long file name can't hide an attack in a gzip body.** With the size limit
+  raised past 64 KB, a gzip body whose header held a longer file name was checked still compressed.
+- **Security (Python, Node.js): compressed JSON or XML sent as another type is checked.** A gzip,
+  deflate or, in Node.js, br body with a type such as `text/plain` passed unread, so an attack in it reached an app that parses
+  JSON whatever its type. One that is too large to check, or starts with 64 KB of empty compressed
+  data, or is compressed more than once, gets 413. Other compressed files still pass. Plain JSON or
+  XML that only claims to be compressed is checked too.
+- **Changed (Python): request bodies are decompressed in Rust.** `aiwaf-rust` does it once for every
+  check. Node.js keeps its built-in zlib, which is faster on large bodies.
+- **Fixed (native Node.js pipeline): large uploads from exempt addresses or to exempt paths pass.** One
+  was refused when a text field after the first 64 KB looked like an attack.
+- **Security (Java, native Node.js pipeline): a blocklisted address is refused before its body is read.**
+  It could hold a connection, and in Java a thread, by sending the body slowly. On Tomcat the
+  connection is then closed, so such a client gets a plain-text 403 instead of the app's error page.
 - **Security (Java): repeated `<!DOCTYPE` can't tie up a thread.** A 64 KB XML body took about two
   seconds to check, and four times as long at twice the size. The check now takes linear time.
 - **Security (Python): bodies delivered in short reads are checked whole.** With a WSGI server whose
@@ -188,10 +273,73 @@
   character set it declares, and in UTF-7 or EBCDIC, or UTF-16 inside a form, an attack looked like
   ordinary text here. Bodies and form fields that declare one now get 413. UTF-8, ASCII,
   ISO-8859, Windows-125x and KOI8 pass, as do UTF-16 and UTF-32 for JSON and XML. Java reads those
-  by their bytes, as JSON parsers do. Older encodings such as Shift_JIS, GBK and EUC-KR are refused.
-  Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+  by their bytes, as JSON parsers do. Thai and Mac encodings pass too, except Mac Arabic, Hebrew and
+  Symbol. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
   In Java, plain text declared as UTF-16 is checked whatever its first character is. A request
   without a body is never refused for its character set.
+- **Security: bodies in Shift_JIS, EUC-JP, GBK, Big5 and EUC-KR are checked.** JSON, XML and
+  URL-encoded forms are decoded by the character set they declare and checked both decoded and as
+  sent, since the second byte of a character can look like a letter or a backslash. A body that isn't
+  valid in its character set, names two of them, or is compressed with gzip or deflate gets 413 (Java
+  and PHP inflate it first). So does a multipart form or part that declares one, as its files aren't text;
+  browsers don't declare one. In Node.js's native pipeline the size limit applies to the
+  decoded text, which can be about 1.5 times as large. Python and Node.js decode in the Rust engine.
+  Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (Java): text after a JSON document is checked.** A value that starts with `{}` or `[]`
+  was taken for JSON, and SQL injection after it passed. Java 1.4.2 is affected, so update it.
+- **Security (Python, Node.js): each record of newline-delimited JSON is checked.** An attack written in
+  `\u` escapes passed when another record followed it. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (Python, Node.js): JSON in a form field or query parameter is checked by its values.** An
+  attack written in `\u` escapes passed there, as in `payload={...}`. As in a JSON body, more than 4,096
+  values in such a field get 413. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (Python, regular Node.js middleware, Java): a JSON body that is one string is checked by
+  its text.** An attack written in `\u` escapes passed there, and in Java also in records after a
+  first line that was a number or string. Python and Node.js need aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (native Node.js pipeline): JSON and markup in a multipart text field are checked by their
+  values.** Attacks written in `\u` escapes or HTML entities, and prototype keys, passed there. Needs
+  aiwaf-wasm 0.2.19.
+- **Security (Python, Node.js, Java): JSON text sequences are checked record by record.** An attack
+  written in `\u` escapes passed in `application/json-seq`, where a 0x1E byte comes before each record.
+  In Python and Node.js it also passed in JSON sent as a form field's name. Those two need aiwaf-rust
+  0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (Python, Node.js): JSON records are checked whatever the first one is.** A body such as
+  `application/x-ndjson` or `application/json-seq` whose first record was a number, a string or null
+  passed unread, also as `text/plain`. Like JSON, these types now get 413 past the size limit, or when
+  consumed or compressed in a way AIWAF can't read.
+- **Security (Python, Node.js, Java): JSON records are found whatever separates them.** An attack
+  written in `\u` escapes passed in a record after a space, a comma, nothing at all, or a line end such as
+  U+2028, or after a line that isn't JSON. In Python and the regular Node.js middleware it also passed after a byte that isn't UTF-8.
+  Python and Node.js need aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
+- **Security (Java): `NaN` or a very long number can't hide an attack in JSON.** Such a document was checked
+  as plain text, so an attack written in `\u` escapes passed. One with a number of over 1,000 digits, a name
+  of over 50,000 characters or 1,000 nested levels now gets 413.
+- **Security (Java): every form body is checked.** Tomcat gives a form's fields only for POST, and a
+  multipart form's parts only to a servlet with a multipart config, so any other form reached the app
+  unchecked, as with PUT, Spring's `FormContentFilter` or an app that parses uploads itself. So did a body
+  whose type only starts like a form's. AIWAF now reads these itself, up to `maxRequestBodyBytes`. A
+  multipart form that parsers could read differently, or whose text fields are over
+  `requestBodyInspectionBytes`, gets 413, but not on an exempt path or address, nor in monitor mode, which checks what fits. An
+  upload over the servlet's own limits still reaches the app, which gets the container's error.
+- **Security (Java): every line of a repeated header is checked.** An attack in a second `Cookie` line, or
+  a second line of any other header, passed. Each line is checked alone too, for attacks that count only at
+  the start of a value.
+- **Security: lenient and repeated JSON can't hide an attack.** One written with escapes or split over lines passed in JSON
+  that only lenient parsers read, as with names without quotes, comments, a trailing comma or a tab in a
+  string, and in the first of two values with the same name. So did a prototype key, and an attack that
+  counts only at the start of a value, also in a JSON body that is one string. A value that only quotes
+  such a key in a snippet of code still passes.
+- **Security: every form field is checked on its own.** Fields after the 512th weren't, so an attack that
+  counts only at the start of a value, as `1 OR 1=1` does, passed in a later one.
+- **Security (Python, Node.js): a no-break space can't hide JSON sent as another type.** Such a body passed
+  unread when it started with one, or with U+0085, U+2028 or another space that apps strip.
+- **Security (Java): a byte-order mark can't hide an attack in JSON.** A body that started with one was
+  checked as plain text, so an attack written in `\u` escapes passed.
+- **Security (native Node.js pipeline): `%22` or `NaN` can't hide an attack in JSON held in a string.**
+  Such JSON was read only after URL decoding, which broke it. Needs aiwaf-wasm 0.2.19.
+- **Security: attacks split by invalid bytes are found.** Some applications drop bytes that aren't
+  valid UTF-8, which joins a word that such a byte split, so the attack passed. Text holding any is
+  now also checked without them, and a JSON document that reads only once they're dropped is checked
+  by its values. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.
 - **Security: a quoted condition in a tag's attribute is found.** A value starting with a tag could
   hold a short condition that needs both of the attribute's quotes, as in `<a b='=id='>`, which
   wasn't recognized. Needs aiwaf-rust 0.2.24 and aiwaf-wasm 0.2.19.

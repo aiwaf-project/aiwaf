@@ -280,6 +280,7 @@ class CSVPipeline:
         from .path_manifest import load_manifest
         from .route_risks import SCHEMA_MODES, SCHEMA_SETTING, STRICT_EXEMPT_WARNING, STRICT_WARNING, strict_inputs
 
+        self.reviews = False
         strict = strict_inputs(wire_config.pop("strict_inputs", None), wire_config.pop("strict_inputs_allow", None),
                                wire_config.pop("strict_inputs_exempt", None))
         mode = str(wire_config.pop("route_schema_mode", None) or os.getenv(SCHEMA_SETTING, "monitor")).strip().lower()
@@ -294,6 +295,7 @@ class CSVPipeline:
                            "Run: pip install -U aiwaf-rust")
             return
         wire_config["route_schema_mode"] = mode
+        self.reviews = True
         wire_config["route_manifest"] = manifest
         if strict and strict.get("exempt") and not supports("strict_exempt"):
             # An older engine would check the exempt paths too: better none at all.
@@ -360,7 +362,7 @@ class CSVPipeline:
                         self._plans.popitem(last=False)
         return planned
 
-    def _route(self, path, method, endpoint, query, body):
+    def _route(self, path, method, endpoint, query, body, content_type=None, route_paths=()):
         """Stages turned off for this request, its rate limits, and any route-check rule."""
         from .route_risks import observer_for
 
@@ -368,8 +370,8 @@ class CSVPipeline:
         disabled, rate = planned
         rule = None
         if "ip_keyword_block" not in disabled and "ip_keyword_block" in self.profile.get("enabled", STAGES):
-            observe = observer_for(self.injection_risk_mode, self.manifest_path, path, method, schema_mode="off")
-            finding = observe(query, body) if observe else None
+            observe = observer_for(self.injection_risk_mode, self.manifest_path, route_paths or path, method, schema_mode="off")
+            finding = observe(query, body, content_type) if observe else None
             rule = finding.rule if finding else None
         return set(disabled), dict(rate), rule
 
@@ -398,11 +400,13 @@ class CSVPipeline:
             and "header_validation" not in self._planned(path, endpoint)[0]
 
     def begin(self, *, ip, path, method, headers, query, body, exists, methods,
-              authenticated=False, endpoint=None, country="", exhausted=False, uuid=None, crawler=None):
+              authenticated=False, endpoint=None, country="", exhausted=False, uuid=None, crawler=None, route_paths=()):
         """``uuid`` is a route's UUID parameter, as Django routes carry it; otherwise ``?uuid=`` is used.
-        ``crawler`` is the verdict on the User-Agent when the host has decided it."""
-        disabled, rate, route_rule = self._route(path, method, endpoint, query or b"", body or b"")
+        ``crawler`` is the verdict on the User-Agent when the host has decided it. ``route_paths`` is
+        the path as the manifest may have it, best first, when the app is served under a prefix."""
         headers = dict(headers)
+        disabled, rate, route_rule = self._route(path, method, endpoint, query or b"", body or b"",
+                                                 headers.get("CONTENT_TYPE"), route_paths)
         headers["AIWAF_COUNTRY"] = country or ""
         headers.pop("AIWAF_CRAWLER", None)
         if getattr(self, "_verify_crawlers", False) and "header_validation" not in disabled:
@@ -415,7 +419,7 @@ class CSVPipeline:
                 headers["AIWAF_CRAWLER"] = verdict
         now = time.time()
         ip = ip or "unknown"
-        extra = {}
+        extra = {"route_paths": list(route_paths)} if any(route != path for route in route_paths) else {}
         exempt = False
         if self.stores is not None:
             # Only what this request's stages use: an exempt request runs logging alone.
@@ -551,14 +555,22 @@ class CSVPipeline:
                     from .telemetry_hook import report_runtime_exception
                     report_runtime_exception(error, framework=self.framework)
 
+    def _capturing(self, capture):
+        """With the general check off, the body is read only for the route checks, when there are any."""
+        from .route_risks import observer_for
+
+        observed = self.policy.mode == "off" and (
+            self.reviews or observer_for(self.injection_risk_mode, self.manifest_path, "/", schema_mode="off"))
+        return {"observer": capture} if observed else {"evaluator": capture}
+
     def capture_wsgi(self, request, *, django=False):
         captured = [b"", None]
 
-        def capture(query, body):
+        def capture(query, body, _type=None):
             captured[:] = [query, body]
             return None
 
-        finding = inspect_wsgi_request(request, self.policy, django=django, evaluator=capture)
+        finding = inspect_wsgi_request(request, self.policy, django=django, **self._capturing(capture))
         query = captured[0]
         if isinstance(query, str):
             query = query.encode("utf-8", errors="replace")
@@ -567,11 +579,11 @@ class CSVPipeline:
     async def capture_asgi(self, request):
         captured = [request.scope.get("query_string", b""), None]
 
-        def capture(query, body):
+        def capture(query, body, _type=None):
             captured[:] = [query, body]
             return None
 
-        finding = await inspect_asgi_request(request, self.policy, evaluator=capture)
+        finding = await inspect_asgi_request(request, self.policy, **self._capturing(capture))
         return captured[0], captured[1], bool(finding)
 
 

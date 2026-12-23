@@ -35,7 +35,6 @@ public final class RouteSchemaCore {
     private static final Logger LOGGER = Logger.getLogger("com.aiwaf.route_schema");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Map<String, Schemas> CACHE = new ConcurrentHashMap<>();
-    private static final int MAX_ITEMS = 512;
     /** The general check's rules a cleared input only logs: the ones that fire on prose and code snippets. */
     public static final Set<String> RELAXED_RULES = Set.of("sql_function", "sql_comment", "sql_breakout_numeric");
     public static final Set<String> INPUT_TYPES = Set.of("int", "float", "bool", "uuid", "text");
@@ -128,9 +127,7 @@ public final class RouteSchemaCore {
         } else if (value.isArray()) {
             String itemPath = path + "[]";
             Set<String> keys = nested.get(itemPath);
-            int seen = 0;
             for (JsonNode item : value) {
-                if (++seen > 256) break;
                 if (!item.isObject()) continue;
                 for (Map.Entry<String, JsonNode> child : item.properties()) {
                     String childPath = itemPath + "." + child.getKey();
@@ -166,14 +163,14 @@ public final class RouteSchemaCore {
         String delimiter = "\r\n" + text.substring(0, lineEnd);
         List<Field> fields = new ArrayList<>();
         int at = lineEnd + 2;
-        while (at < text.length() && fields.size() < MAX_ITEMS) {
+        while (at < text.length()) {
             int end = text.indexOf(delimiter, at);
             if (end < 0) end = text.length();
             String chunk = text.substring(at, end);
             int split = chunk.indexOf("\r\n\r\n");
             String headers = split < 0 ? chunk : chunk.substring(0, split);
             String name = MultipartPreview.param(headers, "name");
-            boolean file = MultipartPreview.param(headers, "filename") != null || MultipartPreview.param(headers, "filename*") != null;
+            boolean file = MultipartPreview.file(headers);
             if (name != null && !name.isEmpty()) {
                 String content = split < 0 ? "" : chunk.substring(split + 4);
                 fields.add(new Field(inputName(name), file ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : TextNode.valueOf(content), name));
@@ -209,9 +206,7 @@ public final class RouteSchemaCore {
             };
         }
         if (value.isArray()) {
-            int count = 0;
             for (JsonNode item : value) {
-                if (++count > MAX_ITEMS) break;
                 if (item.isObject() || !fits(kind, item)) return false;
             }
             return true;
@@ -223,6 +218,12 @@ public final class RouteSchemaCore {
     private static String inputName(String name) {
         int bracket = name.indexOf('[');
         return bracket >= 0 ? name.substring(0, bracket) : name;
+    }
+
+    private static Field formField(String pair) {
+        int equals = pair.indexOf('=');
+        String key = decode(equals >= 0 ? pair.substring(0, equals) : pair);
+        return new Field(inputName(key), TextNode.valueOf(decode(equals >= 0 ? pair.substring(equals + 1) : "")), pair);
     }
 
     private static String decode(String text) {
@@ -355,7 +356,7 @@ public final class RouteSchemaCore {
             List<Field> queryFields = new ArrayList<>();
             if (query != null) {
                 for (Map.Entry<String, ?> entry : query.entrySet()) {
-                    if (queryFields.size() >= MAX_ITEMS || entry.getKey() == null) break;
+                    if (entry.getKey() == null) continue;
                     var values = entry.getValue() instanceof java.util.Collection<?> list ? list : java.util.Collections.singletonList(entry.getValue());
                     for (Object value : values) {
                         queryFields.add(new Field(inputName(entry.getKey()), TextNode.valueOf(value == null ? "" : String.valueOf(value)), entry.getKey()));
@@ -365,36 +366,43 @@ public final class RouteSchemaCore {
             // The body as a form or JSON object; null when it's neither and can't be reviewed.
             List<Field> bodyFields = null;
             boolean multipart = false;
-            ObjectNode json = null;
+            // The object, or each one in a body of several records.
+            List<ObjectNode> json = new ArrayList<>();
             String text = body == null ? "" : body;
-            String start = text.stripLeading();
+            String start = RouteRiskCore.start(text.startsWith("&") ? text.substring(1) : text);
+            boolean document = start.startsWith("{") || start.startsWith("[");
+            // JSON sent as a form is read both ways: see sentAs.
+            boolean both = text.startsWith("&") && document;
+            if (both) text = text.substring(1);
+            // A form can start with a { too, as in {=1&id=2. Lines of JSON aren't one.
+            boolean records = SqlInjectionCore.allRecords(start);
+            // A leading & marks a body sent as a form: see sentAs.
+            boolean form = text.startsWith("&") || text.contains("=") && !start.startsWith("<") && !start.startsWith("-")
+                    && !records && !(document && RouteRiskCore.wholeJson(start));
             if (text.isBlank()) {
                 bodyFields = List.of();
-            } else if (start.startsWith("{")) {
-                try {
-                    if (JSON.readTree(text) instanceof ObjectNode object) {
-                        json = object;
-                        bodyFields = new ArrayList<>();
-                        for (Map.Entry<String, JsonNode> entry : object.properties()) bodyFields.add(new Field(entry.getKey(), entry.getValue(), entry.getKey()));
-                    }
-                } catch (Exception ex) {
-                    bodyFields = null;
+            } else if ((document || records) && !form) {
+                for (JsonNode record : SqlInjectionCore.records(start)) {
+                    if (!(record instanceof ObjectNode object)) continue;
+                    json.add(object);
+                    if (bodyFields == null) bodyFields = new ArrayList<>();
+                    for (Map.Entry<String, JsonNode> entry : object.properties()) bodyFields.add(new Field(entry.getKey(), entry.getValue(), entry.getKey()));
                 }
             } else if (multipartFields(text) != null) {
                 bodyFields = multipartFields(text);
                 multipart = true;
-            } else if (text.contains("=") && !start.startsWith("[") && !start.startsWith("<") && !start.startsWith("-")) {
+            } else if (form) {
                 bodyFields = new ArrayList<>();
                 for (String pair : text.split("&")) {
-                    if (pair.isEmpty() || bodyFields.size() >= MAX_ITEMS) continue;
-                    int equals = pair.indexOf('=');
-                    String key = decode(equals >= 0 ? pair.substring(0, equals) : pair);
-                    bodyFields.add(new Field(inputName(key), TextNode.valueOf(decode(equals >= 0 ? pair.substring(equals + 1) : "")), pair));
+                    if (!pair.isEmpty()) bodyFields.add(formField(pair));
                 }
             }
+            List<Field> also = new ArrayList<>();
+            for (String pair : both && !form ? RouteRiskCore.laterPairs(text) : List.<String>of()) also.add(formField(pair));
             List<Field> all = new ArrayList<>(queryFields);
             int inQuery = all.size();
             if (bodyFields != null) all.addAll(bodyFields);
+            all.addAll(also);
             for (int index = 0; index < all.size(); index++) {
                 Field field = all.get(index);
                 // Each value against its own location's type: the query's, or the body's.
@@ -413,8 +421,8 @@ public final class RouteSchemaCore {
                     }
                 }
                 // Keys inside an object-valued input whose keys init knows, as user.role.
-                if (json != null) {
-                    for (Map.Entry<String, JsonNode> entry : json.properties()) {
+                for (ObjectNode object : json) {
+                    for (Map.Entry<String, JsonNode> entry : object.properties()) {
                         Set<String> keys = route.nested().get(entry.getKey());
                         if (keys != null && entry.getValue() instanceof ObjectNode inner) {
                             for (Map.Entry<String, JsonNode> sub : inner.properties()) {
@@ -429,7 +437,8 @@ public final class RouteSchemaCore {
                     }
                 }
                 List<Field> pairs = new ArrayList<>(queryFields);
-                if (bodyFields != null && json == null) pairs.addAll(bodyFields);
+                pairs.addAll(also);
+                if (bodyFields != null && json.isEmpty()) pairs.addAll(bodyFields);
                 for (Field field : pairs) {
                     String[] split = bracketKey(field.raw());
                     if (split == null) continue;
@@ -440,6 +449,8 @@ public final class RouteSchemaCore {
             }
             // A multipart body can't be rebuilt without the parts the schema clears.
             if (found == null || !RELAXED_RULES.contains(found) || !route.complete() || route.unnamedRisk() || bodyFields == null || multipart) return null;
+            // Nor can a body that parsers read in more ways than one.
+            if (both || !json.isEmpty() && !RouteRiskCore.wholeJson(start) || form && "{[<-".indexOf(start.concat(" ").charAt(0)) >= 0) return null;
             // A finding from headers or the path isn't the query's or body's to clear.
             if (SqlInjectionCore.inspectQueryAndBody(query, body, budget) == null) return null;
             Map<String, Object> keptQuery = new LinkedHashMap<>();
@@ -449,7 +460,7 @@ public final class RouteSchemaCore {
                 if (!cleared) keptQuery.put(field.raw(), query.get(field.raw()));
             }
             String keptBody;
-            if (json != null) {
+            if (!json.isEmpty()) {
                 ObjectNode kept = JSON.createObjectNode();
                 for (Field field : bodyFields) {
                     Boolean cleared = cleared(route, field, budget);
@@ -538,25 +549,14 @@ public final class RouteSchemaCore {
         String finding = found == null ? null : found.rule();
         if (found != null && found.source().equals("headers")) return finding;
         try {
-            String mode = config == null || config.routeSchemaMode == null ? "off" : config.routeSchemaMode.trim().toLowerCase(Locale.ROOT);
-            if (!config.pathManifestEnabled || !(mode.equals("enforce") || mode.equals("monitor"))) return finding;
-            String location = config.pathManifestPath == null || config.pathManifestPath.isBlank()
-                    ? PathManifestCore.DEFAULT_MANIFEST_PATH : config.pathManifestPath;
-            List<String> allow = config.strictInputs ? List.copyOf(config.strictInputsAllow == null ? List.of() : config.strictInputsAllow) : null;
-            List<String> exempt = List.copyOf(config.strictInputsExempt == null ? List.of() : config.strictInputsExempt);
-            Schemas schemas = CACHE.computeIfAbsent(location + "\u0000" + allow + "\u0000" + exempt, key -> {
-                Map<String, Object> manifest = PathManifestCore.loadManifest(Path.of(location));
-                if (allow == null || manifest == null) return new Schemas(manifest);
-                Map<String, Object> strict = new LinkedHashMap<>(manifest);
-                strict.put("strict_inputs", Map.of("allow", allow, "exempt", exempt));
-                return new Schemas(strict);
-            });
-            if (!schemas.hasInputs()) return finding;
-            String body = config.requestBodyInspectionEnabled ? request.bodyPreview() : null;
+            String mode = mode(config);
+            Schemas schemas = schemas(config);
+            if (schemas == null) return finding;
+            String body = config.requestBodyInspectionEnabled ? sentBody(request) : null;
             String rule = "payload_inspection_limit".equals(finding) ? null : finding;
             Review review = found != null && found.source().equals("path")
-                    ? (rule == null ? null : schemas.reviewPath(request.path(), config.requestBodyInspectionBytes, rule))
-                    : schemas.review(request.method(), request.path(), request.parameterValues(), body, config.requestBodyInspectionBytes, rule);
+                    ? (rule == null ? null : reviewPath(schemas, request, config.requestBodyInspectionBytes, rule))
+                    : schemas.review(request.method(), request.routePath(), request.parameterValues(), body, config.requestBodyInspectionBytes, rule);
             if (review == null) return finding;
             Map<String, String> line = new LinkedHashMap<>();
             line.put("event", "aiwaf.route_schema");
@@ -579,5 +579,69 @@ public final class RouteSchemaCore {
         } catch (Exception ex) {
             return finding;
         }
+    }
+
+    private static String mode(AiwafConfig config) {
+        return config == null || config.routeSchemaMode == null ? "off" : config.routeSchemaMode.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** The saved inputs to review requests against, or null when there are none or the review is off. */
+    private static Schemas schemas(AiwafConfig config) {
+        String mode = mode(config);
+        if (!(mode.equals("enforce") || mode.equals("monitor")) || !config.pathManifestEnabled) return null;
+        String location = config.pathManifestPath == null || config.pathManifestPath.isBlank()
+                ? PathManifestCore.DEFAULT_MANIFEST_PATH : config.pathManifestPath;
+        List<String> allow = config.strictInputs ? List.copyOf(config.strictInputsAllow == null ? List.of() : config.strictInputsAllow) : null;
+        List<String> exempt = List.copyOf(config.strictInputsExempt == null ? List.of() : config.strictInputsExempt);
+        Schemas schemas = CACHE.computeIfAbsent(location + "\u0000" + allow + "\u0000" + exempt, key -> {
+            Map<String, Object> manifest = PathManifestCore.loadManifest(Path.of(location));
+            if (allow == null || manifest == null) return new Schemas(manifest);
+            Map<String, Object> strict = new LinkedHashMap<>(manifest);
+            strict.put("strict_inputs", Map.of("allow", allow, "exempt", exempt));
+            return new Schemas(strict);
+        });
+        return schemas.hasInputs() ? schemas : null;
+    }
+
+    /** Whether requests are reviewed against saved inputs, whatever the general check's mode is. */
+    static boolean active(AiwafConfig config) {
+        try {
+            return schemas(config) != null;
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * A body sent as a form, marked with a leading & so that review reads it as one, though it starts
+     * with < or - as XML and multipart forms do. JSON sent with a form's type is read as JSON,
+     * and with an & both ways.
+     */
+    static String sentAs(String type, String body) {
+        if (body == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/x-www-form-urlencoded")) return body;
+        String start = body.strip();
+        boolean json = start.startsWith("{") || start.startsWith("[");
+        return start.isEmpty() || json && !body.contains("&") ? body : "&" + body;
+    }
+
+    /** The request's body, as sentAs marks it. */
+    static String sentBody(AiwafRequest request) {
+        String type = request.headers() == null ? "" : request.headers().entrySet().stream()
+                .filter(header -> "content-type".equalsIgnoreCase(header.getKey()) && header.getValue() != null)
+                .map(Map.Entry::getValue).findFirst().orElse("");
+        return sentAs(type, request.bodyPreview());
+    }
+
+    /** Whether a rule comes from a route's saved inputs: routeSchemaMode decides on it, not sqlInjectionMode. */
+    static boolean ownRule(String rule) {
+        return "schema_type_mismatch".equals(rule) || "schema_unexpected_input".equals(rule);
+    }
+
+    private static Review reviewPath(Schemas schemas, AiwafRequest request, int budget, String rule) {
+        Review review = schemas.reviewPath(request.pathInContext(), budget, rule);
+        if (review != null) return review;
+        // What the lookup left out, as ;a=b, isn't reviewed, so it can't be cleared.
+        review = schemas.reviewPath(request.routePath(), budget, rule);
+        return review == null || review.action().equals("relax") ? null : review;
     }
 }

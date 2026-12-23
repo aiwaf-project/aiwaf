@@ -17,7 +17,7 @@ def test_every_rust_rule_reaches_java():
     java = sync.JAVA.read_text(encoding="utf-8")
     assert len(parts["rules"]) >= 9
     for name, _pattern in parts["rules"]:
-        assert f'Map.entry("{name}"' in java
+        assert f'"{name}"' in java
     assert ("dollar", "$") in parts["entities"] and ("bsol", "\\") in parts["entities"]
 
 

@@ -126,6 +126,10 @@ class SqlTokenizerCoreTest {
         assertNotNull(SqlInjectionCore.inspect(withHeaders(Map.of("Referer", "https://example.com/post/1%20OR%201=1"), ""), config));
         assertNull(SqlInjectionCore.inspect(withHeaders(Map.of("Content-Type", "text/plain; x=' OR 1=1--"), ""), config));
         assertEquals("sql_breakout_numeric", SqlInjectionCore.inspectPath("/post/1234%20OR%201=1", 65536));
+        for (String padding : new String[]{"/a".repeat(256), "/".repeat(256)}) {
+            assertEquals("sql_breakout_numeric", SqlInjectionCore.inspectPath(padding + "/1234%20OR%201=1", 65536));
+            assertNull(SqlInjectionCore.inspectPath(padding + "/b", 65536));
+        }
         assertNotNull(SqlInjectionCore.inspectPath("/get/if(now()=sysdate(),sleep(/*comment*/12),0)/", 65536));
         for (String path : List.of("/", "/api/v1/orders/123", "/users/o'reilly", "/blog/union-select-committee",
                 "/c++/tutorial", "/cart;jsessionid=8F1A2B3C", "/orders?id=1 OR 1=1")) {

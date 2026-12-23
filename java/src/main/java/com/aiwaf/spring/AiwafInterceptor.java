@@ -26,6 +26,13 @@ public final class AiwafInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
+        AiwafDecision listed = engine.evaluateBlocklist(ServletRequestMapper.clientIp(request, engine.config()));
+        if (listed != null) {
+            // Refused before the body is read, which a blocked client could send slowly.
+            java.io.IOException close = ServletRequestMapper.refuseUnread(request, response, listed.statusCode(), listed.reason());
+            if (close != null) throw close;
+            return false;
+        }
         AiwafRequest mapped = ServletRequestMapper.from(request, java.util.Set.of(), engine.config());
         Set<String> disabled = new HashSet<>();
         for (String middleware : MIDDLEWARES) {

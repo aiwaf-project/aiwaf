@@ -220,7 +220,7 @@ class NativeAIWAFMiddleware:
         ip = extract_ip_from_django_request(request)
         lookup = self.country_lookup
         query, body, exhausted = self.pipeline.capture_wsgi(request, django=True)
-        ctx, status, payload = self.pipeline.begin(ip=ip, path=request.path, method=request.method,
+        ctx, status, payload = self.pipeline.begin(ip=ip, path=request.path, route_paths=(request.path_info, request.path), method=request.method,
             headers={k: str(v) for k, v in request.META.items() if k.startswith("HTTP_") or k in {"CONTENT_TYPE", "CONTENT_LENGTH", "SERVER_PROTOCOL"}},
             query=query, body=body, exists=exists, methods=methods, endpoint=endpoint,
             country=(fact_value(lookup, ip) if lookup else lookup_country(ip, cache_prefix=self.geo_cache[0], cache_seconds=self.geo_cache[1])) if self.pipeline.needs_country else "", exhausted=exhausted,

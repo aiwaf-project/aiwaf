@@ -18,6 +18,7 @@ public class DbStorage implements StorageBackend {
     private static final Logger logger = Logger.getLogger(DbStorage.class.getName());
     private static final ObjectMapper mapper = new ObjectMapper();
     private final String dbUrl;
+    private volatile boolean tableReady;
 
     public DbStorage(String filePath) {
         File f = new File(filePath);
@@ -30,18 +31,34 @@ public class DbStorage implements StorageBackend {
     }
 
     private void initTable() {
-        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute("CREATE TABLE IF NOT EXISTS kv_store (" +
-                         "key TEXT PRIMARY KEY, " +
-                         "value TEXT NOT NULL, " +
-                         "expires_at REAL)");
+        try (Connection conn = getConnection()) {
+            // getConnection makes the table; one that can't be made now is tried again on each use.
         } catch (SQLException e) {
             logger.log(Level.SEVERE, "Failed to initialize DB storage table", e);
         }
     }
 
+    private static void createTable(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS kv_store (" +
+                         "key TEXT PRIMARY KEY, " +
+                         "value TEXT NOT NULL, " +
+                         "expires_at REAL)");
+        }
+    }
+
     private Connection getConnection() throws SQLException {
-        return DriverManager.getConnection(dbUrl);
+        Connection conn = DriverManager.getConnection(dbUrl);
+        if (!tableReady) {
+            try {
+                createTable(conn);
+                tableReady = true;
+            } catch (SQLException e) {
+                conn.close();
+                throw e;
+            }
+        }
+        return conn;
     }
 
     private void cleanupExpired(Connection conn) throws SQLException {

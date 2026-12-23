@@ -35,6 +35,7 @@ _DEFAULT_QUERY_KEYS = extract_query_keys_from_fastapi_request
 
 
 from aiwaf.core.route_risks import observer_for
+from ..csv_pipeline import route_paths
 
 
 class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
@@ -138,7 +139,7 @@ class IPAndKeywordBlockMiddleware(BaseHTTPMiddleware):
         observer = observer_for(
             cfg.get('AIWAF_INJECTION_RISK_MODE') if has_config else None,
             (cfg.get('AIWAF_PATH_MANIFEST') or cfg.get('path_manifest') or cfg.get('PATH_MANIFEST')) if has_config else None,
-            request.url.path, request.method,
+            route_paths(request.scope), request.method,
             cfg.get('AIWAF_ROUTE_SCHEMA_MODE') if has_config else None,
             cfg.get('AIWAF_STRICT_INPUTS') if has_config else None,
             cfg.get('AIWAF_STRICT_INPUTS_ALLOW') if has_config else None,

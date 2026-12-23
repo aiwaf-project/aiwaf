@@ -47,7 +47,7 @@ final class ParameterListsCore {
             String file = config.pathManifestPath == null || config.pathManifestPath.isBlank()
                     ? PathManifestCore.DEFAULT_MANIFEST_PATH : config.pathManifestPath;
             List<Route> routes = CACHE.computeIfAbsent(file, ParameterListsCore::load);
-            String path = request.path() == null || request.path().isEmpty() ? "/" : request.path();
+            String path = request.routePath();
             String method = request.method() == null ? "" : request.method().toUpperCase(Locale.ROOT);
             for (Route route : routes) if (route.pattern().pattern().matcher(path).matches()) {
                 declared = route.methods().getOrDefault(method, Map.of());

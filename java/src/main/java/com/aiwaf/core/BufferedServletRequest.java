@@ -15,6 +15,7 @@ import java.util.Locale;
 
 public final class BufferedServletRequest extends HttpServletRequestWrapper {
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final java.util.logging.Logger LOGGER = java.util.logging.Logger.getLogger("com.aiwaf.body");
     private final byte[] body;
 
     private BufferedServletRequest(HttpServletRequest request, byte[] body) {
@@ -23,30 +24,46 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
     }
 
     public static Result prepare(HttpServletRequest request, AiwafConfig config) throws IOException {
+        return prepare(request, config, () -> false);
+    }
+
+    /** exempt says whether the engine leaves the request's body unchecked. It's asked only about a form. */
+    public static Result prepare(HttpServletRequest request, AiwafConfig config,
+                                 java.util.function.BooleanSupplier exempt) throws IOException {
         int max = Math.max(1, config.maxRequestBodyBytes);
         long declared = request.getContentLengthLong();
         if (declared > max) return new Result(request, "", true);
 
         String contentType = request.getContentType() == null ? "" : request.getContentType().toLowerCase(Locale.ROOT);
-        if (config.requestBodyInspectionEnabled && contentType.startsWith("multipart/form-data") && declared >= 0) {
+        String media = contentType.split(";", 2)[0].trim();
+        boolean multipart = media.equals("multipart/form-data");
+        boolean form = multipart || media.equals("application/x-www-form-urlencoded");
+        if (form && declared < 0) return new Result(request, "", true);
+        if (!config.requestBodyInspectionEnabled) return new Result(request, "", false);
+        if (multipart) {
             // The container parses the form, and the payload check reads its parts.
-            return new Result(request, MultipartPreview.of(request, config.requestBodyInspectionBytes), false);
+            String preview = MultipartPreview.of(request, config.requestBodyInspectionBytes);
+            if (!preview.isEmpty()) return new Result(request, preview, false);
+        } else if (form) {
+            request.getParameterMap();
         }
-        // Only a form the container parses into parameters is left to it. Any other body, other
-        // multipart types included, is read and checked here: an endpoint taking the raw body
-        // (@RequestBody String) accepts it whatever its type says.
-        if (!config.requestBodyInspectionEnabled || contentType.startsWith("multipart/form-data")
-                || contentType.startsWith("application/x-www-form-urlencoded")) {
-            if (declared < 0 && (contentType.startsWith("multipart/form-data")
-                    || contentType.startsWith("application/x-www-form-urlencoded"))) {
-                return new Result(request, "", true);
-            }
-            return new Result(request, "", false);
-        }
+        if (form && exempt.getAsBoolean()) return new Result(request, "", false);
+        // A form the container parsed into parameters or parts leaves nothing to read. Any other body
+        // is read and checked here, whatever its type says: Tomcat parses a form only when it's a POST,
+        // and parts only for a servlet with a multipart config, and the application reads the rest.
 
-        byte[] bytes = request.getInputStream().readNBytes(max + 1);
+        byte[] bytes;
+        try {
+            bytes = request.getInputStream().readNBytes(max + 1);
+        } catch (IOException ex) {
+            if (multipart) return new Result(request, "", false);
+            throw ex;
+        }
+        // The container read the form and refused it, as one over the servlet's limits. The application
+        // gets that error from getParts, and nothing of the form.
+        if (multipart && bytes.length < declared) return new Result(request, "", false);
         if (bytes.length > max) return new Result(request, "", true);
-        if ("block".equals(config.sqlInjectionMode) && bytes.length > config.requestBodyInspectionBytes) {
+        if (!multipart && "block".equals(config.sqlInjectionMode) && bytes.length > config.requestBodyInspectionBytes) {
             return new Result(request, "", true);
         }
         BufferedServletRequest wrapped = new BufferedServletRequest(request, bytes);
@@ -57,8 +74,29 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
         if (!encoding.isEmpty() && !encoding.equals("identity")) {
             byte[] inflated = encoding.equals("gzip") || encoding.equals("x-gzip") || encoding.equals("deflate")
                     ? RceCore.inflate(bytes, config.requestBodyInspectionBytes + 1) : null;
-            if (inflated == null || inflated.length > config.requestBodyInspectionBytes) return new Result(request, "", true);
+            if (inflated == null || inflated.length > config.requestBodyInspectionBytes) {
+                return form ? unreadable(wrapped, config) : new Result(request, "", true);
+            }
             inspected = inflated;
+        }
+        if (form) {
+            if (inspected.length == 0) return new Result(wrapped, "", false);
+            if (!multipart && MarkupCore.charsets(contentType).stream().anyMatch(BodyCharset::known)) {
+                java.util.List<String> readings = MarkupCore.unreadableCharset(contentType, true) ? null : BodyCharset.formReadings(contentType, inspected);
+                return readings == null ? unreadable(wrapped, config) : new Result(wrapped, flagged(readings, contentType, config), false);
+            }
+            if (MarkupCore.unreadableCharset(contentType, false)) return unreadable(wrapped, config);
+            // The query string's parameters count towards the same limit.
+            int query = request.getQueryString() == null ? 0 : request.getQueryString().length();
+            int room = config.requestBodyInspectionBytes - query;
+            String preview = multipart
+                    ? MultipartPreview.read(request.getContentType(), inspected, room, false)
+                    : new String(inspected, 0, Math.min(inspected.length, config.requestBodyInspectionBytes), StandardCharsets.UTF_8);
+            if (preview != null) return new Result(wrapped, preview, false);
+            Result result = unreadable(wrapped, config);
+            // Passed on in monitor mode, so what fits is still checked.
+            String partial = result.tooLarge() ? null : MultipartPreview.read(request.getContentType(), inspected, room, true);
+            return partial == null ? result : new Result(wrapped, partial, false);
         }
         // A body in a character set that hides an attack can't be checked. JSON and XML readers tell
         // UTF-16 and UTF-32 by their bytes, whatever the header says, so the check does too.
@@ -66,6 +104,15 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
         if (inspected.length > 0 && MarkupCore.unreadableCharset(contentType, true)
                 || inspected.length > 3 && (inspected[0] & 0xff) == 0x4c && (inspected[1] & 0xff) == 0x6f && (inspected[2] & 0xff) == 0xa7) {
             return new Result(request, "", true);
+        }
+        java.util.List<String> readings = BodyCharset.readings(contentType, inspected);
+        if (readings == null) {
+            if (MarkupCore.charsets(contentType).stream().anyMatch(BodyCharset::known)) return new Result(request, "", true);
+            // Only its XML declaration names one, which the engine refuses by its mode and exemptions.
+            readings = java.util.List.of();
+        }
+        if (!readings.isEmpty() && RceCore.classifyBinary(inspected) == null) {
+            return new Result(wrapped, flagged(readings, contentType, config), false);
         }
         Charset charset = charset(request);
         Charset detected = MarkupCore.unicode(inspected);
@@ -91,6 +138,24 @@ public final class BufferedServletRequest extends HttpServletRequestWrapper {
                 ? java.util.Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(inspected, Math.min(previewLength, 12000)))
                 : new String(inspected, 0, previewLength, charset);
         return new Result(wrapped, preview, false);
+    }
+
+    /** A form that can't be checked: refused, or in monitor mode logged and passed on. */
+    private static Result unreadable(BufferedServletRequest form, AiwafConfig config) {
+        // Read only for the route checks.
+        if ("off".equals(config.sqlInjectionMode)) return new Result(form, "", false);
+        if (!"monitor".equals(config.sqlInjectionMode)) return new Result(form, "", true);
+        RuntimeTelemetry.count("request_inspection", "monitor");
+        LOGGER.warning("AIWAF couldn't check a form body, and passed it on in monitor mode.");
+        return new Result(form, "", false);
+    }
+
+    /** The check takes one text: the reading with a finding, or else the decoded body. */
+    private static String flagged(java.util.List<String> readings, String contentType, AiwafConfig config) {
+        return readings.stream()
+                .filter(text -> SqlInjectionCore.inspectQueryAndBody(null, text,
+                        BodyCharset.budget(contentType, text, config.requestBodyInspectionBytes)) != null)
+                .findFirst().orElse(readings.get(0));
     }
 
     private static boolean hasZeroByte(byte[] bytes) {

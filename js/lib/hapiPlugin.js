@@ -3,6 +3,7 @@ const { version } = require('../package.json');
 
 function createExpressLikeResponse(h, rawRes) {
   const res = {
+    raw: rawRes,
     locals: {},
     on: (...args) => rawRes.on(...args),
     get statusCode() {
@@ -69,15 +70,25 @@ module.exports = {
         req[DEFER_BODY] = true;
         req.body = undefined; req.query = undefined;
         const res = createExpressLikeResponse(h, request.raw.res);
+        req.aiwafResponse = res;
         let failure = null;
         // An async uuidResolver makes the native middleware return a promise.
         await native(req, res, error => { if (error) failure = error; });
         if (failure) throw failure;
         return res._handled ? res.toResponse().takeover() : h.continue;
       });
-      server.ext('onPreHandler', (request,h) => {
-        request.raw.req.auth = request.auth;
-        const finding=native.inspectBody(request.raw.req,request.payload);
+      server.ext('onPreHandler', async (request,h) => {
+        const req = request.raw.req;
+        req.auth = request.auth;
+        const { parse, decoders, output } = request.route.settings.payload || {};
+        // The path is hapi's own, except in a parsed form, whose fields the client names.
+        const saved = output === 'file' && !(parse === true && request.mime === 'multipart/form-data');
+        const finding = await native.inspectBody(req, request.payload, { response: req.aiwafResponse, file: saved ? request.payload?.path : undefined,
+          inflated: !!parse && Object.hasOwn(decoders || {}, req.headers['content-encoding'] || '') });
+        // The handler, which would delete the file, never runs.
+        if (finding && saved && request.payload?.path) {
+          try { require('fs').rmSync(request.payload.path, { force: true }); } catch (_) { /* refused all the same */ }
+        }
         return finding ? h.response({error:finding.rule}).code(finding.status).takeover() : h.continue;
       });
       server.events.once('stop', () => native.close());

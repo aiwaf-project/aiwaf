@@ -1,7 +1,7 @@
 const path = require('path');
 const db = require('../utils/db');
 const csvStore = require('./csvStore');
-const { ensureTable, once } = require('./dbTables');
+const { dropRows, ensureTable, link, removals, withKnown } = require('./dbTables');
 const {
   FIRST_BLOCK_SECONDS,
   evaluateReputation,
@@ -14,9 +14,6 @@ const headers = [
   'blocked_at', 'expires_at', 'duration', 'permanent', 'extended_request_info'
 ];
 const csvPath = process.env.AIWAF_BLOCKED_IPS_CSV_PATH || path.join('logs', 'storage', 'blocked_ips.csv');
-
-let initialized = false;
-let dbAvailable = true;
 
 const schemaColumns = {
   reputation_reason: table => table.string('reputation_reason').defaultTo(''),
@@ -86,27 +83,49 @@ async function ensureDbColumns() {
   }
 }
 
-const start = once(async () => {
-  try {
-    const created = await ensureTable(db, 'blocked_ips', table => {
-      table.increments('id').primary();
-      table.string('ip_address').unique().notNullable();
-      table.string('reason').defaultTo('WAF blocked');
-      table.timestamp('blocked_at').defaultTo(db.fn.now());
-      Object.values(schemaColumns).forEach(addColumn => addColumn(table));
-    });
-    if (!created) await ensureDbColumns();
-    dbAvailable = true;
-  } catch (err) {
-    dbAvailable = false;
-  }
+// The database's active blocks as this process last saw them, so a database that can't be read for a
+// while doesn't let them through. Bounded: past MAX_KNOWN the oldest are dropped.
+const MAX_KNOWN = 10000;
+const known = new Map();
+const removed = removals(db, 'blocked_ips');
 
-  initialized = true;
-});
+function know(row) {
+  known.delete(row.ip_address);
+  if (!isActive(row)) return;
+  if (known.size >= MAX_KNOWN) known.delete(known.keys().next().value);
+  known.set(row.ip_address, row);
+}
+
+let loadedAt = 0;
+
+const database = link(async working => {
+  const created = await ensureTable(db, 'blocked_ips', table => {
+    table.increments('id').primary();
+    table.string('ip_address').unique().notNullable();
+    table.string('reason').defaultTo('WAF blocked');
+    table.timestamp('blocked_at').defaultTo(db.fn.now());
+    Object.values(schemaColumns).forEach(addColumn => addColumn(table));
+  });
+  if (!created) await ensureDbColumns();
+  const since = loadedAt;
+  loadedAt = Date.now() / 1000;
+  if (working) {
+    // Every row would hold up requests for a moment on a long blocklist; those looked up are current.
+    (await db('blocked_ips').where('blocked_at', '>=', since - 60).limit(MAX_KNOWN)).forEach(row => know(normalizeRow(row)));
+    return;
+  }
+  // Expired rows are left out, or they could take the place of older blocks that still hold. Rows
+  // without a reputation_reason are from the earlier format, and permanent.
+  const rows = created ? [] : await db('blocked_ips').select('*').where(query => query
+    .where('permanent', true).orWhereNull('expires_at').orWhere('expires_at', 0)
+    .orWhere('expires_at', '>', Date.now() / 1000).orWhereNull('reputation_reason').orWhere('reputation_reason', ''))
+    .orderBy('blocked_at', 'desc').limit(MAX_KNOWN);
+  known.clear();
+  rows.reverse().forEach(row => know(normalizeRow(row)));
+}, { csvPath, apply: applyChanges, applied: leaveCsv, forget });
 
 async function initialize() {
-  if (!initialized) await start();
-  return dbAvailable;
+  return database.ready();
 }
 
 function csvRows() {
@@ -136,26 +155,100 @@ async function rawRow(ip) {
   const normalizedIp = String(ip || '').trim();
   if (await initialize()) {
     try {
-      const row = await db('blocked_ips').where('ip_address', normalizedIp).first();
-      return row ? normalizeRow(row) : null;
+      const found = await db('blocked_ips').where('ip_address', normalizedIp).first();
+      const row = found ? normalizeRow(found) : null;
+      if (row) know(row); else known.delete(normalizedIp);
+      return row;
     } catch (err) {
-      dbAvailable = false;
+      database.failed();
     }
   }
-  return csvRow(normalizedIp);
+  const saved = csvRow(normalizedIp);
+  const seen = known.get(normalizedIp);
+  return seen && (!saved || seen.blocked_at > saved.blocked_at) ? seen : saved;
 }
 
-async function saveRow(row) {
-  if (dbAvailable) {
+async function insertRows(rows) {
+  const payloads = rows.map(row => {
+    // Only the table's columns: an imported row can have others.
+    const stored = serializeRow(row);
+    return Object.fromEntries(headers.filter(name => name !== 'id' && stored[name] !== undefined).map(name => [name, stored[name]]));
+  });
+  await db('blocked_ips').insert(payloads).onConflict('ip_address').merge();
+  rows.forEach(know);
+}
+
+async function without(ip) {
+  if (!csvRow(ip)) return false;
+  return csvStore.updateRows(csvPath, headers, current => {
+    const rows = current.map(normalizeRow);
+    const filtered = rows.filter(row => row.ip_address !== ip);
+    return { rows: filtered.map(serializeRow), result: filtered.length !== rows.length };
+  });
+}
+
+const older = (row, at) => !(toTimestamp(row.blocked_at) > at / 1000);
+
+function forget({ key, row, at }) {
+  if (row) return;
+  for (const ip of key === '*' ? [...known.keys()] : [key]) if (known.has(ip) && older(known.get(ip), at)) known.delete(ip);
+}
+
+// Stores changes made during an outage: { ip, row } for a block, { ip } for an unblock, and
+// { key: '*' } for a clear, which comes first. replace marks a block meant to replace a permanent
+// one. What another process did there later stays, as does a
+// permanent block. Read and written in batches: until it's done, other workers miss these blocks.
+async function applyChanges(changes) {
+  const remove = async ips => {
+    for (let i = 0; i < ips.length; i += 500) await db('blocked_ips').whereIn('ip_address', ips.slice(i, i + 500)).del();
+    ips.forEach(ip => known.delete(ip));
+  };
+  const clear = changes.find(change => change.key === '*');
+  if (clear) {
+    await removed.record(['*'], clear.at);
+    const rows = await db('blocked_ips').select('ip_address', 'blocked_at');
+    await remove(rows.filter(found => older(found, clear.at)).map(found => found.ip_address));
+  }
+  const found = new Map((await db('blocked_ips').whereIn('ip_address', changes.map(change => change.ip || '')))
+    .map(row => [row.ip_address, row]));
+  const removedSince = await removed.since(changes.map(change => change.key));
+  const gone = [];
+  const saved = [];
+  for (const { ip, row, at, replace } of changes.filter(change => change.ip)) {
+    const stored = found.get(ip) && normalizeRow(found.get(ip));
+    if (!row) {
+      await removed.record([ip], at);
+      if (!stored || older(found.get(ip), at)) gone.push(ip);
+      continue;
+    }
+    if (removedSince(ip, at)) continue;
+    const block = normalizeRow({ ...row, ip_address: ip });
+    const keep = stored && (stored.blocked_at > block.blocked_at || (!replace && stored.permanent && isActive(stored) && !block.permanent));
+    if (keep) know(stored); else saved.push(block);
+  }
+  await remove(gone);
+  if (saved.length) await insertRows(saved);
+}
+
+// Blocks now in the database leave the CSV file. Nothing waits for it: the file may be locked.
+function leaveCsv(changes) {
+  const moved = new Map(changes.filter(change => change.row).map(change => [change.ip, change.at / 1000]));
+  if (!moved.size) return;
+  csvStore.updateRows(csvPath, headers, current => ({
+    rows: current.filter(row => !(normalizeRow(row).blocked_at <= moved.get(String(row.ip_address).trim())))
+  })).catch(() => {});
+}
+
+async function saveRow(row, replace = false) {
+  if (await initialize()) {
     try {
-      const payload = serializeRow(row);
-      delete payload.id;
-      await db('blocked_ips').insert(payload).onConflict('ip_address').merge();
+      await insertRows([row]);
       return;
     } catch (err) {
-      dbAvailable = false;
+      database.failed();
     }
   }
+  database.later({ key: row.ip_address, ip: row.ip_address, row, replace });
   await csvStore.updateRows(csvPath, headers, current => {
     const rows = current.map(normalizeRow);
     const index = rows.findIndex(item => item.ip_address === row.ip_address);
@@ -220,21 +313,21 @@ module.exports = {
 
   async unblock(ip) {
     const normalizedIp = String(ip || '').trim();
-    const useDb = await initialize();
-    if (useDb) {
+    let deleted = null;
+    if (await initialize()) {
       try {
-        const deleted = await db('blocked_ips').where('ip_address', normalizedIp).del();
-        return deleted > 0;
+        await removed.record([normalizedIp]);
+        deleted = await db('blocked_ips').where('ip_address', normalizedIp).del();
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
-    return csvStore.updateRows(csvPath, headers, current => {
-      const rows = current.map(normalizeRow);
-      const filtered = rows.filter(row => row.ip_address !== normalizedIp);
-      return { rows: filtered.map(serializeRow), result: filtered.length !== rows.length };
-    });
+    const seen = known.delete(normalizedIp);
+    if (deleted === null) database.later({ key: normalizedIp, ip: normalizedIp });
+    // Also when the database has it: a row left in the file would apply in the next outage.
+    const dropped = await dropRows(deleted !== null, csvPath, () => without(normalizedIp));
+    return deleted === null ? dropped || seen : deleted > 0;
   },
 
   async getBlockedIPs({ activeOnly = true } = {}) {
@@ -244,10 +337,10 @@ module.exports = {
       try {
         rows = (await db('blocked_ips').select('*').orderBy('blocked_at', 'desc')).map(normalizeRow);
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
-    rows = rows || csvRows().sort((a, b) => b.blocked_at - a.blocked_at);
+    rows = rows || withKnown(csvRows(), known, 'ip_address').sort((a, b) => b.blocked_at - a.blocked_at);
     return activeOnly ? rows.filter(row => isActive(row)) : rows;
   },
 
@@ -263,7 +356,7 @@ module.exports = {
           .whereNotNull('reputation_reason').whereNot('reputation_reason', '')
           .where('expires_at', '>', 0).where('expires_at', '<=', now).del();
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
     return csvStore.updateRows(csvPath, headers, current => {
@@ -342,7 +435,7 @@ module.exports = {
       row.permanent = !duration;
       row.duration = duration || null;
       row.expires_at = duration ? Number(now) + Number(duration) : null;
-      await saveRow(row);
+      await saveRow(row, true);
       changed += 1;
     }
     return { total: rows.length, changed };
@@ -364,16 +457,21 @@ module.exports = {
   },
 
   async clear() {
-    const useDb = await initialize();
-    if (useDb) {
+    let deleted = null;
+    if (await initialize()) {
       try {
-        return await db('blocked_ips').del();
+        await removed.record(['*']);
+        deleted = await db('blocked_ips').del();
       } catch (err) {
-        dbAvailable = false;
+        database.failed();
       }
     }
 
-    return csvStore.updateRows(csvPath, headers, rows => ({ rows: [], result: rows.length }));
+    known.clear();
+    if (deleted === null) database.later({ key: '*' });
+    const dropped = await dropRows(deleted !== null, csvPath, () => (deleted !== null && !csvRows().length ? 0
+      : csvStore.updateRows(csvPath, headers, rows => ({ rows: [], result: rows.length }))));
+    return deleted ?? dropped;
   },
 
   async initialize() {

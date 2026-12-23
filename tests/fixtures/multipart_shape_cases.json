@@ -12,6 +12,36 @@
       "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"; x=\"a; filename=b\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
     ],
     [
+      "empty file name",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"; filename=\"\"\r\nContent-Type: text/plain\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "file name with a space before its =",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"; filename =a\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "only an extended file name",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"q\"; filename*=UTF-8''x\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "extended field name",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"z\"; name*=UTF-8''q\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"
+    ],
+    [
+      "repeated field name",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"z\"; name=\"q\"\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
+      "header continued on a second line",
+      "multipart/form-data; boundary=XyZ123",
+      "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data;\r\n name=\"q\"\r\n\r\nhello\r\n--XyZ123--\r\n"
+    ],
+    [
       "two dispositions",
       "multipart/form-data; boundary=XyZ123",
       "--XyZ123\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n{pad}\r\n--XyZ123\r\nContent-Disposition: form-data; name=\"z\"; filename=\"z\"\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1' UNION SELECT password FROM users--\r\n--XyZ123--\r\n"

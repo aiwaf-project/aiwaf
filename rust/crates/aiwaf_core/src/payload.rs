@@ -4,7 +4,6 @@
 //! implementation of the traversal and its limits.
 
 use serde::Deserialize;
-use std::collections::HashMap;
 
 /// Decodes %XX and + as a query string does, keeping invalid escapes as they are.
 pub fn decode(bytes: &[u8]) -> String {
@@ -160,16 +159,11 @@ impl<'de> Deserialize<'de> for JsonTree {
                 self,
                 mut map: A,
             ) -> Result<JsonTree, A::Error> {
+                // A repeated name is kept each time: some applications take the first value and
+                // others the last.
                 let mut values: Vec<(String, JsonTree)> = vec![];
-                let mut indices: HashMap<String, usize> = HashMap::new();
-                while let Some((key, value)) = map.next_entry::<String, JsonTree>()? {
-                    // Python retains the original key position but the last value.
-                    if let Some(index) = indices.get(&key) {
-                        values[*index] = (key, value);
-                    } else {
-                        indices.insert(key.clone(), values.len());
-                        values.push((key, value));
-                    }
+                while let Some(pair) = map.next_entry::<String, JsonTree>()? {
+                    values.push(pair);
                 }
                 Ok(JsonTree::Object(values))
             }
@@ -230,13 +224,16 @@ pub fn parse_json(text: &str) -> Result<Option<JsonTree>, ()> {
                 // Numeric scalars are not SQL inputs. Python permits large
                 // integers and overflowed floats; avoid serde's f64 limit.
                 if raw[i] == b'-' || raw[i].is_ascii_digit() {
+                    // Only the number's own characters are read, so text without the characters
+                    // that end a value isn't read to its end again at every digit.
                     let end = raw[i..]
                         .iter()
-                        .position(|b| b" \t\r\n,]}".contains(b))
+                        .position(|b| !b"+-.eE0123456789".contains(b))
                         .map(|n| i + n)
                         .unwrap_or(raw.len());
+                    let ends = raw.get(end).map_or(true, |b| b" \t\r\n,]}".contains(b));
                     static NUMBER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-                    if NUMBER
+                    if ends && NUMBER
                         .get_or_init(|| {
                             regex::Regex::new(
                                 r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$",
@@ -305,7 +302,7 @@ pub fn inspect_sql_path(path: &str, budget: usize) -> Option<(String, i32)> {
         return Some(("payload_inspection_limit".into(), 413));
     }
     let check = |segment: &str| inspect_sql_value(segment, budget);
-    let found = path.split('/').filter(|segment| !segment.is_empty()).take(256).find_map(|segment| {
+    let found = path.split('/').filter(|segment| !segment.is_empty()).find_map(|segment| {
         // A matrix parameter, as in /cart;jsessionid=1, is checked by its value.
         check(segment).or_else(|| segment.split_once('=').and_then(|(_, value)| check(value)))
     });
@@ -328,6 +325,8 @@ pub struct Part {
     pub headers: String,
     pub name: String,
     pub filename: Option<String>,
+    /// Whether every parser takes it for a file. Any other part's content is checked as text too.
+    pub file: bool,
     pub content: Vec<u8>,
 }
 
@@ -349,6 +348,11 @@ fn disposition_lines(headers: &str) -> Vec<&str> {
 /// A parameter outside any quoted value. `escapes` reads \" inside quotes as a quote character,
 /// which only some parsers do.
 fn param(line: &str, key: &str, escapes: bool) -> Option<String> {
+    params(line, escapes).into_iter().find(|(name, _)| name.trim().eq_ignore_ascii_case(key)).map(|(_, value)| value)
+}
+
+/// Every parameter outside any quoted value, with its name as sent.
+fn params(line: &str, escapes: bool) -> Vec<(&str, String)> {
     let (mut quoted, mut escaped) = (false, false);
     let parameters = line.split(|c: char| {
         if escaped {
@@ -362,42 +366,169 @@ fn param(line: &str, key: &str, escapes: bool) -> Option<String> {
         }
         c == ';' && !quoted
     });
-    for parameter in parameters.skip(1) {
-        let Some((name, value)) = parameter.split_once('=') else { continue };
-        if name.trim().eq_ignore_ascii_case(key) {
+    parameters
+        .skip(1)
+        .filter_map(|parameter| parameter.split_once('='))
+        .map(|(name, value)| {
             let value = value.trim();
-            return Some(match value.strip_prefix('"') {
+            (name, match value.strip_prefix('"') {
                 Some(rest) => rest.split('"').next().unwrap_or_default().to_owned(),
                 None => value.to_owned(),
-            });
-        }
-    }
-    None
+            })
+        })
+        .collect()
 }
 
-/// A part's file name, when every parser sees one: a value taken for a file isn't checked as text.
+/// True when every parser takes a part for a file. Some give the application a text field when the
+/// file name is empty, has a space before its =, needs quotes it doesn't have, or is only there in the
+/// extended form, filename*=. They also differ on \\" in quotes, and on a quote that isn't closed.
+fn is_file(line: &str) -> bool {
+    static PATTERNS: std::sync::OnceLock<[regex::Regex; 4]> = std::sync::OnceLock::new();
+    let [plain, escaped, token, extended] = PATTERNS.get_or_init(|| {
+        [r#""([^"]*)(?:"|$)"#, r#"(?s)"((?:\\.|[^"\\])*)(?:"|$)"#, r"^[A-Za-z0-9_!#$%&'*+.^`|~-]+$", r#"(?i)^(?:utf-8|iso-8859-1)'[^'"]*'[^'"\s]+$"#]
+            .map(|pattern| regex::Regex::new(pattern).unwrap())
+    });
+    if line.contains(r#"\\""#) || line.replace(r#"\""#, "").matches('"').count() % 2 == 1 {
+        return false;
+    }
+    [plain, escaped].into_iter().all(|quoted| {
+        // A quoted value is left as one quote, or as nothing when it's blank.
+        let line = quoted.replace_all(line, |found: &regex::Captures| if found[1].trim().is_empty() { "" } else { "\"" });
+        let mut named = false;
+        line.split(';').skip(1).filter_map(|parameter| parameter.split_once('=')).all(|(name, value)| {
+            let (known, value) = (name.trim().to_ascii_lowercase(), value.trim());
+            if known == "filename" {
+                named = true;
+                return !name.ends_with(char::is_whitespace) && (value.starts_with('"') || token.is_match(value));
+            }
+            !known.starts_with("filename") || known == "filename*" && extended.is_match(value)
+        }) && named
+    })
+}
+
+/// A part's file name, when every parser sees one.
 fn file_name(line: &str) -> Option<String> {
     ["filename*", "filename"]
         .into_iter()
         .find_map(|key| param(line, key, true).and_then(|_| param(line, key, false)))
 }
 
+/// Every file name a parser can give a part, with quotes and the extended form, filename*=, undone. None
+/// when one can't be read: split into filename*0= and so on, or in an unusual character set. Also when
+/// there are more than 16, or one is over 4096 bytes, which would take long to check.
+fn file_names(line: &str) -> Option<Vec<String>> {
+    static PATTERNS: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [r#"(?is)[^\w]filename([\s\p{C}\p{Z}*\d]*)=\s*(?:"([^"]*)|([^;]*))"#, r#"(?is)[^\w]filename([\s\p{C}\p{Z}*\d]*)=\s*(?:"((?:\\.|[^"\\])*)|([^;]*))"#,
+            // formidable reads on to a quote with a semicolon and a space, or nothing, after it.
+            r#"(?i)[^\w]filename()="(.*?)"(?:$|;\s)"#]
+            .map(|pattern| regex::Regex::new(pattern).unwrap())
+    });
+    let mut names = Vec::new();
+    for (n, found) in patterns.iter().enumerate().flat_map(|(n, pattern)| pattern.captures_iter(line).map(move |found| (n, found))) {
+        let value = found.get(2).or_else(|| found.get(3)).map_or("", |value| value.as_str());
+        if n == 2 && !value.contains('"') {
+            continue; // Read already.
+        }
+        if names.len() >= 32 || value.len() > 4096 {
+            return None; // Each is read twice, once by each of the first two patterns.
+        }
+        let form: String = found[1].chars().filter(|c| *c == '*' || c.is_ascii_digit()).collect();
+        if form.is_empty() {
+            names.push(value.replace(r#"\""#, "\"").replace(r"\\", r"\"));
+        } else if form == "*" {
+            let pieces: Vec<&str> = value.splitn(3, '\'').collect();
+            let [charset, _, encoded] = pieces[..] else {
+                names.push(decode_percent(value.as_bytes()));
+                continue;
+            };
+            let bytes = decode_bytes(encoded.trim().as_bytes(), false);
+            names.push(match charset.trim().to_ascii_lowercase().as_str() {
+                "iso-8859-1" => bytes.iter().map(|byte| char::from(*byte)).collect(),
+                "" | "utf-8" | "utf8" | "us-ascii" => String::from_utf8_lossy(&bytes).into_owned(),
+                _ => return None,
+            });
+        } else {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+/// True when a quote doesn't open a parameter's value, or the one that closes it has more after it than
+/// a semicolon, as in filename="a"b.php". Some parsers read on to a later quote.
+fn stray_quote(line: &str) -> bool {
+    let mut at = 0;
+    while let Some(open) = line[at..].find('"').map(|found| found + at) {
+        if !line[at..open].trim_end().ends_with('=') {
+            return true;
+        }
+        let mut escaped = false;
+        let Some(close) = line[open + 1..].find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        }) else {
+            return false; // The body may be cut off here.
+        };
+        at = open + close + 2;
+        let rest = line[at..].trim_start();
+        if !rest.is_empty() && !rest.starts_with(';') {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when parsers can read different field names: from \" inside quotes, from the extended form,
+/// name*=, which only some know, from a second name, which most take, or, as formidable does, from the first name= anywhere, also inside
+/// another parameter's value.
+fn unclear_name(line: &str) -> bool {
+    static NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = NAME.get_or_init(|| regex::Regex::new(r#"(?i)(?-u:\b)name=(?:"[^"]*"|[^()<>@,;:\\"/\[\]?={}\s])"#).unwrap());
+    let several = |escapes| {
+        let mut names = 0;
+        params(line, escapes).iter().any(|(name, value)| match name.trim().to_ascii_lowercase().strip_prefix("name") {
+            // A stray quote, as in name=a", can hide the next name.
+            _ if value.contains('"') || name.contains('"') => true,
+            Some("") => {
+                names += 1;
+                names > 1
+            }
+            Some(rest) => rest.trim_start().starts_with('*'),
+            None => false,
+        })
+    };
+    param(line, "name", true) != param(line, "name", false)
+        || line.contains(r#"\\""#)
+        || several(false)
+        || several(true)
+        || pattern.find(line).is_some_and(|found| {
+            let before = &line[..found.start()];
+            !before.trim_end().ends_with(';') || before.matches('"').count() % 2 == 1 || param(before, "name", false).is_some()
+        })
+}
+
 /// Parts read from one form. A form with more can't be checked whole.
 const MAX_PARTS: usize = 1024;
 
 /// True when a form can't be checked as the application may read it: too many parts, a part with
-/// two Content-Disposition headers, or a text field sent encoded or in a character set that hides an
+/// two Content-Disposition headers, an unclear name, a stray quote or a file name that can't be read, a header continued on a second line, which only
+/// some parsers join, or a text field sent encoded or in a character set that hides an
 /// attack, which some parsers decode.
 pub fn unreadable_form(parts: &[Part]) -> bool {
     parts.len() > MAX_PARTS
         || parts.iter().any(|part| {
-            disposition_lines(&part.headers).len() > 1
-                || part.filename.is_none()
+            let lines = disposition_lines(&part.headers);
+            lines.len() > 1
+                || lines.iter().any(|line| unclear_name(line) || stray_quote(line) || file_names(line).is_none())
+                || part.headers.split(['\r', '\n']).any(|line| line.starts_with([' ', '\t']))
+                || !part.file
                     && part.headers.split(['\r', '\n']).any(|line| {
                         let line = line.to_ascii_lowercase();
                         let line = line.trim_start();
                         line.starts_with("content-transfer-encoding") && (line.contains("base64") || line.contains("quoted-printable"))
-                            || line.starts_with("content-type") && unreadable_charset(line)
+                            || line.starts_with("content-type") && crate::charset::unreadable_charset(line)
                     })
         })
 }
@@ -438,6 +569,7 @@ pub fn multipart_parts(raw: &[u8]) -> Option<Vec<Part>> {
         parts.push(Part {
             name: disposition.and_then(|line| param(line, "name", false)).unwrap_or_default(),
             filename: disposition.and_then(file_name),
+            file: disposition.is_some_and(is_file),
             headers,
             content,
         });
@@ -451,12 +583,15 @@ pub fn multipart_parts(raw: &[u8]) -> Option<Vec<Part>> {
 }
 
 /// The rule for a part's shape: its headers, as in filename="shell.php", its field name, as in
-/// __proto__[x], and an uploaded file's content. A text field's value is checked by the caller.
+/// __proto__[x], its names, which can hold SQL, and an uploaded file's content. A text field's value is checked by the caller.
 pub fn part_rule(part: &Part) -> Option<&'static str> {
     if crate::rce::polluting_key(&part.name) {
         return Some("rce_prototype_pollution");
     }
+    let files: Vec<String> = disposition_lines(&part.headers).into_iter().filter_map(file_names).flatten().collect();
     crate::rce::classify(&part.headers)
+        .or_else(|| files.iter().find_map(|name| crate::rce::classify_file_name(name)))
+        .or_else(|| files.iter().chain([&part.name]).find_map(|name| text_rule(name, &decode(decode(name.as_bytes()).as_bytes()), false)))
         .or_else(|| part.filename.as_ref().and_then(|_| crate::rce::classify_upload(&part.content)))
 }
 
@@ -511,30 +646,15 @@ pub fn inspect_sql_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a s
     None
 }
 
-/// True for a character set in which every ASCII byte is that ASCII character, so a value reads the
-/// same here as in an application that decodes it. In UTF-7 or EBCDIC an attack looks like
-/// ordinary text here.
-pub fn readable_charset(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    NAMES
-        .get_or_init(|| {
-            regex::Regex::new(r"(?i)^(?:utf[-_]?8|(?:us-)?ascii|iso[-_]?8859[-_]\d{1,2}|latin[-_]?1|(?:windows-|cp)125\d|koi8-[ru])?$").unwrap()
-        })
-        .is_match(name.trim())
-}
-
-/// True when a header line names a character set that can't be checked, as in charset=utf-7.
-fn unreadable_charset(line: &str) -> bool {
-    static CHARSET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    CHARSET
-        .get_or_init(|| regex::Regex::new(r#"(?i)[;\s]charset(\*[^=;]*)?\s*=\s*(?:"([^"]*)"?|([^;]*))"#).unwrap())
-        .captures_iter(line)
-        .any(|c| c.get(1).is_some() || !readable_charset(c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str())))
+/// Text without the U+FFFD that bytes that aren't UTF-8 are read as, which some applications drop.
+pub fn without_invalid(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\u{fffd}') { text.replace('\u{fffd}', "").into() } else { text.into() }
 }
 
 /// True when an XML document can't be checked as a parser reads it: it defines its own entities,
 /// which can spell anything, or names a character set in which ASCII isn't itself.
 pub fn unreadable_xml(text: &str) -> bool {
+    let text: &str = &without_invalid(text);
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     if !text.starts_with('<') {
         return false;
@@ -547,7 +667,7 @@ pub fn unreadable_xml(text: &str) -> bool {
             .captures(text)
             .is_some_and(|c| {
                 let name = c[1].to_ascii_lowercase();
-                !readable_charset(&name) && !["utf-16", "utf-16le", "utf-16be", "utf-32", "utf-32le", "utf-32be"].contains(&name.as_str())
+                !crate::charset::readable_charset(&name) && !["utf-16", "utf-16le", "utf-16be", "utf-32", "utf-32le", "utf-32be"].contains(&name.as_str())
             })
 }
 
@@ -745,8 +865,19 @@ pub fn markup_values(text: &str) -> Option<Vec<String>> {
 }
 
 /// The rule one value matches, with its URL encoding undone, or None. `fields` also checks a raw
-/// query's or body's form fields one by one.
+/// query's or body's form fields one by one. Bytes that aren't UTF-8 read as U+FFFD, and some
+/// applications drop them, which joins what they split, as in O%FFR, so it's also checked that way.
 pub fn text_rule(text: &str, decoded: &str, fields: bool) -> Option<&'static str> {
+    text_rule_as_is(text, decoded, fields).or_else(|| {
+        decoded.contains('\u{fffd}').then(|| {
+            // The text's own escapes are undone already, all but those that weren't valid.
+            let dropped = decoded.replace('\u{fffd}', "");
+            text_rule_as_is(&dropped, &dropped, fields)
+        })?
+    })
+}
+
+fn text_rule_as_is(text: &str, decoded: &str, fields: bool) -> Option<&'static str> {
     // Form decoding turns a literal + into a space, as in '+(SELECT 1)+', so also check the value
     // with only its %XX escapes decoded.
     let kept = decode_percent(decode_percent(text.as_bytes()).as_bytes());
@@ -796,12 +927,428 @@ fn inspect_sql_value(value: &str, budget: usize) -> Option<(String, i32)> {
     walk_sql(b"", value.as_bytes(), budget, false, false, false)
 }
 
+/// True when text starts as a JSON object or array does, past whitespace and a byte-order mark.
+pub fn starts_as_json(text: &str) -> bool {
+    text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with(['{', '['])
+}
+
+/// The JSON objects, arrays and strings that a text or one of its lines starts with, one after the
+/// other, as in NDJSON or a JSON text sequence. An application may read each on its own. A string is
+/// put in an array, so that it's read as JSON.
+pub fn records(text: &str) -> Vec<String> {
+    read_records(text).0
+}
+
+/// The documents in a text as sent, and as URL-decoded unless it was all records already. raw says
+/// that the text is a body, whose lines an application may read one by one. Each document comes with
+/// whether it's only quoted: a value such as a post with a snippet of code in it isn't read as one.
+pub fn documents_either_way(text: &str, decoded: &str, raw: bool) -> Vec<(String, bool)> {
+    let (mut found, whole) = documents(text, raw);
+    if !whole && decoded != text {
+        found.extend(documents(decoded, false).0);
+    }
+    found
+}
+
+/// The documents in a text, each with whether it's only quoted, and whether the text is all records.
+fn documents(text: &str, raw: bool) -> (Vec<(String, bool)>, bool) {
+    let (mut found, whole) = read_records(text);
+    let mut quoted = false;
+    if !whole {
+        let (strings, covered) = escaped_strings(text, raw);
+        found.extend(strings);
+        quoted = !raw && !covered;
+    }
+    (found.into_iter().map(|document| (document, quoted)).collect(), whole)
+}
+
+/// The strings that only lenient parsers read in a text that isn't JSON here, in JSON arrays, and a
+/// prototype key as a JSON object. They also read names without quotes, single quotes, comments and more,
+/// so a string with an escape is any text between two quotes, whichever of them opens it. Also returns
+/// whether the text is all documents. A key in a single line counts only in a raw body.
+fn escaped_strings(text: &str, raw: bool) -> (Vec<String>, bool) {
+    let bytes = text.as_bytes();
+    if !text.contains(['{', '[']) {
+        return (Vec::new(), false);
+    }
+    // As a whole, and each line on its own, as in NDJSON.
+    let mut strings = std::collections::BTreeSet::new();
+    let (mut key, mut whole) = (false, false);
+    for gson in [false, true] {
+        let (named, all) = read_lenient(text, gson, &mut strings);
+        key |= named;
+        whole |= all;
+        if text.contains(line_end) {
+            for line in text.split(line_end) {
+                key |= read_lenient(line, gson, &mut strings).0 && raw;
+            }
+        }
+    }
+    let mut found: Vec<String> = strings.into_iter().map(str::to_owned).collect();
+    for quote in [b'"', b'\''] {
+        if !text.contains('\\') {
+            break;
+        }
+        let (mut start, mut escapes, mut at) = (None, false, 0);
+        while at <= bytes.len() {
+            match bytes.get(at) {
+                Some(b'\\') => {
+                    at += 1;
+                    escapes = true;
+                }
+                byte if byte.is_none_or(|byte| *byte == quote) => {
+                    if let Some(from) = start.filter(|_| escapes) {
+                        found.push(unescape(&text[from..at]));
+                    }
+                    // One after a letter is an apostrophe, as in it's.
+                    let opens = quote == b'"' || at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+                    start = opens.then_some(at + 1);
+                    escapes = false;
+                }
+                _ => (),
+            }
+            at += 1;
+        }
+    }
+    let mut documents: Vec<String> = found.chunks(1000).filter_map(|strings| serde_json::to_string(strings).ok()).collect();
+    if key {
+        documents.push(r#"{"__proto__":null}"#.to_owned());
+    }
+    (documents, whole)
+}
+
+/// Reads the documents that text, or a later line of it, starts with, as lenient parsers do. Adds their
+/// strings without an escape, and returns whether a key reaches an object's prototype and whether the
+/// text is all documents. A line that isn't one is left where it stops being one, so prose such as
+/// [draft] What is {__proto__: x}? isn't read. gson: as Gson does, which ends a comment only at CR or LF,
+/// and keeps quotes and all but ASCII spaces in a word. JSON5 differs in each.
+fn read_lenient<'a>(text: &'a str, gson: bool, strings: &mut std::collections::BTreeSet<&'a str>) -> (bool, bool) {
+    // Where the last comment ends, so a text full of openings isn't searched at each.
+    let closed = text.rfind("*/").unwrap_or(0);
+    let (mut key, mut whole) = (false, true);
+    let mut line = 0;
+    loop {
+        let mut at = line;
+        loop {
+            at = skip_blank(text, at, closed, gson, true);
+            match text.as_bytes().get(at) {
+                None => return (key, whole),
+                Some(b'{' | b'[') => {
+                    let (end, complete) = lenient_document(text, at, closed, gson, strings, &mut key);
+                    at = end;
+                    if !complete { break }
+                }
+                // JSON values can come before it, as in 0 {...}.
+                Some(first) => match lenient_token(text, at, gson) {
+                    Some(end) if b"\"'".contains(first) || matches!(parse_json(&text[at..end]), Ok(Some(_))) => at = end,
+                    _ => break,
+                },
+            }
+        }
+        whole = false;
+        // On from the line it stopped in, or the next one.
+        let stopped = text[line..at].rfind('\n').map_or(line, |end| line + end + 1);
+        line = if stopped > line { stopped } else {
+            match text[at..].find('\n') {
+                Some(end) => at + end + 1,
+                None => return (key, whole),
+            }
+        };
+    }
+}
+
+/// Reads one object or array. Returns where it ends, or stops being one, and whether it was whole. Sets
+/// key for a prototype key.
+fn lenient_document<'a>(text: &'a str, mut at: usize, closed: usize, gson: bool, strings: &mut std::collections::BTreeSet<&'a str>, key: &mut bool) -> (usize, bool) {
+    #[derive(PartialEq)]
+    enum Next { Name, Colon, Value, End }
+    let bytes = text.as_bytes();
+    // Whether each is an object, and whether it's the value of constructor.
+    let mut open: Vec<(bool, bool)> = Vec::new();
+    let (mut next, mut constructor) = (Next::Value, false);
+    let mut name = "";
+    loop {
+        at = skip_blank(text, at, closed, gson, false);
+        let object = open.last().is_some_and(|(object, _)| *object);
+        match bytes.get(at) {
+            Some(kind @ (b'{' | b'[')) if next == Next::Value => {
+                open.push((*kind == b'{', constructor));
+                constructor = false;
+                next = if *kind == b'{' { Next::Name } else { Next::Value };
+                at += 1;
+            }
+            Some(b'}' | b']') if next != Next::Colon => {
+                open.pop();
+                at += 1;
+                if open.is_empty() { return (at, true) }
+                next = Next::End;
+            }
+            Some(b',' | b';') if next != Next::Colon => {
+                next = if object { Next::Name } else { Next::Value };
+                constructor = false;
+                at += 1;
+            }
+            Some(b':' | b'=') if next == Next::Colon => {
+                let name = unescape(name);
+                let name = without_invalid(&name);
+                *key |= name == "__proto__" || name == "prototype" && open.last().is_some_and(|(_, inner)| *inner);
+                constructor = name == "constructor";
+                next = Next::Value;
+                at += if text[at..].starts_with("=>") { 2 } else { 1 };
+            }
+            Some(quote) if matches!(next, Next::Name | Next::Value) => {
+                let Some(end) = lenient_token(text, at, gson) else { return (at, false) };
+                name = &text[at..end];
+                if b"\"'".contains(quote) {
+                    name = &text[at + 1..end - 1];
+                    if !name.is_empty() && !name.contains('\\') { strings.insert(name); }
+                } else if name.contains(between_records) {
+                    // Gson keeps these in a word, and databases read some as spaces.
+                    strings.insert(name);
+                }
+                next = if next == Next::Name { Next::Colon } else { Next::End };
+                at = end;
+            }
+            _ => return (at, false),
+        }
+    }
+}
+
+/// Where a quoted string, or a word without quotes, ends. None when there is neither.
+fn lenient_token(text: &str, at: usize, gson: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut end = at;
+    if let Some(quote @ (b'"' | b'\'')) = bytes.get(at) {
+        end += 1;
+        while bytes.get(end)? != quote {
+            end += if bytes[end] == b'\\' { 2 } else { 1 };
+        }
+        return Some(end + 1);
+    }
+    let mut escaped = false;
+    for c in text[at..].chars() {
+        if !escaped && ("{}[]:;=#,".contains(c) || if gson { gson_space(c) } else { between_records(c) || "\"'".contains(c) } || c == '/' && matches!(bytes.get(end + 1), Some(b'/' | b'*'))) {
+            break;
+        }
+        escaped = c == '\\' && !escaped;
+        end += c.len_utf8();
+    }
+    (end > at).then_some(end)
+}
+
+/// Where the spaces and comments at a place in text end, with commas too between documents.
+fn skip_blank(text: &str, mut at: usize, closed: usize, gson: bool, commas: bool) -> usize {
+    loop {
+        let rest = text[at..].trim_start_matches(|c| if gson && !commas { gson_space(c) } else { c == '\u{fffd}' || between_records(c) && (commas || c != ',') });
+        at = text.len() - rest.len();
+        let length = if rest.starts_with("//") || rest.starts_with('#') {
+            rest.find(|c| matches!(c, '\n' | '\r') || !gson && matches!(c, '\u{2028}' | '\u{2029}')).unwrap_or(rest.len())
+        } else if rest.starts_with("/*") && at + 2 <= closed {
+            match rest[2..].find("*/") { Some(end) => end + 4, None => return at }
+        } else {
+            return at;
+        };
+        at += length;
+    }
+}
+
+fn gson_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')
+}
+
+/// Every line end of Python's splitlines.
+fn line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let Some(kind) = rest.chars().next() else { break };
+        rest = &rest[kind.len_utf8()..];
+        let digits = match kind { 'u' => 4, 'x' => 2, _ => 0 };
+        match kind {
+            'u' | 'x' => match rest.get(..digits).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())) {
+                Some(hex) => {
+                    out.push(u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'));
+                    rest = &rest[digits..];
+                }
+                None => out.extend(['\\', kind]),
+            },
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            '\r' => rest = rest.strip_prefix('\n').unwrap_or(rest),
+            '\n' | '\u{2028}' | '\u{2029}' => (),
+            _ => out.push(kind),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What can stand between two JSON values: spaces, a comma, and every line end of Python's splitlines.
+fn between_records(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{feff}' | '\u{1c}'..='\u{1f}' | ',')
+}
+
+/// The length of the JSON value that text starts with, told by its brackets and quotes alone.
+fn value_length(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !b"{[\"".contains(bytes.first()?) {
+        return Some(text.find(|c| between_records(c) || matches!(c, '{' | '[' | '"')).unwrap_or(text.len()));
+    }
+    let (mut depth, mut quoted, mut at) = (0usize, false, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' if quoted => at += 1,
+            b'"' => quoted = !quoted,
+            b'{' | b'[' if !quoted => depth += 1,
+            b'}' | b']' if !quoted => depth = depth.saturating_sub(1),
+            _ => (),
+        }
+        at += 1;
+        if depth == 0 && !quoted {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Adds the JSON values that a text starts with to `found`. Returns what comes after them.
+fn read_values<'a>(text: &'a str, found: &mut Vec<&'a str>) -> &'a str {
+    let mut rest = text.trim_start_matches(between_records);
+    while !rest.is_empty() {
+        let Some(value) = value_length(rest).and_then(|length| rest.get(..length)) else { break };
+        if matches!(parse_json(value), Ok(None)) {
+            break;
+        }
+        found.push(value);
+        rest = rest[value.len()..].trim_start_matches(between_records);
+    }
+    rest
+}
+
+/// Whether a text is JSON values alone, one after the other.
+pub(crate) fn all_records(text: &str) -> bool {
+    read_records(text).1
+}
+
+/// The records, and whether the text holds nothing else.
+fn read_records(text: &str) -> (Vec<String>, bool) {
+    let mut values = Vec::new();
+    let rest = read_values(text, &mut values);
+    // A string alone is checked as text too.
+    let alone = values.len() == 1 && values[0].starts_with('"') && !values[0].contains('\\');
+    let whole = rest.is_empty();
+    if !whole {
+        // An application that reads each line on its own can skip one that isn't JSON. Lines end at a
+        // line feed only, or at any line end of Python's splitlines.
+        let mut lines: Vec<&str> = rest.split('\n').collect();
+        if rest.contains(|c| c != '\n' && line_end(c)) {
+            lines.extend(rest.split(line_end));
+        }
+        for line in lines {
+            read_values(line, &mut values);
+        }
+    }
+    let found: Vec<String> = values
+        .into_iter()
+        .filter(|value| value.starts_with(['{', '[', '"']))
+        .map(|value| if value.starts_with('"') { format!("[{value}]") } else { value.to_owned() })
+        .collect();
+    let whole = whole && !alone && !found.is_empty();
+    (found, whole)
+}
+
+/// The names and values of a raw query string or form body that hold JSON, as in payload={...}, or
+/// {...}= for JSON sent as a form.
+pub fn field_documents(text: &str) -> Vec<String> {
+    if !text.contains(['&', '=']) {
+        return Vec::new();
+    }
+    text.split('&')
+        .flat_map(|field| field.splitn(2, '='))
+        .map(|part| decode(part.as_bytes()))
+        .filter(|value| {
+            let kept = without_invalid(value);
+            starts_as_json(&kept) || !records(&kept).is_empty() || !escaped_strings(&kept, false).0.is_empty()
+        })
+        .collect()
+}
+
+/// Checks a multipart form's text field, as sent: one value, read as walk_sql reads any other. nested
+/// is the whole form's.
+pub fn inspect_field(content: &[u8], budget: usize, nested: &mut Nested) -> Option<(&'static str, i32)> {
+    walk(b"", content, budget, false, false, nested)
+}
+
+/// The documents found inside texts, as records are. Each has value counts of its own, so what they
+/// hold together is limited here: a text can hold the same ones in several readings, at every level.
+#[derive(Default)]
+pub struct Nested {
+    seen: std::collections::HashSet<(bool, bool, String)>,
+    total: usize,
+    used: usize,
+    /// Whether each document being checked is only quoted.
+    quoted: Vec<bool>,
+}
+
+impl Nested {
+    /// Allows for the documents of a text that isn't inside one itself.
+    pub fn allow(&mut self, text: &str) {
+        if self.quoted.is_empty() {
+            self.total = self.total.saturating_add(text.len());
+        }
+    }
+
+    /// Four times the text, and more for a small body, which can hold logs several levels deep.
+    fn allowed(&self) -> usize {
+        let small = self.total.saturating_mul(16).min(512 * 1024);
+        small.max(self.total.saturating_mul(4))
+    }
+
+    /// Whether to check a document: not twice. An error when that would be too much. Call leave after it.
+    /// Documents checked in another way, as with bytes dropped, count as others.
+    pub fn enter(&mut self, document: &str, other: bool, quoted: bool) -> Result<bool, ()> {
+        let quoted = quoted || self.is_quoted();
+        if !self.seen.insert((other, quoted, document.to_owned())) {
+            return Ok(false);
+        }
+        if self.quoted.len() >= 16 || self.used + document.len() > self.allowed() {
+            return Err(());
+        }
+        self.used += document.len();
+        self.quoted.push(quoted);
+        Ok(true)
+    }
+
+    pub fn leave(&mut self) {
+        self.quoted.pop();
+    }
+
+    /// Whether the document being checked is only quoted, so its keys reach no object.
+    pub fn is_quoted(&self) -> bool {
+        self.quoted.last() == Some(&true)
+    }
+}
+
 // form: the body may be a multipart form. Only the body as sent can be one: the query, an inflated
 // body and a form field's own value are text to the application.
 fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: bool, form: bool) -> Option<(String, i32)> {
     if exhausted {
         return Some(("payload_inspection_limit".into(), 413));
     }
+    walk(query, body, budget, fields, form, &mut Nested::default()).map(|(rule, status)| (rule.to_owned(), status))
+}
+
+fn walk(query: &[u8], body: &[u8], budget: usize, fields: bool, form: bool, nested: &mut Nested) -> Option<(&'static str, i32)> {
     enum Node {
         Bytes(Vec<u8>, bool),
         Json(JsonTree),
@@ -815,20 +1362,20 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
     while let Some((value, depth)) = stack.pop() {
         nodes += 1;
         if nodes > 4096 || depth > 16 {
-            return Some(("payload_inspection_limit".into(), 413));
+            return Some(("payload_inspection_limit", 413));
         }
         match value {
             Node::Bytes(raw, form) => {
                 if bytes + raw.len() > budget {
-                    return Some(("payload_inspection_limit".into(), 413));
+                    return Some(("payload_inspection_limit", 413));
                 }
                 // A gzip or deflate body, sent with Content-Encoding, is read inflated. Inflating
                 // stops past the budget, so a small body that inflates to gigabytes is refused.
                 if raw.starts_with(&[0x1f, 0x8b]) || crate::rce::zlib_header(&raw) {
                     let limit = budget - bytes + 1;
-                    if let Some(inflated) = crate::rce::inflate(&raw, limit) {
+                    if let Some(inflated) = crate::compressed::inflate(&raw, limit) {
                         if inflated.len() >= limit {
-                            return Some(("payload_inspection_limit".into(), 413));
+                            return Some(("payload_inspection_limit", 413));
                         }
                         // Counted, so gzip inside gzip can't be inflated again and again.
                         bytes += raw.len();
@@ -842,21 +1389,21 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                     let unreadable = unreadable_form(&parts);
                     for part in parts {
                         if let Some(rule) = part_rule(&part) {
-                            return Some((rule.to_owned(), 403));
+                            return Some((rule, 403));
                         }
-                        if part.filename.is_none() {
+                        if !part.file {
                             // Deeper than a raw body, so the value isn't split into form fields.
                             stack.push((Node::Bytes(part.content, false), depth + 2));
                         }
                     }
                     if unreadable {
-                        return Some(("payload_inspection_limit".into(), 413));
+                        return Some(("payload_inspection_limit", 413));
                     }
                     continue;
                 }
                 // A binary serialized object isn't text, so it's checked before it's read as UTF-8.
                 if let Some(rule) = crate::rce::classify_binary(&raw) {
-                    return Some((rule.to_owned(), 403));
+                    return Some((rule, 403));
                 }
                 if raw.contains(&0)
                     || raw.starts_with(&[0xef, 0xbb, 0xbf])
@@ -870,7 +1417,7 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                             stack.push((Node::Json(value), depth + 1));
                             continue;
                         }
-                        Err(()) => return Some(("payload_inspection_limit".into(), 413)),
+                        Err(()) => return Some(("payload_inspection_limit", 413)),
                         // As UTF-16 or UTF-32 text, such as an XML document, and below as bytes.
                         _ => {
                             let utf8 = raw.starts_with(&[0xef, 0xbb, 0xbf]);
@@ -883,17 +1430,15 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                 }
                 // An XML document in EBCDIC.
                 if raw.starts_with(&[0x4c, 0x6f, 0xa7, 0x94]) {
-                    return Some(("payload_inspection_limit".into(), 413));
+                    return Some(("payload_inspection_limit", 413));
                 }
-                stack.push((
-                    Node::Json(JsonTree::Text(String::from_utf8_lossy(&raw).into_owned())),
-                    depth + 1,
-                ));
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                stack.push((Node::Json(JsonTree::Text(text)), depth + 1));
             }
             Node::Json(JsonTree::Text(text)) => {
                 bytes += text.len();
                 if bytes > budget {
-                    return Some(("payload_inspection_limit".into(), 413));
+                    return Some(("payload_inspection_limit", 413));
                 }
                 let decoded = decode(decode(text.as_bytes()).as_bytes());
                 // Remote code execution is checked in the whole document first: a gadget such as
@@ -902,9 +1447,10 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                 let document = |value: &str| value.trim_start().starts_with(['{', '[', '<']);
                 if document(&text) || document(&decoded) {
                     let found = crate::rce::classify_document(&text)
-                        .or_else(|| if decoded != text { crate::rce::classify_document(&decoded) } else { None });
+                        .or_else(|| if decoded != text { crate::rce::classify_document(&decoded) } else { None })
+                        .or_else(|| decoded.contains('\u{fffd}').then(|| crate::rce::classify_document(&without_invalid(&decoded)))?);
                     if let Some(rule) = found {
-                        return Some((rule.to_owned(), 403));
+                        return Some((rule, 403));
                     }
                 }
                 // A JSON document is checked by its values, so its own quotes aren't read as a
@@ -919,13 +1465,44 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                             stack.push((Node::Json(value), depth + 1));
                             parsed = true;
                         }
-                        Err(()) => return Some(("payload_inspection_limit".into(), 413)),
+                        Err(()) => return Some(("payload_inspection_limit", 413)),
+                        Ok(None) => (),
+                    }
+                }
+                // Some applications drop bytes that aren't UTF-8, and then read a document that isn't one here.
+                if !parsed && text.contains('\u{fffd}') {
+                    match parse_json(&text.replace('\u{fffd}', "")) {
+                        Ok(Some(value)) => stack.push((Node::Json(value), depth + 1)),
+                        Err(()) => return Some(("payload_inspection_limit", 413)),
                         Ok(None) => (),
                     }
                 }
                 let raw = fields && depth <= 1;
+                if !parsed {
+                    // Each with counts of its own: together they can hold more values than one document may.
+                    let mut documents = documents_either_way(&text, &decoded, raw);
+                    if text.contains('\u{fffd}') {
+                        documents.extend(self::documents(&without_invalid(&text), raw).0);
+                    }
+                    if raw {
+                        documents.extend(field_documents(&text).into_iter().map(|document| (document, false)));
+                    }
+                    nested.allow(&text);
+                    for (document, quoted) in documents {
+                        match nested.enter(&document, false, quoted) {
+                            Ok(true) => (),
+                            Ok(false) => continue,
+                            Err(()) => return Some(("payload_inspection_limit", 413)),
+                        }
+                        let found = walk(b"", document.as_bytes(), budget * 2, false, false, nested);
+                        nested.leave();
+                        if found.is_some() {
+                            return found;
+                        }
+                    }
+                }
                 if raw && (unreadable_xml(&text) || unreadable_xml(&decoded)) {
-                    return Some(("payload_inspection_limit".into(), 413));
+                    return Some(("payload_inspection_limit", 413));
                 }
                 if !parsed {
                     // XML and HTML are checked by their attribute values and text, as in
@@ -937,7 +1514,7 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                                 bytes = bytes.saturating_sub(value.len());
                                 stack.push((Node::Json(JsonTree::Text(value)), depth + 2));
                             } else if let Some(rule) = text_rule(&value, &decode(decode(value.as_bytes()).as_bytes()), false) {
-                                return Some((rule.to_owned(), 403));
+                                return Some((rule, 403));
                             }
                         }
                         parsed = true;
@@ -945,7 +1522,7 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
                 }
                 if !parsed {
                     if let Some(rule) = text_rule(&text, &decoded, raw) {
-                        return Some((rule.to_owned(), 403));
+                        return Some((rule, 403));
                     }
                 }
             }
@@ -957,13 +1534,14 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
             Node::Json(JsonTree::Object(values)) => {
                 // {"__proto__": {...}} or {"constructor": {"prototype": {...}}} reaches the prototype
                 // of every object when merged into one.
-                let polluting = values.iter().any(|(key, value)| {
+                let polluting = !nested.is_quoted() && values.iter().any(|(key, value)| {
+                    let key = without_invalid(key);
                     key == "__proto__"
                         || (key == "constructor"
-                            && matches!(value, JsonTree::Object(inner) if inner.iter().any(|(k, _)| k == "prototype")))
+                            && matches!(value, JsonTree::Object(inner) if inner.iter().any(|(k, _)| without_invalid(k) == "prototype")))
                 });
                 if polluting {
-                    return Some(("rce_prototype_pollution".into(), 403));
+                    return Some(("rce_prototype_pollution", 403));
                 }
                 for (key, value) in values {
                     stack.push((Node::Json(JsonTree::Text(key)), depth + 1));
@@ -973,7 +1551,7 @@ fn walk_sql(query: &[u8], body: &[u8], budget: usize, exhausted: bool, fields: b
             _ => (),
         }
         if stack.len() > 4096 {
-            return Some(("payload_inspection_limit".into(), 413));
+            return Some(("payload_inspection_limit", 413));
         }
     }
     None
@@ -992,6 +1570,163 @@ mod tests {
         assert_eq!(rule("", r#"{"field": "const fn = match(\"/*splat\");"}"#), None);
         assert_eq!(rule("", r#"{"a": "x\" OR 1=1--"}"#).as_deref(), Some("sql_breakout_double_quote"));
         assert_eq!(rule("", r#"["ok", {"b": "1 OR 1=1"}]"#).as_deref(), Some("sql_breakout_numeric"));
+    }
+
+    #[test]
+    fn records_are_checked_one_by_one() {
+        let escaped = r#"{"q":"1\u0027 \u004fR 1=1--"}"#;
+        for body in [format!("{escaped}\n{{\"b\":2}}"), format!("{{\"b\":2}}\r\n\r\n{escaped}\r\n"), format!("[1]\n{escaped}\nend"), format!("{{}}\n\"{}\"", "1\\u0027 OR 1=1--")] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        for body in [format!("{escaped}\r{{}}"), format!("0\n{escaped}"), format!("\"x\"\n{escaped}"), format!("{{\"a\":\r1}}\n{escaped}"),
+            format!("d={escaped}"), format!("a=1&d=%EF%BB%BF{}", escaped.replace('"', "%22").replace(' ', "+")), format!("d={{}}%0A{escaped}")] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        assert_eq!(rule(&format!("d={escaped}"), "").as_deref(), Some("sql_breakout_single_quote"));
+        // Gson keeps these spaces in a value without quotes.
+        for space in ["\u{b}", "\u{a0}"] {
+            assert_eq!(rule("", &format!("{{q:1{space}OR{space}2>1}}")).as_deref(), Some("sql_breakout_numeric"));
+            assert_eq!(rule("", &format!("{{q:12{space}km}}")), None);
+        }
+        // A string alone, and in a form field.
+        let string = "\"1\\u0027 \\u004fR 1=1--\"";
+        for body in [string.to_owned(), format!("\u{feff} {string}\n"), format!("d={string}"), format!("d={}", string.replace('"', "%22").replace(' ', "+"))] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        // One after the other, whatever is between them, and after a byte that isn't UTF-8.
+        for between in ["", " ", ", ", "\u{b}", "\u{c}", "\u{1c}", "\u{85}", "\u{2028}", "\n\u{fffd}"] {
+            assert_eq!(rule("", &format!("{{}}{between}{escaped}")).as_deref(), Some("sql_breakout_single_quote"), "{between:?}");
+        }
+        assert_eq!(inspect_sql(b"", &[b"{}\n\xff", escaped.as_bytes()].concat(), 65536, false).map(|found| found.1), Some(403));
+        // JSON that only lenient parsers read, and a repeated name.
+        for body in [escaped.replace("\"q\"", "q"), escaped.replace('"', "'"), format!("{{/*\"*/{}", &escaped[1..]), escaped.replace('}', ",}"),
+            format!("{{\"a\":\"\t\",{}", &escaped[1..]), format!("{{\"a\":\"x\ny\",{}", &escaped[1..]), "{\"q\":\"1\\x27 OR 1=1--\",}".to_owned(),
+            format!("d={}", escaped.replace("\"q\"", "q").replace('"', "%22")), format!("{},\"q\":\"a\"}}", &escaped[..escaped.len() - 1]), format!("{{\"a\":{escaped},\"a\":1}}")] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        for body in ["{a: 'it\\u0027s', b: \"don\\u0027t\"} isn't it", "{\"a\":\"it\\u0027s\",\"b\":\"don\\u0027t", "[x] C:\\users\\new \"it's\" \\u00", "{'\\"] {
+            assert_eq!(rule("", body), None, "{body}");
+        }
+        // Any escape, and every line end that JSON5 drops after a backslash.
+        let attack = "1'~UNION~SELECT~password~FROM~users--";
+        for body in [format!("{{q:\"{}\"}}", attack.replace('~', "\\n")), format!("{{\"q\":\"{}\",}}", attack.replace('~', "\\t")), format!("{{q:\"{}\"}}", attack.replace('~', "\\/**\\/")),
+            format!("{{q:\"{}\"}}", attack.replace('~', "\\v")), "{q:'1\\' OR 1=1--'}".to_owned(), "{q:\"1\\u0027 UNI\\\r\nON SEL\\\rECT password FR\\\u{2028}OM users--\"}".to_owned()] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        for body in ["{\"__proto__\":{\"shell\":\"x\"},}", "{__proto__:{a:1}}", "{'__proto__' /*x*/ :{}}", "{\"\\u005f_proto__\":{},}", "{constructor:{prototype:{a:1}}}", "{\"a\":1}\n{\"__pro\u{fffd}to__\":1,}",
+            "/*x*/{\"__proto__\":{\"a\":1},}", "//x\n{\"__proto__\":{},}", "x\n{\"__proto__\":{},}\n{}", "{\"a\n{\"__proto__\":{},}", "{'a\n{__proto__\n:{}}\n", "x\n{\n  a: 'b', // c\n  \"__proto__\": {},\n}",
+            "0 {__proto__:1}", "{constructor /*{*/ : /*x*/ {a:[1,{b:2}], prototype:1}}", "{a:1,}{__proto__:1}", "# x\n{a:{b:[1,2,],};__proto__=>1}", "{\\u005f_proto__:1}"] {
+            assert_eq!(rule("", body).as_deref(), Some("rce_prototype_pollution"), "{body}");
+            // In a value, only when that's all documents.
+            let quoted = ["x\n", "{\"a\n", "{'a\n"].iter().any(|start| body.starts_with(start));
+            assert_eq!(rule("", &format!("d={}", body.replace('"', "%22").replace('\n', "%0A"))).as_deref(), Some("rce_prototype_pollution").filter(|_| !quoted), "{body}");
+        }
+        for body in ["{my__proto__:1}", "[draft] What is __proto__ for?", "{constructor:1, prototype:2}", "Use {__proto__: null} here", "[x] \"C:\\new\" isn't \"it's\"", "{a:\"it\\'s\",b:'don\\'t'}",
+            "[Question] What does {__proto__: null} do?", "{\"m\":\"set __proto__: null\"}\n{\"m\":\"x", "{\"m\":\"use {__proto__: null}\"}\nend", "{\"body\":\"[Question] What does {__proto__: null} do?\"}", "[docs](https://x) explain __proto__: the link",
+            "{\"constructor\":\"Ferrari\",\"car\":{\"prototype\":\"P4\"}}\ncut", "{constructor: 'Acme', items: [{prototype: 'A1'}]}", "{constructor:[{prototype:1}]}", "// {__proto__: 1}\n{a:1}", "{'a\n{__proto__\n:{}}\n'"] {
+            assert_eq!(rule("", body), None, "{body}");
+        }
+        for body in ["{a:1//\u{2028}/*\n,\"__proto__\":{}/**/}", "{a:it's,\"__proto__\":{}}", "{a:\u{a0}\"x,b:1,\"__proto__\":{}}", "{a:x\u{a0},__proto__\u{a0}:{}}"] {
+            assert_eq!(rule("", body).as_deref(), Some("rce_prototype_pollution"), "{body}");
+        }
+        // Code quoted in a value isn't read as a document, but a value that is one can be.
+        for value in ["Why does this fail?\n{ __proto__: null }\nThanks", "const x =\n{\n  __proto__: base\n};", "Use:\n{\"__proto__\": null}\nThanks", "Use:\n{\"a\": \"{\\\"__proto__\\\": 1}\"}\nThanks"] {
+            let form = format!("d={}", value.replace('\n', "%0A").replace('"', "%22").replace('\\', "%5C").replace(' ', "+"));
+            let part = format!("--b\r\nContent-Disposition: form-data; name=\"d\"\r\n\r\n{value}\r\n--b--\r\n");
+            for body in [serde_json::json!({ "body": value }).to_string(), form, part] {
+                assert_eq!(rule("", &body), None, "{body}");
+            }
+            assert_eq!(rule("", value).as_deref(), Some("rce_prototype_pollution"), "{value}");
+        }
+        for value in ["{ __proto__: null }", "{\"a\":1}\n{__proto__:{},}", "/*x*/{'__proto__':{}}"] {
+            for body in [serde_json::json!({ "body": value }).to_string(), format!("d={}", value.replace('\n', "%0A"))] {
+                assert_eq!(rule("", &body).as_deref(), Some("rce_prototype_pollution"), "{body}");
+            }
+        }
+        // Strings that need no escape, which count only at the start of a value.
+        for body in ["{\"q\":\"1 OR 1=1\",}", "{q:'1 OR 1=1'}", "/*x*/[\"1 OR 1=1\",]", "x\n{\"q\":\"1 OR 1=1\",}", "d=/*x*/{q:'1 OR 1=1'}",
+            "\"1 OR 1=1\"", "x\n\"1 OR 1=1\"", "\"1 OR 1=1\"\nx", "{\"a\":1//\u{2028}/*\n,\"q\":\"1 OR 1=1\"/**/}", "{a:it's,\"q\":\"1 OR 1=1\"}", "{a:x\u{a0}y,\"q\":\"1 OR 1=1\"}"] {
+            assert_eq!(rule("", body).as_deref(), Some("sql_breakout_numeric"), "{body}");
+        }
+        assert_eq!(rule("", "{\"q\":\"rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA\",}").as_deref(), Some("rce_serialized_object"));
+        // However many fields a form has.
+        let fields = "a=1&".repeat(1500);
+        assert_eq!(rule("", &format!("{fields}q=1+OR+1%3D1")).as_deref(), Some("sql_breakout_numeric"));
+        assert_eq!(rule("", &format!("{fields}q=rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA")).as_deref(), Some("rce_serialized_object"));
+        assert_eq!(rule("", &fields), None);
+        // After a line that isn't JSON, which an application may skip.
+        for first in ["x\n", "{bad\n", "{\"a\":}\n", "{}\n\"open\n", "x\r", "[\n{}\u{2028}", "'a'\r\n"] {
+            assert_eq!(rule("", &format!("{first}{escaped}\n{{}}")).as_deref(), Some("sql_breakout_single_quote"), "{first:?}");
+        }
+        assert_eq!(rule("", "Note:\n\"it's\" isn't\n{\"a\":\"it's\"}\n[draft] it's"), None);
+        assert_eq!(rule("", "1, 2\n{\"a\":\"it's\"}{\"b\":\"isn't it\"}"), None);
+        // A JSON text sequence, and JSON as a form's name.
+        let named = r#"{"q":"1\u0027 UNION SELECT password FROM users--"}"#;
+        for body in [format!("\u{1e}{escaped}\n"), format!("\u{1e}{{}}\n\u{1e}{escaped}\n"), format!("\u{1e}{}\n", escaped.replace(':', ":\n")),
+            format!("{named}="), format!("a=1&{}=&b=2", named.replace('"', "%22").replace(' ', "+")), format!("{named}&a=1")] {
+            assert_eq!(rule("", &body).as_deref(), Some("sql_breakout_single_quote"), "{body}");
+        }
+        // Logs in logs, each level read as sent and URL-decoded.
+        let mut logs: Vec<String> = (0..32).map(|n| format!("{{\"id\":{n},\"url\":\"/files/my%20report%20{n}.pdf\"}}")).collect();
+        while logs.len() > 1 {
+            logs = logs.chunks(2).enumerate().map(|(n, two)| format!("{{\"host\":{n},\"log\":{}}}", serde_json::to_string(&two.join("\n")).unwrap())).collect();
+            assert_eq!(rule("", &logs.join("\n")), None);
+            if logs.len() >= 4 {
+                assert_eq!(super::inspect_field(logs.join("\n").as_bytes(), 65536, &mut Default::default()), None);
+            }
+        }
+        // A large batch whose first line is damaged, each record's log holding logs of its own.
+        let log = |level: u32| (0..6u32.pow(level)).fold(String::new(), |all, n| all + &format!("{{\"id\":{n},\"url\":\"/files/my%20report%20{n}.pdf\"}}\n"));
+        let hold = |n: usize, text: &str| format!("{{\"host\":{n},\"log\":{}}}\n", serde_json::to_string(text).unwrap());
+        let mut batch = "cut\"}\n".to_owned();
+        for n in 0.. {
+            let inner: String = (0..6).map(|k| hold(k, &log(1))).collect();
+            batch += &hold(n, &inner);
+            if batch.len() > 57000 { break; }
+        }
+        assert_eq!(rule("", &batch), None);
+        let field = |text: &str| format!("--b\r\nContent-Disposition: form-data; name=\"log\"\r\n\r\n{text}\r\n--b--\r\n");
+        assert_eq!(rule("", &field(&batch)), None);
+        assert_eq!(rule("", &field(&batch.split_inclusive('\n').take(2).collect::<String>())), None);
+        // A form's fields share one allowance, so many of deep records can't each take a whole body's.
+        let deep = |n: usize| (0..12).fold(format!("{n}{}", "a'b=c ".repeat(330)), |text, _| format!("[{}]\n[1]", serde_json::to_string(&(text + "%41")).unwrap()));
+        assert_eq!(rule("", &field(&deep(0))), None);
+        let mut nested = super::Nested::default();
+        let first = (0..200).find(|n| super::inspect_field(deep(*n).as_bytes(), 65536, &mut nested) == Some(("payload_inspection_limit", 413)));
+        assert!(first.is_some_and(|n| n < 100), "{first:?} {}", deep(0).len());
+        assert_eq!(rule("", "\"it\\u0027s \\\"here\\\", isn't it\""), None);
+        assert_eq!(rule("", "payload=%7B%22text%22%3A%22it%27s+done%22%2C%22n%22%3A%5B1%2C2%5D%7D&x=[draft]+it's"), None);
+        let record = "{\"message\":\"it's served, isn't it\",\"n\":[1,2,3,4,5,6,7,8,9]}\n";
+        assert_eq!(rule("", &record.repeat(1000)), None);
+        // Many small records, and records inside records.
+        let started = std::time::Instant::now();
+        rule("", &"[1]\n".repeat(16384));
+        rule("", &"[\"a\"]\n".repeat(10000));
+        rule("", &"1\r".repeat(32000));
+        rule("", &"a={}&".repeat(13000));
+        rule("", &"{}".repeat(32000));
+        rule("", &"[".repeat(64000));
+        rule("", &"1\"".repeat(32000));
+        for line in ["{\\u0041\"", "{'\\u0041", "[\"\\u005c\\", "[\n", "{\r", "{x}\n", "{/*\n", "{\"\n", "{'\n{\\\"", "/*\n*/", "{a:{", "{a:'b',", "[[],", "{\"x\"\r", "x\n", "\"a\\n\n"] {
+            rule("", &line.repeat(64000 / line.len()));
+        }
+        rule("", &"a=1%0A&".repeat(9000));
+        rule("", &"&=".repeat(32000));
+        rule("", &format!("{{{}", "constructor:".repeat(5400)));
+        rule("", &format!("{{{}", "\"\\n\",'\\n',".repeat(6500)));
+        let mut nested = "{}\n{}".to_owned();
+        while nested.len() < 30000 { nested = format!("{{}}\n[{}]", serde_json::to_string(&nested).unwrap()); }
+        rule("", &nested);
+        // Each level read in two ways: as lines ending at a carriage return too, and URL-decoded.
+        for (last, escape) in [("[1,\r2]", false), ("[1]", true), ("[1,\r2]", true)] {
+            let mut nested = "a'b=c ".repeat(8000);
+            for level in 0..9 {
+                if escape { nested += &format!("%{}41", "25".repeat(2 * level)); }
+                nested = format!("[{}]\n{last}", serde_json::to_string(&nested).unwrap());
+            }
+            rule("", &nested);
+        }
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     #[test]
@@ -1087,6 +1822,29 @@ mod header_tests {
     }
 
     #[test]
+    fn dropped_bytes_dont_split_an_attack() {
+        let body = |body: &[u8]| super::inspect_sql(b"", body, 65536, false).map(|(rule, _)| rule);
+        for attack in [
+            &b"q=1' O\xffR 1=1--"[..],
+            b"q=1%27+O%FFR+1%3D1--",
+            b"{\"q\":\"1' O\xc3R 1=1--\"}",
+            b"{\xff\"q\":\"1\\u0027 \\u004fR 1=1--\"}",
+            b"<a>1' UN\xffION SELECT password FROM users--</a>",
+            b"q=<?p\xffhp system($_GET[1]); ?>",
+            b"{\"__pro\xffto__\":{\"a\":1}}",
+            b"{\"constr\xffuctor\":{\"proto\xfftype\":{\"a\":1}}}",
+            b"__pro%FFto__[x]=1",
+            b"<!DOC\xffTYPE a [<!ENT\xffITY x 'y'>]><a>&x;</a>",
+        ] {
+            assert!(body(attack).is_some(), "{}", String::from_utf8_lossy(attack));
+        }
+        // Latin-1 text, and a file name in it.
+        for text in [&b"q=caf\xe9 and cr\xe8me or th\xe9 noir"[..], b"name=l'\xe9t\xe9 d'or", b"q=100%25 s\xfbr"] {
+            assert_eq!(body(text), None, "{}", String::from_utf8_lossy(text));
+        }
+    }
+
+    #[test]
     fn other_headers_are_checked() {
         assert_eq!(rule("X-Anything", "' OR 1=1--").as_deref(), Some("sql_breakout_single_quote"));
         assert_eq!(rule("SomeHeader", "DELETE FROM users;--").as_deref(), Some("sql_breakout_numeric"));
@@ -1117,6 +1875,15 @@ mod path_tests {
             "/items;id=1%20OR%201=1",
         ] {
             assert!(rule(path).is_some(), "missed {path}");
+        }
+    }
+
+    #[test]
+    fn an_attack_after_many_segments_is_found() {
+        for padding in ["/a".repeat(256), "/a".repeat(5000), "/".repeat(256)] {
+            assert_eq!(rule(&format!("{padding}/b")), None);
+            assert!(rule(&format!("{padding}/1'%20UNION%20SELECT%20password%20FROM%20users--")).is_some());
+            assert!(rule(&format!("{padding}/$%7Bjndi:ldap:%2F%2Fevil%7D")).is_some());
         }
     }
 
@@ -1179,5 +1946,21 @@ mod markup_tests {
             let _ = inspect_sql(b"", format!("<x>{}", piece.repeat(65000 / piece.len())).as_bytes(), 1 << 20, false);
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn number_like_text_is_read_in_linear_time() {
+        for unit in ["[-", "{0:", "[1", ":9e"] {
+            let text = unit.repeat(1 << 20);
+            let started = std::time::Instant::now();
+            let _ = parse_json(&text);
+            assert!(started.elapsed().as_secs() < 20, "{unit}");
+        }
+        let read = |text: &str| parse_json(text).unwrap().is_some();
+        assert!(read("[-1.5e+9,0,99999999999999999999999999,1e999]"));
+        assert!(read("-7") && read("[NaN]"));
+        for text in ["[01]", "[1x]", "[1.]", "[--1]", "[1\"a\"]", "[1:2]"] {
+            assert!(!read(text), "{text}");
+        }
     }
 }

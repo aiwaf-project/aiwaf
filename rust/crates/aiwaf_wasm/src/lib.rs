@@ -78,6 +78,9 @@ impl NativeRequestPipeline {
         self.inner.set_model(model.inner.clone()).map_err(|e| JsValue::from_str(&e))
     }
     pub fn clear_model(&mut self) { self.inner.model = None; }
+    /// Whether the engine's own blocklist holds an address, so an adapter can refuse it before it
+    /// waits for the body. Adapters check that this exists: older builds don't have it.
+    pub fn is_blocked(&self, ip: &str, now: f64) -> bool { self.inner.is_blocked(ip, now) }
     /// Whether this build supports an optional request fact. Adapters check before relying on one,
     /// so they keep working with older published builds: "rate_overrides" is path-rule rate limits.
     pub fn supports(&self, feature: &str) -> bool {
@@ -247,6 +250,20 @@ pub fn sql_inspect(query: &[u8], body: &[u8], max_bytes: usize) -> String {
     }
 }
 
+/// True when a Content-Type names a character set a request's body can't be checked in.
+#[wasm_bindgen]
+pub fn unreadable_content_type(content_type: &str) -> bool {
+    aiwaf_core::charset::unreadable_content_type(content_type)
+}
+
+/// The ways an application may read a body in an East Asian character set, as UTF-8: as it is,
+/// then decoded. Only the body when it isn't in one, and undefined when it can't be read reliably.
+#[wasm_bindgen]
+pub fn body_readings(content_type: &str, body: &[u8], compressed: bool) -> Option<Vec<js_sys::Uint8Array>> {
+    let views = aiwaf_core::charset::readings(content_type, body, compressed)?;
+    Some(views.iter().map(|view| js_sys::Uint8Array::from(view.as_slice())).collect())
+}
+
 /// Checks request headers for SQL injection: cookie names and values, the Referer's query
 /// string and path, and any other header except those holding credentials, framing or
 /// browser-set values. Takes a
@@ -367,6 +384,11 @@ impl RouteRiskChecker {
     #[wasm_bindgen(getter)]
     pub fn empty(&self) -> bool {
         self.risks.is_empty()
+    }
+
+    /// Whether the manifest has a route for this path.
+    pub fn routed(&self, path: &str) -> bool {
+        self.risks.routed(path)
     }
 
     /// Whether the manifest turned strict inputs on (its `strict_inputs` key). An engine

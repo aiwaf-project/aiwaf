@@ -17,18 +17,37 @@ import java.util.regex.Pattern;
  * as sent, then with escapes, entities, fullwidth and invisible characters undone, then as base64.
  */
 public final class RceCore {
-    private static final int MAX_CHARS = 16384;
-    private static final List<Map.Entry<String, Pattern>> RULES = List.of(
-            Map.entry("rce_shellshock", Pattern.compile("\\(\\s*\\)\\s*\\{[^}]*;\\s*\\}\\s*;")),
-            Map.entry("rce_serialized_object", Pattern.compile("(?x)\n                ^\\s*(?:rO0AB|aced0005|\\xac\\xed\\x00\\x05|gASV|AAEAAAD/////)\n                |^\\s*[OC]:\\d+:\"[A-Za-z_\\\\][A-Za-z0-9_\\\\]*\":\\d+:\\{\n                |_\\$\\$ND_FUNC\\$\\$_\n                |!!(?:python/(?:object|name|module|apply)|javax?\\.|ruby/object)\n                |\"(?:\\$|__)type\"\\s*:\\s*\"System\\.(?:Windows\\.Data|Diagnostics|Configuration\\.Install|Activities|Security\\.Claims|Web\\.UI|IO\\.FileInfo)\n                ")),
-            Map.entry("rce_gadget", Pattern.compile("(?x)\n                \"@type\"\\s*:\\s*\"(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|(?:com\\.sun\\.org\\.apache|org\\.apache)\\.xalan(?:\\.internal)?\\.xsltc\\.trax\\.TemplatesImpl\n                  |java\\.lang\\.(?:Class|AutoCloseable|Runtime|ProcessBuilder|Thread)|java\\.net\\.(?:Inet[46]?Address|URL)\n                  |org\\.apache\\.(?:commons\\.(?:configuration2?|collections4?|beanutils)|xbean|shiro\\.jndi|tomcat\\.dbcp|ibatis|ignite|hadoop)\n                  |com\\.mchange\\.v2\\.c3p0|ch\\.qos\\.logback|oracle\\.jdbc|javax\\.(?:naming|swing|management|script)|com\\.zaxxer\\.hikari\n                  |org\\.springframework\\.(?:beans\\.factory|context\\.support|aop))\n                |\\[\\s*\"(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|org\\.springframework\\.context\\.support\\.(?:ClassPath|FileSystem)XmlApplicationContext\n                  |ch\\.qos\\.logback\\.core\\.db\\.(?:JNDIConnectionSource|DriverManagerConnectionSource)|com\\.zaxxer\\.hikari\\.HikariConfig\n                  |org\\.apache\\.xbean\\.propertyeditor\\.JndiConverter)\"\\s*,\n                |<(?:java\\.lang\\.ProcessBuilder|dynamic-proxy|java\\.beans\\.EventHandler)\\b\n                |<object\\s+class\\s*=\\s*[\"']java\\.lang\\.(?:ProcessBuilder|Runtime)[\"']\n                |\"dataSourceName\"\\s*:\\s*\"(?:ldaps?|rmi)://\n                |^\\s*(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|(?:com\\.sun\\.org\\.apache|org\\.apache)\\.xalan(?:\\.internal)?\\.xsltc\\.trax\\.TemplatesImpl\n                  |ch\\.qos\\.logback\\.core\\.db\\.(?:JNDIConnectionSource|DriverManagerConnectionSource)|org\\.apache\\.xbean\\.propertyeditor\\.JndiConverter\n                  |org\\.springframework\\.context\\.support\\.(?:ClassPath|FileSystem)XmlApplicationContext|com\\.zaxxer\\.hikari\\.HikariConfig\n                  |org\\.apache\\.shiro\\.jndi\\.JndiObjectFactory|com\\.mchange\\.v2\\.c3p0\\.(?:JndiRefForwardingDataSource|WrapperConnectionPoolDataSource))\\s*$\n                ")),
-            Map.entry("rce_expression", Pattern.compile("(?xi)\n                %\\{\\s*\\(\\s*\\#|\\#_memberAccess|@java\\.lang\\.(?:Runtime|ProcessBuilder|System)@|@ognl\\.OgnlContext@\n                |\\#context\\s*\\[\\s*['\\x22]xwork|\\#(?:cmd|cmds|iswin|ros)\\s*=\n                |\\bT\\s*\\(\\s*java\\.lang\\.(?:Runtime|ProcessBuilder|System|Class)\\s*\\)\n                |java\\.lang\\.Runtime[\\s\\S]*\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(|\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\n                |\\bnew\\s+(?:java\\.lang\\.)?ProcessBuilder\\s*\\(|javax\\.script\\.ScriptEngineManager\n                |['\\x22]{2}\\s*\\.\\s*getClass\\s*\\(\\s*\\)\\s*\\.\\s*forName\\s*\\(|\\.getClass\\s*\\(\\s*\\)\\s*\\.\\s*forName\\s*\\(\\s*['\\x22]java\\.lang\n                |\\bClass\\.forName\\s*\\(\\s*['\\x22]java\\.lang\\.(?:Runtime|ProcessBuilder)\n                |__\\$\\{[\\s\\S]*\\}__\\s*::\n                |\\bclass\\.(?:module\\.)?classLoader\\b|freemarker\\.template\\.utility\\.(?:Execute|ObjectConstructor)\n                ")),
-            Map.entry("rce_template_escape", Pattern.compile("(?x)\n                __(?:class|mro|base|bases)__\\s*(?:\\.|\\[)[\\s\\S]*__subclasses__\\s*\\(\n                |__subclasses__\\s*\\(\\s*\\)\\s*\\[\n                |\\b(?:lipsum|cycler|joiner|namespace|url_for|get_flashed_messages|request\\.application|config)\\s*\\.\\s*__(?:globals|init__)\n                |__builtins__\\s*(?:\\.|\\[)\\s*['\"]?(?:__import__|eval|exec|open)\n                |__import__\\s*\\(\\s*['\"](?:os|subprocess|pty|socket|commands|builtins)['\"]\\s*\\)\n                |_self\\.env\\.registerUndefinedFilterCallback\n                |\\|\\s*(?:filter|map|reduce|sort)\\s*\\(\\s*['\"](?:system|passthru|exec|shell_exec|popen|proc_open)['\"]\n                |\\{(?:php\\}|system\\s*\\()\n                |\\$class\\.inspect\\s*\\(|\\#set\\s*\\(\\s*\\$\\w+\\s*=\\s*\\$\\w+\\.getClass\\s*\\(\\s*\\)\n                |<%\\s*import\\s+(?:os|subprocess)\\b\n                |<%=?\\s*(?:system|exec|spawn|IO\\.popen|Kernel\\.(?:system|exec|spawn))\\s*[\\('\"`]|<%=?\\s*(?:`|%x)\n                |\\brequire\\s*\\(\\s*['\"](?:node:)?child_process['\"]\\s*\\)\n                |\\bprocess\\s*\\.\\s*mainModule\\b|\\bglobal\\s*\\.\\s*process\\s*\\.\\s*(?:binding|mainModule)\n                |\\bconstructor\\s*\\.\\s*constructor\\s*\\(\\s*['\"]|\\bFunction\\s*\\(\\s*['\"]return\\s+process\\b\n                ")),
-            Map.entry("rce_webshell", Pattern.compile("(?xi)\n                \\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*request\\.getParameter\n                |<%@\\s*page\\b[^>]*\\bimport\\s*=\\s*[\"'][^\"']*java\\.(?:io|lang\\.Process)\n                |\\bProcess\\.Start\\s*\\(\\s*(?:Request|new\\s+ProcessStartInfo)\n                |<%\\s*eval\\s*\\(?\\s*request\\b|\\beval\\s*\\(\\s*Request(?:\\.Item)?\\s*\\[\n                |\\$_(?:GET|POST|REQUEST|COOKIE)\\s*\\[[^\\]]+\\]\\s*\\(\n                |\\bcreate_function\\s*\\(|\\bpreg_replace\\s*\\(\\s*['\"]/[^'\"]*/[a-z]*e[a-z]*['\"]\\s*,\n                |\\bbase64_decode\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)\n                |\\b(?:assert|eval)\\s*\\(\\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13)\\s*\\(\n                ")),
-            Map.entry("rce_script_upload", Pattern.compile("(?i)\\bfilename\\s*=\\s*\"?[^\"\\r\\n;]*(?:\\.(?:php[3-8]?|phtml|phar|pht|phps|jspx?|jsw|jsv|jspf|aspx?|ashx|asmx|asa|cer|cshtml|cgi|pl|shtml|htaccess)|web\\.config|\\.user\\.ini)(?:[. ]*|::\\$data)\"?\\s*(?:;|\\r?\\n|$)")),
-            Map.entry("rce_command_injection", Pattern.compile("(?xi)\n                (?:;|\\|\\|?|&&|\\n)(?:id|\\s*(?:whoami|uname\\s+-[a-z]+|ifconfig|ipconfig(?:\\s+/all)?|hostname\n                    |sleep\\s+[0-9]{1,3}|ping\\s+-[cn]\\s*[0-9]{1,3}\\s+[\\w.\\-]+|nslookup\\s+[\\w.\\-]+|net\\s+user\n                    |cat\\s+/proc/self/environ))\\s*(?:[;&|\\#]\\s*)*$\n                |[\\w'\\x22)\\]]`(?:id|whoami|uname\\s+-a|sleep\\s+[0-9]{1,3}|hostname)`\n                |\\$\\(\\s*(?:sleep\\s+[0-9]{1,3}|ping\\s+-[cn]|nslookup\\s|hostname|ifconfig)[^)]*\\)\n                ")),
-            Map.entry("rce_shell_payload", Pattern.compile("(?xi)\n                /dev/(?:tcp|udp)/[A-Za-z0-9.\\-]+/\\d+\n                |\\b(?:ba|z|da)?sh\\s+-i\\s*(?:[<>]|2\\s*>)\n                |\\bnc(?:at)?\\s+(?:-[a-z]+\\s+)*-e\\s+/bin/\n                |\\bmkfifo\\s+/tmp/\n                |\\bpython[23]?\\s+-c\\s+['\\x22]\\s*import\\s+(?:socket|pty|os|subprocess)\n                |\\b(?:curl|wget)\\s+[^\\s|;&]+\\s*(?:-\\w+\\s+[^\\s|;&]+\\s*)*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b\n                |\\b(?:wget|curl)\\s+[^\\s;|&]+\\s+(?:-\\w+\\s+)*-[oO]\\s+/tmp/\n                |\\$\\(\\s*(?:curl|wget|nc|ncat|bash|sh|python[23]?|perl|whoami|id|uname)(?:\\s[^)]*)?\\)\n                |[;&|\\n`]\\s*(?:/bin/)?(?:ba|z|da)?sh\\s+-c\\s\n                |[;&|\\n`]\\s*(?:cat|head|tail|more|less|nl|tac)\\s+/etc/(?:passwd|shadow|sudoers)\\b\n                |\\$\\{IFS\\}|\\bchmod\\s+\\+?[0-7]*x?\\s+/tmp/\\w\n                |[;&|]\\s*(?:type|more)\\s+[a-z]:\\\\windows\\\\win\\.ini\n                |\\bpowershell(?:\\.exe)?\\s+(?:-\\w+\\s+)*-(?:enc|encodedcommand|e)\\s+[A-Za-z0-9+/=]{16}\n                |\\bcmd(?:\\.exe)?\\s+/c\\s+(?:powershell|certutil|bitsadmin|mshta)\\b\n                |\\bcertutil(?:\\.exe)?\\s+(?:-f\\s+)?-urlcache\\b|\\bbitsadmin(?:\\.exe)?\\s+/transfer\\b\n                |\\bmshta(?:\\.exe)?\\s+(?:https?|vbscript|javascript):|\\bregsvr32(?:\\.exe)?\\s+/s\\s+(?:/n\\s+)?(?:/u\\s+)?/i:\n                |\\bIEX\\s*\\(|\\bInvoke-Expression\\b|\\.DownloadString\\s*\\(|\\bNew-Object\\s+(?:System\\.)?Net\\.WebClient\\b\n                ")),
-            Map.entry("rce_php", Pattern.compile("(?xi)\n                <\\?php\n                |\\b(?:system|passthru|shell_exec|proc_open|popen|pcntl_exec|assert|eval)\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\n                |\\b(?:php://(?:input|filter/[^\\s]*resource=)|expect://|phar://)\n                |\\bdata://text/plain;base64,\n                ")));
+    private static final int MAX_INFLATED = 65536;
+    /** A start and an end with any text between them that has none of the stop characters. */
+    private record Gap(Pattern start, String stops, Pattern end) {}
+
+    private record Rule(String name, Pattern pattern, List<Gap> gaps) {
+        boolean matches(String text) {
+            return pattern != null && pattern.matcher(text).find() || gaps.stream().anyMatch(gap -> RceCore.gap(text, gap));
+        }
+    }
+
+    private static final List<Rule> RULES = List.of(
+            new Rule("rce_serialized_object", Pattern.compile("(?x)\n                ^\\s*(?:rO0AB|aced0005|\\xac\\xed\\x00\\x05|gASV|AAEAAAD/////)\n                |^\\s*[OC]:\\d+:\"[A-Za-z_\\\\][A-Za-z0-9_\\\\]*\":\\d+:\\{\n                |_\\$\\$ND_FUNC\\$\\$_\n                |!!(?:python/(?:object|name|module|apply)|javax?\\.|ruby/object)\n                |\"(?:\\$|__)type\"\\s*:\\s*\"System\\.(?:Windows\\.Data|Diagnostics|Configuration\\.Install|Activities|Security\\.Claims|Web\\.UI|IO\\.FileInfo)\n                "), List.of()),
+            new Rule("rce_gadget", Pattern.compile("(?x)\n                \"@type\"\\s*:\\s*\"(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|(?:com\\.sun\\.org\\.apache|org\\.apache)\\.xalan(?:\\.internal)?\\.xsltc\\.trax\\.TemplatesImpl\n                  |java\\.lang\\.(?:Class|AutoCloseable|Runtime|ProcessBuilder|Thread)|java\\.net\\.(?:Inet[46]?Address|URL)\n                  |org\\.apache\\.(?:commons\\.(?:configuration2?|collections4?|beanutils)|xbean|shiro\\.jndi|tomcat\\.dbcp|ibatis|ignite|hadoop)\n                  |com\\.mchange\\.v2\\.c3p0|ch\\.qos\\.logback|oracle\\.jdbc|javax\\.(?:naming|swing|management|script)|com\\.zaxxer\\.hikari\n                  |org\\.springframework\\.(?:beans\\.factory|context\\.support|aop))\n                |\\[\\s*\"(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|org\\.springframework\\.context\\.support\\.(?:ClassPath|FileSystem)XmlApplicationContext\n                  |ch\\.qos\\.logback\\.core\\.db\\.(?:JNDIConnectionSource|DriverManagerConnectionSource)|com\\.zaxxer\\.hikari\\.HikariConfig\n                  |org\\.apache\\.xbean\\.propertyeditor\\.JndiConverter)\"\\s*,\n                |<(?:java\\.lang\\.ProcessBuilder|dynamic-proxy|java\\.beans\\.EventHandler)\\b\n                |<object\\s+class\\s*=\\s*[\"']java\\.lang\\.(?:ProcessBuilder|Runtime)[\"']\n                |\"dataSourceName\"\\s*:\\s*\"(?:ldaps?|rmi)://\n                |^\\s*(?:com\\.sun\\.rowset\\.JdbcRowSetImpl|(?:com\\.sun\\.org\\.apache|org\\.apache)\\.xalan(?:\\.internal)?\\.xsltc\\.trax\\.TemplatesImpl\n                  |ch\\.qos\\.logback\\.core\\.db\\.(?:JNDIConnectionSource|DriverManagerConnectionSource)|org\\.apache\\.xbean\\.propertyeditor\\.JndiConverter\n                  |org\\.springframework\\.context\\.support\\.(?:ClassPath|FileSystem)XmlApplicationContext|com\\.zaxxer\\.hikari\\.HikariConfig\n                  |org\\.apache\\.shiro\\.jndi\\.JndiObjectFactory|com\\.mchange\\.v2\\.c3p0\\.(?:JndiRefForwardingDataSource|WrapperConnectionPoolDataSource))\\s*$\n                "), List.of()),
+            new Rule("rce_expression", Pattern.compile("(?xi)\n                %\\{\\s*\\(\\s*\\#|\\#_memberAccess|@java\\.lang\\.(?:Runtime|ProcessBuilder|System)@|@ognl\\.OgnlContext@\n                |\\#context\\s*\\[\\s*['\\x22]xwork|\\#(?:cmd|cmds|iswin|ros)\\s*=\n                |\\bT\\s*\\(\\s*java\\.lang\\.(?:Runtime|ProcessBuilder|System|Class)\\s*\\)\n                |\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\n                |\\bnew\\s+(?:java\\.lang\\.)?ProcessBuilder\\s*\\(|javax\\.script\\.ScriptEngineManager\n                |['\\x22]{2}\\s*\\.\\s*getClass\\s*\\(\\s*\\)\\s*\\.\\s*forName\\s*\\(|\\.getClass\\s*\\(\\s*\\)\\s*\\.\\s*forName\\s*\\(\\s*['\\x22]java\\.lang\n                |\\bClass\\.forName\\s*\\(\\s*['\\x22]java\\.lang\\.(?:Runtime|ProcessBuilder)\n                \n                |\\bclass\\.(?:module\\.)?classLoader\\b|freemarker\\.template\\.utility\\.(?:Execute|ObjectConstructor)\n                "), List.of(
+                    new Gap(Pattern.compile("(?i)java\\.lang\\.Runtime"), "", Pattern.compile("(?i)\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(")),
+                    new Gap(Pattern.compile("__\\$\\{"), "", Pattern.compile("\\}__\\s*::")))),
+            new Rule("rce_template_escape", Pattern.compile("(?x)\n                __subclasses__\\s*\\(\\s*\\)\\s*\\[\n                |\\b(?:lipsum|cycler|joiner|namespace|url_for|get_flashed_messages|request\\.application|config)\\s*\\.\\s*__(?:globals|init__)\n                |__builtins__\\s*(?:\\.|\\[)\\s*['\"]?(?:__import__|eval|exec|open)\n                |__import__\\s*\\(\\s*['\"](?:os|subprocess|pty|socket|commands|builtins)['\"]\\s*\\)\n                |_self\\.env\\.registerUndefinedFilterCallback\n                |\\|\\s*(?:filter|map|reduce|sort)\\s*\\(\\s*['\"](?:system|passthru|exec|shell_exec|popen|proc_open)['\"]\n                |\\{(?:php\\}|system\\s*\\()\n                |\\$class\\.inspect\\s*\\(|\\#set\\s*\\(\\s*\\$\\w+\\s*=\\s*\\$\\w+\\.getClass\\s*\\(\\s*\\)\n                |<%\\s*import\\s+(?:os|subprocess)\\b\n                |<%=?\\s*(?:system|exec|spawn|IO\\.popen|Kernel\\.(?:system|exec|spawn))\\s*[\\('\"`]|<%=?\\s*(?:`|%x)\n                |\\brequire\\s*\\(\\s*['\"](?:node:)?child_process['\"]\\s*\\)\n                |\\bprocess\\s*\\.\\s*mainModule\\b|\\bglobal\\s*\\.\\s*process\\s*\\.\\s*(?:binding|mainModule)\n                |\\bconstructor\\s*\\.\\s*constructor\\s*\\(\\s*['\"]|\\bFunction\\s*\\(\\s*['\"]return\\s+process\\b\n                "), List.of(
+                    new Gap(Pattern.compile("__(?:class|mro|base|bases)__\\s*(?:\\.|\\[)"), "", Pattern.compile("__subclasses__\\s*\\(")))),
+            new Rule("rce_webshell", Pattern.compile("(?xi)\n                \\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*request\\.getParameter\n                \n                |\\bProcess\\.Start\\s*\\(\\s*(?:Request|new\\s+ProcessStartInfo)\n                |<%\\s*eval\\s*\\(?\\s*request\\b|\\beval\\s*\\(\\s*Request(?:\\.Item)?\\s*\\[\n                \n                |\\bcreate_function\\s*\\(|\\bpreg_replace\\s*\\(\\s*['\"]/[^'\"]*/[a-df-z]*e[a-z]*['\"]\\s*,\n                |\\bbase64_decode\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)\n                |\\b(?:assert|eval)\\s*\\(\\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13)\\s*\\(\n                "), List.of(
+                    new Gap(Pattern.compile("(?i)<%@\\s*page\\b"), ">", Pattern.compile("(?i)\\bimport\\s*=\\s*[\"'][^\"']*java\\.(?:io|lang\\.Process)")),
+                    new Gap(Pattern.compile("(?i)\\$_(?:GET|POST|REQUEST|COOKIE)\\s*\\[[^\\]]"), "]", Pattern.compile("(?i)\\]\\s*\\(")))),
+            new Rule("rce_script_upload", null, List.of(
+                    new Gap(Pattern.compile("(?i)\\bfilename\\s*=\\s*\"?"), "\"\r\n;", Pattern.compile("(?i)(?:\\.(?:php[3-8]?|phtml|phar|pht|phps|jspx?|jsw|jsv|jspf|aspx?|ashx|asmx|asa|cer|cshtml|cgi|pl|shtml|htaccess)|web\\.config|\\.user\\.ini)(?:[. ]*|::\\$data)\"?\\s*(?:;|\\r?\\n|$)")))),
+            new Rule("rce_command_injection", Pattern.compile("(?xi)\n                (?:;|\\|\\|?|&&|\\n)(?:id|\\s*(?:whoami|uname\\s+-[a-z]+|ifconfig|ipconfig(?:\\s+/all)?|hostname\n                    |sleep\\s+[0-9]{1,3}|ping\\s+-[cn]\\s*[0-9]{1,3}\\s+[\\w.\\-]+|nslookup\\s+[\\w.\\-]+|net\\s+user\n                    |cat\\s+/proc/self/environ))[\\s;&|\\#]*$\n                |[\\w'\\x22)\\]]`(?:id|whoami|uname\\s+-a|sleep\\s+[0-9]{1,3}|hostname)`\n                \n                "), List.of(
+                    new Gap(Pattern.compile("(?i)\\$\\(\\s*(?:sleep\\s+[0-9]{1,3}|ping\\s+-[cn]|nslookup\\s|hostname|ifconfig)"), ")", Pattern.compile("(?i)\\)")))),
+            new Rule("rce_shell_payload", Pattern.compile("(?xi)\n                /dev/(?:tcp|udp)/[A-Za-z0-9.\\-]+/\\d+\n                |\\b(?:ba|z|da)?sh\\s+-i\\s*(?:[<>]|2\\s*>)\n                |\\bnc(?:at)?\\s+(?:-[a-z]+\\s+)*-e\\s+/bin/\n                |\\bmkfifo\\s+/tmp/\n                |\\bpython[23]?\\s+-c\\s+['\\x22]\\s*import\\s+(?:socket|pty|os|subprocess)\n                |\\b(?:curl|wget)\\s+[^\\s|;&]+\\s*(?:-\\w+\\s+[^\\s|;&]+\\s*)*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b\n                |\\b(?:wget|curl)\\s+[^\\s;|&]+\\s+(?:-\\w+\\s+)*-[oO]\\s+/tmp/\n                |\\$\\(\\s*(?:curl|wget|nc|ncat|bash|sh|python[23]?|perl|whoami|id|uname)\\)\n                |[;&|\\n`]\\s*(?:/bin/)?(?:ba|z|da)?sh\\s+-c\\s\n                |[;&|\\n`]\\s*(?:cat|head|tail|more|less|nl|tac)\\s+/etc/(?:passwd|shadow|sudoers)\\b\n                |\\$\\{IFS\\}|\\bchmod\\s+\\+?[0-7]*x?\\s+/tmp/\\w\n                |[;&|]\\s*(?:type|more)\\s+[a-z]:\\\\windows\\\\win\\.ini\n                |\\bpowershell(?:\\.exe)?\\s+(?:-\\w+\\s+)*-(?:enc|encodedcommand|e)\\s+[A-Za-z0-9+/=]{16}\n                |\\bcmd(?:\\.exe)?\\s+/c\\s+(?:powershell|certutil|bitsadmin|mshta)\\b\n                |\\bcertutil(?:\\.exe)?\\s+(?:-f\\s+)?-urlcache\\b|\\bbitsadmin(?:\\.exe)?\\s+/transfer\\b\n                |\\bmshta(?:\\.exe)?\\s+(?:https?|vbscript|javascript):|\\bregsvr32(?:\\.exe)?\\s+/s\\s+(?:/n\\s+)?(?:/u\\s+)?/i:\n                |\\bIEX\\s*\\(|\\bInvoke-Expression\\b|\\.DownloadString\\s*\\(|\\bNew-Object\\s+(?:System\\.)?Net\\.WebClient\\b\n                "), List.of(
+                    new Gap(Pattern.compile("(?i)\\$\\(\\s*(?:curl|wget|nc|ncat|bash|sh|python[23]?|perl|whoami|id|uname)\\s"), ")", Pattern.compile("(?i)\\)")))),
+            new Rule("rce_php", Pattern.compile("(?xi)\n                <\\?php\n                |\\b(?:system|passthru|shell_exec|proc_open|popen|pcntl_exec|assert|eval)\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\n                |\\b(?:php://(?:input)|expect://|phar://)\n                |\\bdata://text/plain;base64,\n                "), List.of(
+                    new Gap(Pattern.compile("(?i)\\bphp://filter/"), " \t\n\013\f\r", Pattern.compile("(?i)resource=")))));
+    private static final Pattern SHELL_OPEN = Pattern.compile("\\(\\s*\\)\\s*\\{");
+    private static final Pattern SHELL_CLOSE = Pattern.compile(";\\s*\\}\\s*;");
     private static final Pattern NESTED = Pattern.compile("(?i)\\$\\{(?:(?:lower|upper)\\s*:|[^${}]*?:-)([^${}]*)\\}");
     private static final Pattern DATE = Pattern.compile("(?i)\\$\\{\\s*date\\s*:\\s*'([^']*)'\\s*\\}");
     private static final Pattern LOOKUP = Pattern.compile("(?i)\\$\\{\\s*jndi\\s*:\\s*(?:ldaps?|rmi|dns|iiop|corba|nis|nds|https?)\\s*:");
@@ -48,10 +67,79 @@ public final class RceCore {
         return LOOKUP.matcher(text).find();
     }
 
-    private static String check(String text) {
+    /**
+     * Runs of whitespace shortened: to a line break if the run ends with one, to a line break and a
+     * space if it has one earlier, else to a space. A rule can need a line break right before a word.
+     */
+    static String squeeze(String text) {
+        StringBuilder out = null;
+        int at = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (!space(text.charAt(i))) continue;
+            int end = i + 1;
+            boolean line = text.charAt(i) == '\n';
+            for (; end < text.length() && space(text.charAt(end)); end++) line |= text.charAt(end) == '\n';
+            if (end - i > 1) {
+                if (out == null) out = new StringBuilder(text.length());
+                out.append(text, at, i).append(!line ? " " : text.charAt(end - 1) == '\n' ? "\n" : "\n ");
+                at = end;
+            }
+            i = end - 1;
+        }
+        return out == null ? text : out.append(text, at, text.length()).toString();
+    }
+
+    // What \s matches in a Java pattern.
+    private static boolean space(char c) {
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    }
+
+    /** A function definition with commands after it, as in () { :; }; id: \(\s*\)\s*\{[^}]*;\s*\}\s*; */
+    static boolean shellshock(String text) {
+        Matcher close = SHELL_CLOSE.matcher(text);
+        Matcher open = SHELL_OPEN.matcher(text);
+        for (int from = 0; close.find(from); from = close.start() + 1) {
+            // The definition can't hold a }, so it opens after the one before.
+            if (open.region(text.lastIndexOf('}', close.start()) + 1, close.start()).find()) return true;
+        }
+        return false;
+    }
+
+    /** Whether a gap's start and end are in the text, in one pass: a start that fails rules out those before its stop. */
+    static boolean gap(String text, Gap gap) {
+        Matcher start = gap.start().matcher(text);
+        Matcher end = gap.end().matcher(text);
+        int found = -1;
+        int stop = -1;
+        for (int from = 0; from <= text.length() && start.find(from);) {
+            if (found < start.end()) {
+                if (!end.find(start.end())) return false;
+                found = end.start();
+            }
+            if (stop < start.end()) {
+                stop = start.end();
+                while (stop < text.length() && gap.stops().indexOf(text.charAt(stop)) < 0) stop++;
+            }
+            if (found <= stop) return true;
+            // A start can hold a stop character itself, as the quote in filename=", so those close to it are tried.
+            from = Math.max(start.start() + 1, stop - 64);
+        }
+        return false;
+    }
+
+    private static String check(String value) {
+        // Every opening that allows spaces after it reads a long run of them again, so runs are
+        // shortened first: Java's patterns, unlike Rust's, don't promise linear time.
+        String text = squeeze(value);
         if (jndi(text)) return "rce_jndi_lookup";
-        for (Map.Entry<String, Pattern> rule : RULES) {
-            if (rule.getValue().matcher(text).find()) return rule.getKey();
+        if (shellshock(text)) return "rce_shellshock";
+        try {
+            for (Rule rule : RULES) {
+                if (rule.matches(text)) return rule.name();
+            }
+        } catch (StackOverflowError ex) {
+            // Java's patterns use the stack for each repeat, as in thousands of options after curl.
+            return "payload_inspection_limit";
         }
         return null;
     }
@@ -126,7 +214,7 @@ public final class RceCore {
     /** The bytes a whole-value base64 string holds, or null. */
     static byte[] base64Bytes(String text) {
         String value = text.strip();
-        if (value.length() < 16 || value.length() > MAX_CHARS || value.length() % 4 == 1) return null;
+        if (value.length() < 16 || value.length() % 4 == 1) return null;
         int bits = 0;
         int count = 0;
         ByteBuffer bytes = ByteBuffer.allocate(value.length() * 3 / 4 + 3);
@@ -194,7 +282,7 @@ public final class RceCore {
         if (bytes == null) return null;
         String rule = classifyBinary(bytes);
         if (rule != null) return rule;
-        byte[] inflated = inflate(bytes, MAX_CHARS * 4);
+        byte[] inflated = inflate(bytes, MAX_INFLATED);
         if (inflated != null) {
             if ((rule = classifyBinary(inflated)) != null) return rule;
             bytes = inflated;
@@ -226,14 +314,46 @@ public final class RceCore {
 
     /** The check for a whole JSON or XML document, when it has a marker of an attack in its shape. */
     public static String classifyDocument(String text) {
-        if (text == null || DOCUMENT_MARKERS.stream().noneMatch(text::contains)) return null;
-        return classify(text);
+        return marked(text) ? classify(text) : null;
+    }
+
+    /** True for a text that classifyDocument checks. */
+    static boolean marked(String text) {
+        return text != null && DOCUMENT_MARKERS.stream().anyMatch(text::contains);
+    }
+
+    /** The rule for an upload's file name as an application saves it, without characters that can't be printed. */
+    static String classifyFileName(String name) {
+        // HTML entities can have leading zeros and no semicolon.
+        String entities = name.replaceAll("&#0*([0-9]+);?", "&#$1;").replaceAll("&#[xX]0*([0-9a-fA-F]+);?", "&#x$1;");
+        String undone = normalize(entities);
+        if (undone == null) undone = entities;
+        String plain = undone.replaceAll("&[#0-9A-Za-z]+;|&(?:nbsp|shy)|[\\p{C}\\p{Z}\\x{FFFD}&&[^ ]]", "");
+        String rule = classify("filename=\"" + plain.replaceAll("[\";]", "_") + "\"");
+        for (String sent : new java.util.LinkedHashSet<>(List.of(name, undone, plain))) {
+            for (String cleaned : List.of(storedName(sent), secureName(sent))) {
+                // Only its end tells.
+                if (rule == null) rule = classify("filename=\"" + cleaned.substring(Math.max(0, cleaned.length() - 64)) + "\"");
+            }
+        }
+        return rule;
+    }
+
+    /** A file name with only letters, digits and _-. in it, as in shell.jsp) saved as shell.jsp. Django's storage does this. */
+    private static String storedName(String name) {
+        return name.strip().replace(' ', '_').replaceAll("[^\\p{L}\\p{N}_.-]", "");
+    }
+
+    /** A file name in ASCII, with accents and special forms of letters undone, as Werkzeug's secure_filename gives it. */
+    private static String secureName(String name) {
+        return java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKD).replaceAll("[^\\x00-\\x7f]", "")
+                .replaceAll("[/\\x1c-\\x1f]", " ").strip().replaceAll("\\s+", "_").replaceAll("[^A-Za-z0-9_.-]", "")
+                .replaceAll("^[._]+", "").replaceAll("(?<![._])[._]+$", "");
     }
 
     /** Returns the rule for a value that carries remote code execution, or null. */
-    public static String classify(String value) {
-        if (value == null || value.isEmpty()) return null;
-        String text = value.length() > MAX_CHARS ? value.substring(0, MAX_CHARS) : value;
+    public static String classify(String text) {
+        if (text == null || text.isEmpty()) return null;
         String rule;
         String normalized = null;
         if (mayMatch(text)) {
@@ -249,14 +369,14 @@ public final class RceCore {
     /** Rules checked in an uploaded file's content: code a server runs, as in <?php in an image. */
     private static final List<String> UPLOAD_RULES = List.of("rce_php", "rce_webshell");
 
-    /** The rule for an uploaded file's content: a binary object, or PHP, JSP or ASP code in its first 16 KB. */
+    /** The rule for an uploaded file's content: a binary object, or PHP, JSP or ASP code. */
     public static String classifyUpload(byte[] content) {
         String rule = classifyBinary(content);
         if (rule != null) return rule;
-        String text = new String(content, 0, Math.min(content.length, MAX_CHARS), StandardCharsets.UTF_8);
+        String text = new String(content, StandardCharsets.UTF_8);
         if (text.indexOf('<') < 0 && text.indexOf('$') < 0 && text.indexOf('(') < 0) return null;
-        for (Map.Entry<String, Pattern> entry : RULES) {
-            if (UPLOAD_RULES.contains(entry.getKey()) && entry.getValue().matcher(text).find()) return entry.getKey();
+        for (Rule item : RULES) {
+            if (UPLOAD_RULES.contains(item.name()) && item.matches(text)) return item.name();
         }
         return null;
     }
@@ -284,7 +404,9 @@ public final class RceCore {
 
     /** True for a field name that reaches an object's prototype, as in __proto__ or a[constructor][prototype]. */
     public static boolean pollutingKey(String name) {
-        if (name == null || (!name.contains("__proto__") && !name.contains("prototype"))) return false;
+        if (name == null) return false;
+        name = name.replace("\ufffd", ""); // Bytes that aren't UTF-8, which some applications drop.
+        if (!name.contains("__proto__") && !name.contains("prototype")) return false;
         List<String> parts = java.util.Arrays.stream(name.split("[\\[\\].]")).filter(p -> !p.isEmpty()).toList();
         if (parts.contains("__proto__")) return true;
         for (int k = 0; k + 1 < parts.size(); k++) {
@@ -293,8 +415,11 @@ public final class RceCore {
         return false;
     }
 
-    private static byte[] decodeBytes(String text) {
-        byte[] raw = text.getBytes(StandardCharsets.UTF_8);
+    static byte[] decodeBytes(String text) {
+        return decodeBytes(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static byte[] decodeBytes(byte[] raw) {
         ByteBuffer out = ByteBuffer.allocate(raw.length);
         for (int k = 0; k < raw.length; k++) {
             int a = k + 2 < raw.length ? Character.digit(raw[k + 1], 16) : -1;
@@ -318,7 +443,7 @@ public final class RceCore {
     public static String classifyFields(String text) {
         if (text == null || (text.indexOf('&') < 0 && text.indexOf('=') < 0)) return null;
         String[] fields = text.split("&", -1);
-        for (int k = 0; k < Math.min(fields.length, 1024); k++) {
+        for (int k = 0; k < fields.length; k++) {
             int eq = fields[k].indexOf('=');
             String name = eq < 0 ? fields[k] : fields[k].substring(0, eq);
             String value = eq < 0 ? "" : fields[k].substring(eq + 1);

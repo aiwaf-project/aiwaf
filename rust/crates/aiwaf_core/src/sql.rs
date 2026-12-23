@@ -779,7 +779,7 @@ pub fn classify_fields(value: &str) -> Option<&'static str> {
     if !value.contains('=') {
         return None;
     }
-    value.split('&').take(512).find_map(|part| match part.split_once('=') {
+    value.split('&').find_map(|part| match part.split_once('=') {
         Some((name, field)) => classify(name).or_else(|| classify(field)),
         None => classify(part),
     })

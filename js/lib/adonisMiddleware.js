@@ -1,8 +1,10 @@
 const createExpressMiddleware = require('./wafMiddleware');
+const { decodedPath } = require('./routeRisks');
 
 function createExpressLikeResponse(ctx) {
   const rawRes = ctx.response?.response;
   const res = {
+    raw: rawRes,
     locals: {},
     on: (...args) => rawRes?.on?.(...args),
     get statusCode() {
@@ -54,6 +56,7 @@ module.exports = function createAdonisMiddleware(opts = {}) {
     // Only set path/url/ip if not already available
     if (!req.path) req.path = ctx.request?.url?.() || ctx.request?.url || req.url;
     if (!req.url) req.url = req.path;
+    req.aiwafServedPath = decodedPath(String(req.path || '/').split('?')[0]);
     if (!req.ip) req.ip = ctx.request?.ip?.() || ctx.request?.ip;
     if (req.query === undefined && typeof ctx.request?.qs === 'function') req.query = ctx.request.qs();
     if (req.body === undefined && typeof ctx.request?.body === 'function') req.body = ctx.request.body();

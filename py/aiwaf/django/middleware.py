@@ -529,7 +529,7 @@ class IPAndKeywordBlockMiddleware(NativeDefault):
         from aiwaf.core.sql_injection import inspect_wsgi_request
         finding = inspect_wsgi_request(request, self.sql_policy, django=True, observer=observer_for(
             getattr(settings, "AIWAF_INJECTION_RISK_MODE", None),
-            getattr(settings, "AIWAF_PATH_MANIFEST", None), request.path, request.method,
+            getattr(settings, "AIWAF_PATH_MANIFEST", None), (request.path_info, request.path), request.method,
             getattr(settings, "AIWAF_ROUTE_SCHEMA_MODE", None), getattr(settings, "AIWAF_STRICT_INPUTS", None),
             getattr(settings, "AIWAF_STRICT_INPUTS_ALLOW", None), getattr(settings, "AIWAF_STRICT_INPUTS_EXEMPT", None)))
         if finding:

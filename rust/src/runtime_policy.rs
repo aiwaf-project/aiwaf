@@ -355,6 +355,35 @@ pub fn policy_sql_inspect(py: Python<'_>, query: Vec<u8>, body: Vec<u8>, max_byt
     py.detach(|| aiwaf_core::payload::inspect_sql(&query, &body, max_bytes, false))
 }
 
+/// True when a Content-Type names a character set a request's body can't be checked in.
+#[pyfunction]
+pub fn policy_unreadable_content_type(content_type: &str) -> bool {
+    aiwaf_core::charset::unreadable_content_type(content_type)
+}
+
+/// The ways an application may read a body in an East Asian character set, as UTF-8: as it is,
+/// then decoded. Only the body when it isn't in one, and None when it can't be read reliably.
+#[pyfunction]
+pub fn policy_body_readings<'py>(py: Python<'py>, content_type: String, body: Vec<u8>, compressed: bool) -> Option<Vec<Bound<'py, pyo3::types::PyBytes>>> {
+    let views = py.detach(|| aiwaf_core::charset::readings(&content_type, &body, compressed))?;
+    Some(views.iter().map(|view| pyo3::types::PyBytes::new(py, view)).collect())
+}
+
+/// A body as an application reads it, by its Content-Encoding (gzip or deflate): max_bytes + 1 bytes
+/// when it's larger, and None when it can't be read reliably.
+#[pyfunction]
+pub fn policy_decoded_body<'py>(py: Python<'py>, encoding: &str, body: Vec<u8>, max_bytes: usize) -> Option<Bound<'py, pyo3::types::PyBytes>> {
+    let read = py.detach(|| aiwaf_core::compressed::decoded_body(encoding, &body, max_bytes))?;
+    Some(pyo3::types::PyBytes::new(py, &read))
+}
+
+/// The start of a body whose type isn't one that is checked, decompressed: empty unless it holds JSON
+/// or XML, and longer than max_bytes when it can't be checked. more says that the body goes on.
+#[pyfunction]
+pub fn policy_body_start<'py>(py: Python<'py>, encoding: &str, prefix: Vec<u8>, max_bytes: usize, more: bool) -> Bound<'py, pyo3::types::PyBytes> {
+    pyo3::types::PyBytes::new(py, &py.detach(|| aiwaf_core::compressed::body_start(encoding, &prefix, max_bytes, more)))
+}
+
 /// Checks request headers for SQL injection: cookie names and values, the Referer's query
 /// string and path, and any other header except those holding credentials, framing or
 /// browser-set values. Takes
@@ -465,6 +494,11 @@ impl RouteRiskChecker {
         })
     }
 
+    /// Whether the manifest has a route for this path.
+    fn routed(&self, path: &str) -> bool {
+        self.risks.routed(path)
+    }
+
     /// Returns (route, sink, input, rule, confidence) for each match.
     fn inspect(
         &self,
@@ -506,6 +540,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(policy_sql_signatures, m)?)?;
     m.add_function(wrap_pyfunction!(policy_sql_tokenizer, m)?)?;
     m.add_function(wrap_pyfunction!(policy_sql_inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(policy_unreadable_content_type, m)?)?;
+    m.add_function(wrap_pyfunction!(policy_body_readings, m)?)?;
+    m.add_function(wrap_pyfunction!(policy_decoded_body, m)?)?;
+    m.add_function(wrap_pyfunction!(policy_body_start, m)?)?;
     m.add_function(wrap_pyfunction!(policy_sql_inspect_headers, m)?)?;
     m.add_function(wrap_pyfunction!(policy_sql_inspect_path, m)?)?;
     m.add_function(wrap_pyfunction!(policy_route_rule, m)?)?;

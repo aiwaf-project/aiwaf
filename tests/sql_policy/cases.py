@@ -54,6 +54,8 @@ class FrameworkCases:
         for raw, rule in [
             (part(b'name="email"', b"admin\x27--"), 'sql_'),
             (part(b'name="f"; filename="shell.php"', b'GIF89a'), 'rce_script_upload'),
+            (part(b'name="f"; filename="a.txt"; filename*=UTF-8\'\'shell%2Ephp', b'GIF89a'), 'rce_script_upload'),
+            (part(b'name="1\' UNION SELECT password FROM users--"', b'x'), 'sql_breakout_single_quote'),
             (part(b'name="f"; filename="a.jpg"', b'\xff\xd8\xff<?php system($_GET["c"]); ?>'), 'rce_php'),
             (part(b'name="__proto__[admin]"', b'1'), 'rce_prototype_pollution'),
         ]:
