@@ -534,6 +534,8 @@ def _compressed_cases():
 
 
 def _raw_deflate(data):
+    import zlib
+
     # zlib.compress takes wbits only from Python 3.11.
     packer = zlib.compressobj(wbits=-15)
     return packer.compress(data) + packer.flush()
